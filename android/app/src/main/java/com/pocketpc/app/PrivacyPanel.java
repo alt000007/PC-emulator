@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import com.limelight.R;
@@ -25,8 +26,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Privacy mode: one big button to hide the screens (and one tap to bring everything back exactly as it was),
- * the method used for each screen with a way to change it, and anything that went wrong.
+ * Privacy mode: one big button to hide the screens and mute the room (and one tap to bring everything back exactly
+ * as it was), the method used for each screen with a way to change it, whether the sound is muted, and anything that
+ * went wrong.
  */
 final class PrivacyPanel implements RemotePanel {
     /** How long the big button stays disabled waiting for the PC to confirm the change. */
@@ -43,6 +45,9 @@ final class PrivacyPanel implements RemotePanel {
     private final LinearLayout monitorList;
     private final TextView notRestored;
     private final TextView hotkey;
+    private final Switch muteSound;
+    private final TextView soundNote;
+    private boolean updatingSwitch;
 
     private boolean enabled = true;
     private boolean on;
@@ -91,10 +96,24 @@ final class PrivacyPanel implements RemotePanel {
         hotkey.setPadding(0, Math.round(8 * density), 0, 0);
         root.addView(hotkey);
 
-        TextView sound = new TextView(context);
-        sound.setText(R.string.pocketpc_privacy_sound_later);
-        sound.setTextAppearance(android.R.style.TextAppearance_Small);
-        root.addView(sound);
+        muteSound = new Switch(context);
+        muteSound.setText(R.string.pocketpc_privacy_mute_sound);
+        muteSound.setPadding(0, Math.round(8 * density), 0, 0);
+        muteSound.setOnCheckedChangeListener((button, checked) -> {
+            if (updatingSwitch) {
+                return;
+            }
+            try {
+                commands.send("privacy.setOptions", new JSONObject().put("muteSound", checked));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        root.addView(muteSound);
+
+        soundNote = new TextView(context);
+        soundNote.setTextAppearance(android.R.style.TextAppearance_Small);
+        root.addView(soundNote);
     }
 
     @Override
@@ -110,6 +129,23 @@ final class PrivacyPanel implements RemotePanel {
         status.setText(on ? onSince(section) : context.getString(R.string.pocketpc_privacy_off_status));
         hotkey.setText(context.getString(R.string.pocketpc_privacy_hotkey, section.optString("exitHotkey", "Ctrl+Alt+Shift+P")));
 
+        // Sound (PocketPC on the PC from the Sound update on).
+        boolean soundAvailable = section.optBoolean("soundAvailable");
+        muteSound.setVisibility(soundAvailable ? View.VISIBLE : View.GONE);
+        updatingSwitch = true;
+        muteSound.setChecked(section.optBoolean("muteSound"));
+        updatingSwitch = false;
+        String soundProblem = section.isNull("soundProblem") ? null : section.optString("soundProblem", null);
+        if (!soundAvailable) {
+            soundNote.setText(section.has("soundAvailable") ? R.string.pocketpc_privacy_no_sound : R.string.pocketpc_privacy_sound_needs_newer_pc);
+        } else if (soundProblem != null) {
+            soundNote.setText(R.string.pocketpc_privacy_sound_failed);
+        } else {
+            soundNote.setText(on && section.optBoolean("soundHeld")
+                    ? R.string.pocketpc_privacy_sound_held
+                    : R.string.pocketpc_privacy_mute_sound_note);
+        }
+
         JSONArray missing = section.optJSONArray("notRestored");
         if (!on && missing != null && missing.length() > 0) {
             notRestored.setText(context.getString(R.string.pocketpc_privacy_not_restored, join(missing)));
@@ -121,6 +157,7 @@ final class PrivacyPanel implements RemotePanel {
         monitorList.removeAllViews();
         controls.clear();
         controls.add(toggle);
+        controls.add(muteSound);
         JSONArray monitors = section.optJSONArray("monitors");
         if (monitors == null || monitors.length() == 0) {
             monitorList.addView(text(context.getString(R.string.pocketpc_remote_no_monitors)));

@@ -425,6 +425,9 @@ public class RemoteActivity extends Activity {
         if ("privacy".equals(key)) {
             return new PrivacyPanel(this, view, sender);
         }
+        if ("sound".equals(key)) {
+            return new SoundPanel(this, view, sender);
+        }
         return null;
     }
 
@@ -475,7 +478,8 @@ public class RemoteActivity extends Activity {
             toast(getString(R.string.pocketpc_remote_err_offline));
             return;
         }
-        String key = action + "|" + (args == null ? "" : args.optString("monitor") + "|" + args.optString("app"));
+        String key = action + "|" + (args == null ? "" : args.optString("monitor") + "|" + args.optString("app")
+                + "|" + args.optString("output") + "|" + args.optString("channel") + "|" + args.optString("mix"));
         synchronized (pending) {
             pending.remove(key); // re-inserting moves it behind the others, keeping the order commands were made in
             pending.put(key, new PendingCommand(action, args));
@@ -508,7 +512,7 @@ public class RemoteActivity extends Activity {
             try {
                 c.remoteCommand(next.action, next.args);
             } catch (CompanionException e) {
-                final String message = commandError(e);
+                final String message = commandError(next.action, e);
                 ui.post(() -> toast(message));
             } catch (IOException e) {
                 LimeLog.info("PocketPC Remote: " + next.action + " failed: " + e.getMessage());
@@ -517,8 +521,11 @@ public class RemoteActivity extends Activity {
         }
     }
 
-    private String commandError(CompanionException e) {
+    private String commandError(String action, CompanionException e) {
         String error = e.error == null ? "" : e.error;
+        if ("privacy_on".equals(error) && action.startsWith("sound.")) {
+            return getString(R.string.pocketpc_remote_err_privacy_sound);
+        }
         switch (error) {
             case "no_ddc":
                 return getString(R.string.pocketpc_remote_err_no_ddc);
@@ -532,6 +539,18 @@ public class RemoteActivity extends Activity {
                 return getString(R.string.pocketpc_remote_err_privacy_on);
             case "remote_not_allowed":
                 return getString(R.string.pocketpc_remote_not_allowed);
+            case "unknown_output":
+                return getString(R.string.pocketpc_remote_err_unknown_output);
+            case "unknown_app":
+                return getString(R.string.pocketpc_remote_err_unknown_app);
+            case "no_sonar":
+                return getString(R.string.pocketpc_remote_err_no_sonar);
+            case "needs_update":
+                return getString(R.string.pocketpc_remote_err_sonar_needs_update);
+            case "no_media":
+                return getString(R.string.pocketpc_remote_err_no_media);
+            case "device_error":
+                return getString(R.string.pocketpc_remote_err_device_error);
             default:
                 return getString(R.string.pocketpc_remote_err_failed, e.detail == null ? error : error + ": " + e.detail);
         }

@@ -21,7 +21,8 @@ public sealed record PrivacyOutcome(bool Changed, IReadOnlyList<string> NotResto
 /// <item>While on: Windows keeps the signal on (no blanking, screensaver, lock or sleep), phone screen controls wait,
 /// and a watchdog re-applies the method if a monitor wakes up or changes by itself. Display changes re-apply too.</item>
 /// </list>
-/// Sound (mute the room) joins in the sound step.
+/// <item>Sound: by default the outputs the room hears are muted and kept muted (<see cref="IRoomSound"/>); turning
+/// privacy mode off unmutes what wasn't muted before.</item>
 /// </summary>
 public sealed class PrivacyController : IDisposable
 {
@@ -33,11 +34,15 @@ public sealed class PrivacyController : IDisposable
     /// <summary>A monitor that vanishes this soon after being turned off is one that disconnects when off.</summary>
     public static readonly TimeSpan DropWindow = TimeSpan.FromSeconds(90);
 
+    /// <summary>Key for sound problems in the problem list (monitor ids never look like this).</summary>
+    private const string SoundProblemKey = "#sound";
+
     private static readonly PrivacyMethod[] Choices =
         [PrivacyMethod.Auto, PrivacyMethod.Off, PrivacyMethod.Dim, PrivacyMethod.Cover, PrivacyMethod.DimCover];
 
     private readonly DisplayController _display;
     private readonly IPrivacyBackend _backend;
+    private readonly IRoomSound? _sound;
     private readonly RemoteStateHub _state;
     private readonly RemoteCommandRouter _commands;
     private readonly PrivacyStore _store;
@@ -55,10 +60,12 @@ public sealed class PrivacyController : IDisposable
         RemoteControl remote,
         string filePath,
         ILogger? logger = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IRoomSound? sound = null)
     {
         _display = display;
         _backend = backend;
+        _sound = sound;
         _state = remote.State;
         _commands = remote.Commands;
         _logger = logger ?? NullLogger.Instance;
@@ -75,6 +82,7 @@ public sealed class PrivacyController : IDisposable
             return RemoteReply.Ok();
         });
         _commands.Register("privacy.setMethod", SetMethodCommand);
+        _commands.Register("privacy.setOptions", SetOptionsCommand);
 
         _display.Rescanned += OnRescanned;
         _backend.ExitHotkeyPressed += OnExitHotkey;
@@ -88,6 +96,15 @@ public sealed class PrivacyController : IDisposable
             StartWatchdog();
             _logger.LogInformation("Privacy mode was on when PocketPC stopped; it stays on");
             _commands.LogLocal("restart", "privacy.on", "still on after PocketPC restarted");
+            if (_store.Active.SoundHeld)
+            {
+                HoldSound(); // keeps the states saved back then
+            }
+        }
+        else if (_sound?.Holding == true)
+        {
+            // PocketPC stopped between turning privacy mode off and unmuting: finish it.
+            _sound.Release();
         }
 
         Publish();
@@ -234,7 +251,7 @@ public sealed class PrivacyController : IDisposable
 
         // No more phone changes from here; pending slider moves land first, so the saved values are the ones you chose.
         _display.Lock(LockOwner);
-        var session = new PrivacySession { Since = _time.GetLocalNow(), StartedBy = source };
+        var session = new PrivacySession { Since = _time.GetLocalNow(), StartedBy = source, SoundHeld = _sound is not null && _store.MuteSound };
         try
         {
             await _display.FlushAsync();
@@ -258,6 +275,11 @@ public sealed class PrivacyController : IDisposable
         _notRestored = [];
         _backend.SetActive(true);
         await EnforceAsync(session, fresh: false);
+        if (session.SoundHeld)
+        {
+            HoldSound();
+        }
+
         StartWatchdog();
         Publish();
 
@@ -297,6 +319,7 @@ public sealed class PrivacyController : IDisposable
         await _display.FlushAsync();
         _backend.SetActive(false);
         _display.Unlock();
+        notRestored.AddRange(ReleaseSound());
 
         _store.Active = null;
         _store.Save();
@@ -443,6 +466,35 @@ public sealed class PrivacyController : IDisposable
                 _problems[failed] = "cover_failed";
                 _logger.LogWarning("Privacy mode: couldn't cover monitor {Monitor}", failed);
             }
+        }
+    }
+
+    // ---- Sound ----
+
+    private void HoldSound()
+    {
+        try
+        {
+            _sound?.HoldMuted();
+            _problems.Remove(SoundProblemKey);
+        }
+        catch (Exception e)
+        {
+            _problems[SoundProblemKey] = "sound_failed";
+            _logger.LogError(e, "Privacy mode: muting the room failed");
+        }
+    }
+
+    private IReadOnlyList<string> ReleaseSound()
+    {
+        try
+        {
+            return _sound?.Release() ?? [];
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Privacy mode: unmuting the room failed");
+            return [];
         }
     }
 
@@ -594,6 +646,47 @@ public sealed class PrivacyController : IDisposable
         }
     }
 
+    /// <summary><c>{muteSound}</c>: whether privacy mode mutes the room. While it's on, the change applies at once.</summary>
+    private async Task<RemoteReply> SetOptionsCommand(RemoteCall call)
+    {
+        var muteSound = call.Has("muteSound") ? call.GetBool("muteSound") : (bool?)null;
+        await _gate.WaitAsync();
+        try
+        {
+            if (muteSound is { } mute)
+            {
+                if (mute && _sound is null)
+                {
+                    return RemoteReply.Fail("not_supported", 409);
+                }
+
+                _store.MuteSound = mute;
+                if (_store.Active is { } session && session.SoundHeld != mute)
+                {
+                    session.SoundHeld = mute;
+                    if (mute)
+                    {
+                        _store.Save(); // saved before muting, like the rest
+                        HoldSound();
+                    }
+                    else
+                    {
+                        _notRestored = ReleaseSound();
+                        _problems.Remove(SoundProblemKey);
+                    }
+                }
+            }
+
+            _store.Save();
+            Publish();
+            return RemoteReply.Ok();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     // ---- Section ----
 
     private static string MethodName(PrivacyMethod method) => method switch
@@ -650,6 +743,10 @@ public sealed class PrivacyController : IDisposable
             exitHotkey = _backend.ExitHotkey,
             monitors,
             notRestored = _notRestored,
+            soundAvailable = _sound is not null,
+            muteSound = _sound is not null && _store.MuteSound,
+            soundHeld = session?.SoundHeld == true,
+            soundProblem = _problems.GetValueOrDefault(SoundProblemKey),
         });
     }
 }

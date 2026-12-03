@@ -67,6 +67,21 @@ jobs:
           }
           if ($r.powerRequests -match 'DISPLAY:' -and -not $r.powerRequestSeen) { Write-Error 'The power request is missing from powercfg /requests'; exit 1 }
 
+      # The runner has no sound devices (often no Windows Audio service at all): this proves the Core Audio and media
+      # session code loads and copes with that, and that the report is written. Real devices are checked on the PC.
+      - name: Sound check (Core Audio, media sessions, Sonar lookup)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'sound.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-sound', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Sound test crashed'; exit 1 }
+          foreach ($w in @($r.writeBack)) {
+            if (-not ($w.volume -and $w.mute)) { Write-Error "Couldn't write back the volume of $($w.name)"; exit 1 }
+          }
+          if ($r.soundError) { Write-Warning "No Windows sound on this runner: $($r.soundError)" }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/

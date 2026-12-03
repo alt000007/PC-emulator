@@ -27,6 +27,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-sound [file]": what PocketPC sees of the sound outputs, apps, media and Sonar, as JSON.
+        // Changes nothing (volumes are written back with the values just read). CI runs it on Windows.
+        var testSound = Array.IndexOf(args, "--test-sound");
+        if (testSound >= 0)
+        {
+            Diagnostics.TestSound(testSound + 1 < args.Length ? args[testSound + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -159,6 +168,64 @@ internal static class Diagnostics
                 hotkeyRegistered = hotkey,
                 powerRequestSeen = requests?.Contains("PocketPC privacy mode", StringComparison.Ordinal),
                 powerRequests = requests,
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    public static void TestSound(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-sound.json");
+        object report;
+        try
+        {
+            using var backend = new WindowsSoundBackend();
+            using var media = new WindowsMediaBackend();
+            using var sonar = new Core.Remote.Sound.SonarClient();
+
+            var outputs = backend.Outputs();
+            var sessions = backend.Sessions();
+
+            // Write each value back unchanged: proves volume and mute can be set without changing anything.
+            var writeBack = outputs.Select(o => new
+            {
+                o.Name,
+                volume = backend.SetVolume(o.Id, o.Volume),
+                mute = backend.SetMute(o.Id, o.Muted),
+            }).ToList();
+
+            media.WaitReadyAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            Core.Remote.Sound.SonarState? sonarState = null;
+            string? sonarError = null;
+            try
+            {
+                sonarState = sonar.ReadAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception e)
+            {
+                sonarError = e.Message;
+            }
+
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                soundError = backend.InitError,
+                outputs,
+                devices = backend.Describe(),
+                apps = sessions.Select(s => new { s.AppName, s.ProcessId, s.IsSystemSounds, output = outputs.FirstOrDefault(o => o.Id == s.OutputId)?.Name, s.Volume, s.Muted, s.Playing }),
+                writeBack,
+                mediaError = media.InitError,
+                media = media.Current(),
+                sonar = sonarState,
+                sonarProblem = sonar.Problem,
+                sonarError,
+                sonarOutputIsWindowsId = sonarState?.OutputDeviceId is { } id ? outputs.Any(o => string.Equals(o.Id, id, StringComparison.OrdinalIgnoreCase)) : (bool?)null,
+                sonarOutputNameMatches = sonarState?.OutputDeviceName is { } name ? outputs.Any(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase)) : (bool?)null,
             };
         }
         catch (Exception e)

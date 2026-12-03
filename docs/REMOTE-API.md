@@ -44,9 +44,19 @@ actions; this document lists them as they arrive.
 | `display.setContrast` | `{"monitor":"…" \| "all","value":0-100}` | none | step 2 |
 | `display.setPower` | `{"monitor":"…" \| "all","on":true \| false}` | none | step 2 |
 | `display.refresh` | none | none (finds the monitors again; the new list arrives as a `display` update) | step 2 |
-
 | `privacy.set` | `{"on":true \| false}` | none | step 3 |
 | `privacy.setMethod` | `{"monitor":"…","method":"auto" \| "off" \| "dim" \| "cover" \| "dimCover"}` | none | step 3 |
+| `privacy.setOptions` | `{"muteSound":true \| false}` | none (applies at once while privacy mode is on) | step 4 |
+| `sound.setVolume` | `{"output":"<id>" \| "main","value":0-100}` | `{"volume":40,"capped":true}`: what was set (room outputs stop at the cap) | step 4 |
+| `sound.setMute` | `{"output":"<id>" \| "main","muted":true \| false}` | none | step 4 |
+| `sound.setOutput` | `{"output":"<id>","via"?:"sonar" \| "windows"}` | `{"via":"sonar" \| "windows"}`: what was changed | step 4 |
+| `sound.setCap` | `{"enabled":true \| false,"max"?:5-100}` | none | step 4 |
+| `sound.setRoom` | `{"output":"<id>","room":true \| false \| null}` | none (`null`: back to the automatic guess) | step 4 |
+| `sound.setAppVolume` | `{"app":"p1234" \| "system","value":0-100}` | none (every session of that app) | step 4 |
+| `sound.setAppMute` | `{"app":"…","muted":true \| false}` | none | step 4 |
+| `sound.sonar.setVolume` | `{"channel":"master" \| "game" \| "chatRender" \| "media" \| "aux" \| "chatCapture","value":0-100,"mix"?:"monitoring" \| "streaming"}` | none | step 4 |
+| `sound.sonar.setMute` | `{"channel":"…","muted":true \| false,"mix"?:"monitoring" \| "streaming"}` | none | step 4 |
+| `sound.media` | `{"action":"playPause" \| "next" \| "previous"}` | none | step 4 |
 
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
 `display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
@@ -55,6 +65,18 @@ until it's off, so it can restore them exactly).
 `privacy.setMethod` errors: `unknown_monitor` (404), `not_supported` (409, the method isn't in the monitor's
 `available` list) and `invalid_args` (unknown method name). While privacy mode is on, the monitor switches to the new
 method at once.
+`sound.*` errors:
+- `unknown_output` (404), `unknown_app` (404)
+- `privacy_on` (409): unmuting a room output while privacy mode keeps the room muted
+- `no_sonar` (409): Sonar isn't running
+- `needs_update` (502): Sonar answered but a route is gone (a SteelSeries GG update changed it)
+- `no_media` (409): nothing is playing
+- `not_supported` (409): e.g. sending Sonar's output to one of Sonar's own devices
+- `device_error` (502): Windows refused the change
+
+`sound.setOutput` without `via`: with Sonar running, Sonar's output (what you hear) moves to that device and Windows'
+default stays on Sonar; without Sonar, or for one of Sonar's own devices, Windows' default output changes (all three
+roles: console, multimedia, communications).
 
 #### The `display` section
 
@@ -128,7 +150,56 @@ method at once.
   - `cover_failed`
   - `cannot_hide`
   - `gone`: privacy mode changed it, and it's not connected now
-- `notRestored` lists monitors that were changed over DDC/CI but weren't connected when privacy mode was turned off.
+- `notRestored` lists monitors that were changed over DDC/CI, and sound outputs that were muted, but weren't
+  connected when privacy mode was turned off.
+- Sound (step 4): `soundAvailable` (the PC can mute the room), `muteSound` (privacy mode mutes the room; default
+  `true`), `soundHeld` (it's doing so now), `soundProblem` (`"sound_failed"` when muting failed, else `null`).
+
+#### The `sound` section
+
+```json
+{
+  "main": "{0.0.0.00000000}.{aaaa…}",
+  "outputs": [
+    {
+      "id": "{0.0.0.00000000}.{aaaa…}",
+      "name": "4 - MAG 242F (AMD High Definition Audio Device)",
+      "kind": "physical",
+      "room": true,
+      "roomAuto": true,
+      "isDefault": false,
+      "volume": 40,
+      "muted": false
+    },
+    { "id": "…", "name": "SteelSeries Sonar - Gaming", "kind": "sonar", "room": false, "roomAuto": true, "isDefault": true, "volume": 100, "muted": false }
+  ],
+  "playOn": { "via": "sonar", "output": "{0.0.0.00000000}.{aaaa…}" },
+  "apps": [ { "id": "p4242", "name": "Spotify", "volume": 80, "muted": false, "playing": true } ],
+  "cap": { "enabled": true, "max": 40, "min": 5 },
+  "held": false,
+  "sonar": {
+    "mode": "streamer",
+    "output": "{0.0.0.00000000}.{aaaa…}",
+    "channels": [ { "id": "game", "volume": 50, "muted": false, "streamVolume": 70, "streamMuted": true } ]
+  },
+  "sonarProblem": null,
+  "media": { "app": "Spotify", "title": "…", "artist": "…", "playing": true, "canPrevious": true, "canNext": true }
+}
+```
+
+- `kind`: `physical` (a real device: speakers, headphones, the monitor's HDMI audio, S/PDIF, Bluetooth), `virtual`
+  (Voicemeeter, VB-Cable…) or `sonar` (one of Sonar's devices).
+- `room`: whether the room hears it (`roomAuto`: that's the automatic guess, physical = room). The cap and privacy
+  mode's mute apply to room outputs.
+- `main`: the output whose volume you hear: the real device Sonar plays on when Sonar runs, else Windows' default.
+  `"main"` works as an output id in commands.
+- `playOn`: where the sound goes: Sonar's output (`via: "sonar"`) or Windows' default (`via: "windows"`).
+- `apps`: one entry per program (all its sessions on every output), `system` for Windows' system sounds; playing first.
+- `held`: privacy mode keeps the room muted.
+- `sonar` is `null` when Sonar isn't running, or before it's read: it's read every 2 s, only while a phone has the
+  Remote tab open. `streamVolume`/`streamMuted` (the stream mix) only exist in Streamer mode.
+- `sonarProblem`: `"needs_update"` when Sonar answered but a route is gone (a GG update changed it).
+- `media` is `null` when nothing is playing or paused.
 
 ### Live connection
 

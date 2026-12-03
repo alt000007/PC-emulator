@@ -30,16 +30,17 @@ Use your Windows PC and play PC games on your Android phone:
 A **Remote** tab is being added to both PocketPC apps. It will control screen brightness and monitor power, sound
 (including Sonar), keep-awake and power actions, presets and a status panel, at home and through Tailscale.
 Its key feature is **privacy mode**: it darkens your screens through the monitors' own hardware controls (DDC/CI)
-and lowers the sound. The PC keeps working and stays unlocked, and screen capture still sees the desktop.
+and mutes the room. The PC keeps working and stays unlocked, and screen capture still sees the desktop.
 
 | Step | State |
 |---|---|
 | 0. Research report + hardware check | ✅ [docs/REMOTE-RESEARCH.md](docs/REMOTE-RESEARCH.md), approved, with your results |
 | 1. Remote API + Remote screen | ✅ ([protocol](docs/REMOTE-API.md)) |
 | 2. Brightness, contrast, monitor on/off (DDC/CI) | ✅ |
-| 3. Privacy mode | ✅ this version (muting the room sound joins in step 4) |
-| 4. Sound (volume, cap, apps, outputs, Sonar) | next |
-| 5–9. Power, presets, status, remote access, polish | – |
+| 3. Privacy mode | ✅ |
+| 4. Sound (volume, cap, apps, outputs, Sonar, media) + muting the room in privacy mode | ✅ this version |
+| 5. Power and system (keep awake, lock/sleep/restart/shutdown, Do Not Disturb) | next |
+| 6–9. Presets, status, remote access, polish | – |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -49,9 +50,11 @@ and lowers the sound. The PC keeps working and stays unlocked, and screen captur
   - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
     (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
     and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
-  - **Privacy mode:** **Hide the screens** hides every monitor from the room; **tap to restore** puts back brightness,
-    contrast and power exactly as they were. Each monitor shows how it's hidden, with **Change** to pick another way.
-  - the coming sections (sound, power, status)
+  - **Privacy mode:** **Hide the screens** hides every monitor from the room and mutes the room; **tap to restore**
+    puts back brightness, contrast, power and sound exactly as they were. Each monitor shows how it's hidden, with
+    **Change** to pick another way. **Mute the room sound too** can be switched off.
+  - **Sound:** see [Sound](#sound) below
+  - the coming sections (power, status)
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -91,7 +94,24 @@ Hides the screens from the room while the PC keeps working. Windows stays unlock
 - **Command log:** turning it on or off from the phone, the tray, the hotkey or the test is logged.
 - **What the cover can't hide:** the Start menu, notifications, admin (UAC) prompts and full-screen games can appear on
   top of it. It goes back on top whenever another window comes to the front.
-- **Sound:** muting the room sound joins privacy mode in step 4, with the sound controls.
+- **Sound:** the outputs the room hears are muted and kept muted (one unmuted at the PC is muted again at once, and
+  headphones plugged in meanwhile are muted too). Streams, OBS and recordings still get the sound. Turning privacy
+  mode off unmutes only what wasn't muted before. Switch **Mute the room sound too** off to leave the sound alone.
+
+### Sound
+- **Volume:** the main slider is the output you actually hear. With Sonar running, that's the real device Sonar plays
+  on (your MAG 242F or headphones), not "Sonar - Gaming", whose Windows volume only scales the game channel.
+- **Plays on:** pick the output. With Sonar running, Sonar's output moves (Sonar's mixes and your stream keep
+  working); **Change Windows' default output instead…** is there too. Without Sonar, Windows' default changes.
+- **Volume cap:** **Cap the room's volume** + **Never louder than X %** (default 40 %). It applies to the outputs the
+  room hears, after every mixer, so the volume keys, an app, a game or Sonar can't get past it. Off until you turn it on.
+- **Sonar:** every channel (Master, Game, Chat, Media, Aux, Microphone) with **you hear** volume and mute and, in
+  Streamer mode, the **stream** volume. Read every 2 s, only while the Remote screen is open.
+- **Apps:** each app's volume and mute (all its outputs at once), playing apps first.
+- **Outputs:** every output with volume, mute and **The room hears this**. PocketPC guesses it from the driver: real
+  devices (HD Audio, HDMI, S/PDIF, USB, Bluetooth) yes, virtual ones (Sonar, Voicemeeter, VB-Cable) no.
+- **Media:** what's playing (app, title, artist) with previous, play/pause and next, through Windows' media sessions.
+- To see what the PC finds, run `PocketPC.exe --test-sound` and open `%TEMP%\pocketpc-sound.json`. It changes nothing.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -186,6 +206,36 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 25. **Quitting PocketPC from the tray turns privacy mode off**: you're at the PC. A Windows restart or a crash keeps it
     on.
 26. **Privacy mode on the phone is one tap, both ways**, with no confirmation: it's harmless and fully undoable.
+27. **"The room" is the real outputs**: anything with hardware behind it (HD Audio, including the monitor's HDMI audio,
+    S/PDIF, USB, Bluetooth). Virtual outputs (Sonar, Voicemeeter, VB-Cable) only pass sound on. The companion asks
+    Windows which driver each output ends in (software drivers are "root" devices), with known virtual names as a
+    fallback. Each output's guess can be changed on the phone.
+28. **The cap and privacy mode's mute act on the room outputs**, after every mixer. With Sonar, games and apps play
+    into Sonar's devices and Sonar plays into your real device, so muting or capping that one covers everything you'd
+    hear, while Sonar's stream mix, OBS and recordings keep the sound. Exception: a program that uses a device in
+    exclusive mode, or Voicemeeter using its "KS" driver path, bypasses Windows' volume. If Voicemeeter is in your
+    chain, check that the test below really silences the room.
+29. **The cap is off until you turn it on; 40 % when you do**, minimum 5 %. It's enforced on Windows' own change
+    notifications (no polling): the volume is put back at once when anything turns a room output up past the cap.
+30. **Privacy mode mutes the room by default** (your Step 0 choice). The mute states are saved to
+    `%LOCALAPPDATA%\PocketPC\sound.json` before anything is muted, and survive restarts. From the phone, unmuting a
+    room output is refused while it's on (`privacy_on`); at the PC, press Ctrl+Alt+Shift+P.
+31. **The output switch moves Sonar's output when Sonar runs**, not Windows' default: switching Windows away from
+    Sonar would bypass Sonar's mixes and your stream audio. Windows' default output is changed for all three roles
+    (console, multimedia, communications), like the Windows sound settings do.
+32. **Sonar's API is unofficial** (community-documented). All its routes are in one file
+    (`pc/src/PocketPC.Core/Remote/Sound/SonarClient.cs`). The companion finds Sonar through SteelSeries GG's
+    `coreProps.json`, talks to it only on this PC (loopback addresses), accepts GG's self-signed certificate only
+    there, and opens a new connection per request (Sonar's server hangs on reused ones). If a GG update changes a route,
+    the phone says Sonar needs a PocketPC update and everything else keeps working. If Sonar's device ids turn out to
+    differ from Windows' ones, the output is matched by name.
+33. **Per-app volume groups an app's sessions** (Chrome may play on Sonar's Media and Gaming devices at once). The
+    slider shows the loudest and sets them all. App names come from the app's own session name, else its file
+    description, else its file name.
+34. **Media keys use Windows' media sessions** (what the volume flyout shows): Spotify, browsers, Media Player and other
+    apps that register. A game's own music isn't one.
+35. **`PocketPC.exe --test-sound [file]`** writes what the companion sees (outputs and the driver each ends in, apps,
+    media, Sonar) to `%TEMP%\pocketpc-sound.json`. It only writes each volume back with the value it just read.
 
 ## Tests
 
@@ -199,6 +249,9 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Remote: every command is logged | Automated: successful, unknown, invalid, failed and refused commands each produce one log line. Also tested: rotation (5 × 1 MB), the rate limit, and that lines can't be forged with newlines. |
 | Remote screen on the phone | **Manual:** open Remote, check "Connected on your home network", tap **Test connection**, then look at **Command log…** on the PC. |
 | Privacy mode | Automated (C#, simulated monitors and Windows parts): each monitor gets the right method; values are saved to disk before anything changes and restored exactly (raw values, not percent); a screen already off stays off; phone screen controls wait; it survives a restart; the watchdog re-hides a monitor that woke up and leaves a silent one alone; a monitor that disconnects in standby is remembered and dimmed + covered; new and unplugged monitors; the exit hotkey, tray test, phone command and log lines. **CI on Windows:** the real cover window is checked to be invisible to screen capture (a magenta window underneath must still be captured), click-through, never focused and on top, and the "keep the display on" request shows in `powercfg /requests`. **Manual:** on your PC, use **Test privacy mode (15 s)**, and check that a screenshot or OBS still shows the desktop while the screens are hidden. |
+| Sound: volume cap | Automated (C#, simulated Windows sound): enabling the cap lowers only the room outputs; turning one up "at the PC" is undone at once; phone changes are clamped and say so; it survives a restart; changing what counts as the room. **Manual:** set a cap, then press the volume keys on the PC. |
+| Sound: privacy mode mutes the room | Automated: room outputs muted, virtual ones and Sonar's untouched; unmuting at the PC is undone; the phone can't unmute; new headphones are muted too; turning off unmutes only what wasn't muted; survives a restart; an unplugged output is reported; a leftover mute is undone at start; the "Mute the room sound too" switch, also while on. **Manual:** turn privacy mode on while music plays; the room goes silent while OBS still records the sound. |
+| Sound: per-app volume, output switching with Sonar | Automated: an app's sessions on every output change together; output switch through Sonar (Windows' default stays on Sonar) and through Windows; the main volume follows Sonar's output; Sonar is only read while a phone watches; Sonar channels for you and the stream; Sonar's routes against a fake Sonar server (Streamer and Classic, device matching, a route gone after an update, Sonar moving to a new port, nothing sent to non-local addresses); media keys. **CI on Windows:** the real Core Audio, media sessions and Sonar lookup run on a machine without sound devices and write their report. **Manual (with Sonar):** move the app and Sonar sliders and switch outputs from the phone, and run `PocketPC.exe --test-sound`. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
 ## Development
