@@ -47,7 +47,7 @@ actions; this document lists them as they arrive.
 | `display.refresh` | none | none (finds the monitors again; the new list arrives as a `display` update) | step 2 |
 | `privacy.set` | `{"on":true \| false}` | none | step 3 |
 | `privacy.setMethod` | `{"monitor":"…","method":"auto" \| "off" \| "dim" \| "cover" \| "dimCover"}` | none | step 3 |
-| `privacy.setOptions` | `{"muteSound":true \| false}` | none (applies at once while privacy mode is on) | step 4 |
+| `privacy.setOptions` | `{"muteSound":true \| false, "lightsOff":true \| false}` (either or both) | none (applies at once while privacy mode is on); `lightsOff:true` is `409 not_supported` on a PC without lighting support | step 4, `lightsOff` step 9 |
 | `sound.setVolume` | `{"output":"<id>" \| "main","value":0-100}` | `{"volume":40,"capped":true}`: what was set (room outputs stop at the cap) | step 4 |
 | `sound.setMute` | `{"output":"<id>" \| "main","muted":true \| false}` | none | step 4 |
 | `sound.setOutput` | `{"output":"<id>","via"?:"sonar" \| "windows"}` | `{"via":"sonar" \| "windows"}`: what was changed | step 4 |
@@ -210,6 +210,14 @@ roles: console, multimedia, communications).
   connected when privacy mode was turned off.
 - Sound (step 4): `soundAvailable` (the PC can mute the room), `muteSound` (privacy mode mutes the room; default
   `true`), `soundHeld` (it's doing so now), `soundProblem` (`"sound_failed"` when muting failed, else `null`).
+- RGB lighting (step 9):
+  - `lightsApps`: the lighting apps installed on the PC that PocketPC can switch off (`"SteelSeries GG"`,
+    `"Logitech G HUB"`); empty when none
+  - `lightsOff`: privacy mode switches the lighting off too (default `false`)
+  - `lightsHeld`: it's doing so now
+  - `lightsFailed`: while held, the apps that didn't switch off at the last try (GG not running, G HUB not allowing
+    apps to control the lighting); empty otherwise. Tried again every 5 s, and the section is republished when this
+    changes.
 
 #### The `sound` section
 

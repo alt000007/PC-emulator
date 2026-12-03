@@ -27,10 +27,11 @@ Use your Windows PC and play PC games on your Android phone:
 
 ## Remote tab (PCRemote): control your PC's settings from the phone
 
-A **Remote** tab is being added to both PocketPC apps. It will control screen brightness and monitor power, sound
-(including Sonar), keep-awake and power actions, presets and a status panel, at home and through Tailscale.
-Its key feature is **privacy mode**: it darkens your screens through the monitors' own hardware controls (DDC/CI)
-and mutes the room. The PC keeps working and stays unlocked, and screen capture still sees the desktop.
+Both PocketPC apps have a **Remote** tab. It controls screen brightness and monitor power, sound (including Sonar),
+keep-awake and power actions, presets and a status panel, at home and through Tailscale.
+Its key feature is **privacy mode**: it darkens your screens through the monitors' own hardware controls (DDC/CI),
+or a black window that screen capture doesn't see, and mutes the room (and, if you like, switches the RGB lighting
+off). The PC keeps working and stays unlocked, and screen capture still sees the desktop.
 
 | Step | State |
 |---|---|
@@ -52,7 +53,8 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
   - **Test connection**, which shows how fast the PC answers
   - **Privacy mode:** **Hide the screens** hides every monitor from the room and mutes the room; **tap to restore**
     puts back brightness, contrast, power and sound exactly as they were. Each monitor shows how it's hidden, with
-    **Change** to pick another way. **Mute the room sound too** can be switched off.
+    **Change** to pick another way. **Mute the room sound too** can be switched off, and **Switch the RGB lighting off
+    too** switched on (SteelSeries GG and Logitech G HUB).
   - **Presets:** see [Presets and schedules](#presets-and-schedules) below
   - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
     (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
@@ -103,6 +105,13 @@ Hides the screens from the room while the PC keeps working. Windows stays unlock
 - **Sound:** the outputs the room hears are muted and kept muted (one unmuted at the PC is muted again at once, and
   headphones plugged in meanwhile are muted too). Streams, OBS and recordings still get the sound. Turning privacy
   mode off unmutes only what wasn't muted before. Switch **Mute the room sound too** off to leave the sound alone.
+- **RGB lighting (optional, off by default):** switch on **Switch the RGB lighting off too** and privacy mode also
+  turns your SteelSeries and Logitech lighting black. PocketPC asks SteelSeries GG and Logitech G HUB to show black, the
+  way a game asks them to light up, and lets go when privacy mode ends: each app then shows your own lighting again
+  (SteelSeries within 15 seconds). Nothing in GG or G HUB is changed. The phone says if one of them didn't switch off:
+  GG must be running, and in G HUB **Settings → Allow games & applications to control illumination** must be on. To
+  try it at the PC, close PocketPC and run `PocketPC.exe --test-lights` (the lights go dark for 10 seconds; the result
+  is in `%TEMP%\pocketpc-lights.json`).
 
 ### Sound
 - **Volume:** the main slider is the output you actually hear. With Sonar running, that's the real device Sonar plays
@@ -197,6 +206,33 @@ What the phone shows:
   make sure it's a **Private** network (PocketPC's firewall rule only opens on private networks; Tailscale normally sets
   this itself).
 - To see what the PC finds, run `PocketPC.exe --test-access` and open `%TEMP%\pocketpc-access.json`.
+
+### Try it on your PC
+Everything below has been checked automatically, but only your PC has your monitor, Sonar, OBS, lighting and
+Tailscale. Quit PocketPC from the tray first, then open a terminal in PocketPC's folder. Each check writes its result to
+`%TEMP%` (paste it to me if something looks wrong). None of them changes anything for good.
+
+| Run | What it checks | Result file |
+|---|---|---|
+| The hardware check (below), then look in the monitor's own menu for **DDC/CI** | why the MAG 242F doesn't answer DDC/CI | Desktop: `PocketPC-hardware-check.txt` |
+| `PocketPC.exe --list-monitors` | what PocketPC sees of the monitors | `pocketpc-monitors.json` |
+| `PocketPC.exe --test-sound` | outputs, apps, media and Sonar (tell me if Voicemeeter is part of your sound chain) | `pocketpc-sound.json` |
+| `PocketPC.exe --test-power` | night light, Do Not Disturb, keep awake | `pocketpc-power.json` |
+| `PocketPC.exe --test-status` (start OBS, and LibreHardwareMonitor or HWiNFO, first) | CPU/GPU load and temperatures, OBS | `pocketpc-status.json` |
+| `PocketPC.exe --test-access` (after installing Tailscale) | Tailscale on the PC | `pocketpc-access.json` |
+| `PocketPC.exe --test-lights` | SteelSeries and Logitech lighting go dark for 10 s, then come back | `pocketpc-lights.json` |
+| `PocketPC.exe --measure` (about 5 minutes) | PocketPC's CPU and memory on your PC | `pocketpc-measure.json` |
+
+Then start PocketPC again and, on the phone:
+1. Tray → **Test privacy mode (15 s)** first, then **Hide the screens** on the phone. While hidden, take a screenshot
+   or look at OBS's preview: it should show the desktop. **Tap to restore**.
+2. Set a volume cap and press the volume keys on the PC; move the app and Sonar sliders; switch outputs.
+3. **Lock** with a countdown and cancel it on the phone, then at the PC; switch night light and Do Not Disturb.
+4. Tap each preset and check the command log (tray → **Command log…**).
+5. Start streaming or recording in OBS: the status panel says **Live** and privacy mode warns.
+6. Tray → **Allow Peek (phone sees a screenshot)**, then **Peek at the screens** on the phone.
+7. After the Tailscale setup above: **Test through Tailscale**, then switch the phone's Wi-Fi off and use the Remote
+   screen on mobile data. With auto-Away on, the PC should go to Away about 5 minutes after you leave.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -396,6 +432,24 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     that's in the Tailscale admin console, so it warns instead (in bold from 14 days before).
 62. **`PocketPC.exe --test-access [file]`** writes what Tailscale reports (state, address, name, key expiry), how long
     asking took and the addresses phones can use to `%TEMP%\pocketpc-access.json`. It changes nothing.
+63. **RGB off is off by default.** It's optional in your spec and hasn't been tried on your SteelSeries and Logitech
+    gear yet. Run `PocketPC.exe --test-lights` once, then switch it on in privacy mode on the phone.
+64. **RGB off hands the lighting back instead of saving colours.** PocketPC never touches your GG or G HUB profiles;
+    letting go makes each app show your own lighting again, which is the exact restore for lighting. If PocketPC
+    crashes, both apps take the lighting back by themselves (Logitech at once, SteelSeries within 15 s), and PocketPC
+    switches it off again when it restarts with privacy mode still on.
+65. **While the lighting is held off, PocketPC tells the apps again every 5 s.** SteelSeries gives the lighting back
+    after 15 s without hearing from a program, so this is the one timer RGB off adds, and it only exists while privacy
+    mode keeps the lighting off. It also picks up GG if it starts after privacy mode did.
+66. **Logitech goes through G HUB's own LED SDK**, found through the registry entry G HUB creates for games, so nothing
+    of Logitech's is shipped with PocketPC. It's only loaded when the lighting is switched off. Other brands (Corsair
+    iCUE, Razer, ASUS Aura, OpenRGB) aren't supported: the hardware check found only SteelSeries GG and G HUB on your PC.
+67. **The main window no longer polls while closed.** It refreshed Sunshine's state every 10 s even while closed to
+    the tray; now it does only while it's on screen, and once right away when you open it.
+68. **`PocketPC.exe --measure [seconds] [file]`** runs the whole companion (tray icon, server and every Remote feature)
+    with a throw-away data folder and a free port, and measures its CPU and memory idle, while a simulated phone watches,
+    during OBS's 30 s grace period, and idle again (default 60 s each; close PocketPC first). CI runs it on Windows for
+    every change. The result is in `%TEMP%\pocketpc-measure.json`.
 
 ## Tests
 
@@ -416,6 +470,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Power: confirm, countdown, cancel | Automated (C#, simulated Windows power): an action without confirmation is refused; it runs only when the countdown ends; cancel from the phone and from the PC; one at a time; the countdown range; Windows refusing is reported; keep awake with a timer, after a restart, and a timer that ran out while PocketPC was closed; night light and Do Not Disturb read back after changing, "not applied" and "not supported". **CI on Windows:** keep awake appears in `powercfg /requests` and goes away when switched off. **Manual:** tap **Lock** and cancel on the phone, tap it again and cancel at the PC, then let one run; switch night light and Do Not Disturb and check Windows' Settings. |
 | Away from home (Tailscale) | Automated (C#): reading Tailscale's answer (state, address, name, key expiry; account names and other devices never published), every Tailscale state, odd output; Tailscale is asked when a phone opens the Remote screen, once after a burst of network changes while one watches and never while none does; **Check again** is logged; a failure reads "unknown". **Java:** home addresses stay ahead of Tailscale (also fixing lists saved by older versions), mobile data tries Tailscale first, learning addresses from the PC (home-network and Tailscale IPv4 only, at most 8). **CI on Windows:** `--test-access` must report a Tailscale state (`not_installed` on GitHub's machines). **Manual:** set up Tailscale on both, open Remote at home and tap **Test through Tailscale**; then switch the phone's Wi-Fi off: the top line should say **Connected through Tailscale** and every control should work; the command log shows the 100.x address. Back on Wi-Fi at home it should say **Connected on your home network** again. |
 | Status | Automated (C#, simulated readings): nothing is measured while no phone watches; every 2 s while one does (one sampler for two phones); no stale numbers after; a failing reading; OBS connected while watching and let go 30 s after the last phone leaves; Peek off by default with no phone command to switch it on; switched at the PC, logged and remembered; the picture's size, the one-per-second limit, a failed capture, and that the picture never reaches the log. **OBS (C#, a fake obs-websocket 5 server):** the password handshake, OBS without a password, a wrong password (`auth_failed`), the WebSocket server off, OBS not running or quitting, live and recording events, reading OBS's settings file. **CI on Windows:** `--test-status` must read CPU load and memory; GPU and Peek are reported. **Manual:** open Remote while a game runs and compare with Task Manager; start LibreHardwareMonitor or HWiNFO for the CPU temperature; start streaming or recording in OBS and check **Live** and the warning in privacy mode; allow Peek in the tray and tap **Peek at the screens** (then check the command log). |
+| Privacy mode: RGB off | Automated (C#): every installed lighting app is switched off and kept off (again every 5 s, nothing after letting go); one app failing never stops the others; GG starting later is picked up and the phone told; both handed back, even one that failed halfway; off by default, on with privacy mode, survives a restart, the option applies at once while on and is refused on a PC without lighting support. **SteelSeries (C#, a fake GameSense server):** registration with solid black handlers for keyboards, mice, headsets and zoned devices; the keep-alive only sends events; letting go stops and removes PocketPC from GG; GG not running, on an old port, restarted, or refusing one kind of device; only loopback addresses. **CI on Windows:** `--test-lights` runs (no lighting apps there). **Manual:** close PocketPC, run `PocketPC.exe --test-lights` and watch the keyboard, mouse and headset go dark for 10 s and come back; then switch **Switch the RGB lighting off too** on and use privacy mode. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
 ## Development

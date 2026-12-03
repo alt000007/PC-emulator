@@ -110,8 +110,11 @@ Screen capture still sees the real desktop, and simulated mouse/keyboard input d
 - **Sound (optional, on by default):** mutes the room output, or caps it at a low level. That means the real speakers or
   headphones, not individual apps or Sonar channels, so what OBS sends to your stream is not changed. *(To confirm on
   your setup in the audio step.)*
-- **RGB off (optional):** through SteelSeries GG's lighting API (GameSense) for SteelSeries gear, and through OpenRGB if
-  you run it. Other brands' apps mostly have no "off" API. The check lists which lighting apps you run.
+- **RGB off (optional, off by default):** through SteelSeries GG's lighting API (GameSense) for SteelSeries gear, and
+  through the LED SDK that Logitech G HUB installs for Logitech gear. PocketPC asks each app to show black (as a game
+  would) and lets go afterwards, so each app shows your own lighting again: nothing in their settings changes. Other
+  brands' apps mostly have no "off" API. The check lists which lighting apps you run. *(Built in step 9; OpenRGB isn't
+  supported yet.)*
 - **Exact restore.** Before changing anything, the companion saves the state of everything it touches to disk:
   brightness, contrast and power state per monitor, volume and mute per output, Sonar channel volumes and RGB.
   - **Turning privacy mode off** puts all of it back exactly.
@@ -278,7 +281,8 @@ In general:
 - **Hardware volume knobs** can't be capped.
 - **CPU temperature** needs LibreHardwareMonitor or HWiNFO running.
 - **Night light and Do Not Disturb** use undocumented Windows internals, so a Windows update could break them.
-- **RGB off** only works for SteelSeries gear (GameSense) and devices OpenRGB supports.
+- **RGB off** only works for SteelSeries gear (GameSense, GG must be running) and Logitech gear (G HUB, with "Allow
+  games & applications to control illumination" on). SteelSeries can take up to 15 s to show your lighting again.
 - **Sonar control** uses an unofficial API, so a GG update can break it until PocketPC is updated.
 - **A PC that's asleep or shut down** can't be woken from the phone until the Wake-on-LAN step. Waking it from outside
   home also needs another always-on device at home, such as the router, a Raspberry Pi or a NAS.
