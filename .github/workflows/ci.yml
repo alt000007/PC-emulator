@@ -125,6 +125,21 @@ jobs:
           if ($r.error) { Write-Error 'Access test crashed'; exit 1 }
           if (-not $r.tailscale.state) { Write-Error 'No Tailscale state'; exit 1 }
 
+      - name: Idle CPU and memory (the whole companion, 45 s per phase)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'measure.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--measure', '45', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Measurement failed'; exit 1 }
+          foreach ($p in $r.phases) {
+            "{0,-32} CPU {1,6:N2} % of one core ({2,6:N3} % of the PC)   working set {3,6:N1} MB   private {4,6:N1} MB" -f `
+              $p.name, $p.cpuPercentOfOneCore, $p.cpuPercentOfPc, $p.workingSetMb, $p.privateMb
+          }
+          $idle = $r.phases | Where-Object name -eq 'idle again'
+          if ($idle.cpuPercentOfOneCore -gt 1) { Write-Warning "Idle CPU is $($idle.cpuPercentOfOneCore) % of one core" }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/

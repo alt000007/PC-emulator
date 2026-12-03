@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PocketPC.Core;
@@ -60,6 +61,19 @@ internal static class Program
         if (testAccess >= 0)
         {
             Diagnostics.TestAccess(testAccess + 1 < args.Length ? args[testAccess + 1] : null);
+            return;
+        }
+
+        // "PocketPC.exe --measure [seconds] [file]": runs the whole companion (tray icon, server, every Remote feature)
+        // with a throw-away data folder and a free port, and measures its CPU and memory: idle, while a simulated phone
+        // watches the Remote tab, during OBS's grace period, and idle again. Close PocketPC first. CI runs it on Windows.
+        var measure = Array.IndexOf(args, "--measure");
+        if (measure >= 0)
+        {
+            var rest = args.Skip(measure + 1).ToList();
+            var seconds = rest.Count > 0 && int.TryParse(rest[0], out var s) && s is >= 5 and <= 600 ? s : 60;
+            var file = rest.FirstOrDefault(a => !int.TryParse(a, out _));
+            Diagnostics.Measure(seconds, file);
             return;
         }
 
@@ -291,6 +305,157 @@ internal static class Diagnostics
         }
 
         Write(file, report);
+    }
+
+    public static void Measure(int phaseSeconds, string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-measure.json");
+        var folder = Path.Combine(Path.GetTempPath(), "pocketpc-measure-" + Guid.NewGuid().ToString("N"));
+        object report;
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            var paths = new CompanionPaths(folder);
+            var settings = CompanionSettings.LoadOrCreate(paths.Settings);
+            settings.Port = 0; // a free port, so it can run next to nothing else's
+            settings.Save(paths.Settings);
+
+            var host = new CompanionHost(paths);
+            var phases = new List<object>();
+            string? failure = null;
+            var done = false;
+            try
+            {
+                host.StartAsync().GetAwaiter().GetResult();
+                var phone = new Core.Devices.PairedDevice
+                {
+                    Id = "6d65617375726531",
+                    Name = "Measurement phone",
+                    CertificateFingerprint = new string('0', 64),
+                    PairedAt = DateTimeOffset.UtcNow,
+                };
+                host.Devices.Add(phone);
+
+                using var context = new TrayContext(host, showWindow: false);
+                var started = Stopwatch.GetTimestamp();
+                var measuring = new Thread(() =>
+                {
+                    try
+                    {
+                        var length = TimeSpan.FromSeconds(phaseSeconds);
+                        Thread.Sleep(TimeSpan.FromSeconds(15)); // start-up: monitor scan, Tailscale, first sections
+                        phases.Add(Phase("idle", length));
+
+                        // A phone with the Remote tab open: what the live connection does with each update.
+                        using (var subscription = host.Remote.State.Subscribe(phone))
+                        {
+                            var reader = new Thread(() =>
+                            {
+                                try
+                                {
+                                    while (!subscription.Closed.IsCancellationRequested)
+                                    {
+                                        if (subscription.WaitAsync(TimeSpan.FromSeconds(20), subscription.Closed).GetAwaiter().GetResult())
+                                        {
+                                            foreach (var update in subscription.TakePending())
+                                            {
+                                                _ = update.Value?.GetRawText();
+                                            }
+                                        }
+                                    }
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    // closed
+                                }
+                            }) { IsBackground = true };
+                            reader.Start();
+                            phases.Add(Phase("phone watching", length));
+                        }
+
+                        phases.Add(Phase("phone left (OBS grace period)", Core.Remote.Status.StatusController.ObsGrace));
+                        phases.Add(Phase("idle again", length));
+                    }
+                    catch (Exception e)
+                    {
+                        failure = e.ToString();
+                    }
+                    finally
+                    {
+                        Volatile.Write(ref done, true);
+                    }
+                }) { IsBackground = true, Name = "PocketPC-measure" };
+                measuring.Start();
+
+                using var check = new System.Windows.Forms.Timer { Interval = 500 };
+                check.Tick += (_, _) =>
+                {
+                    if (Volatile.Read(ref done))
+                    {
+                        check.Stop();
+                        context.ExitThread();
+                    }
+                };
+                check.Start();
+                Application.Run(context);
+
+                using var self = Process.GetCurrentProcess();
+                report = new
+                {
+                    windowsVersion = Environment.OSVersion.Version.ToString(),
+                    logicalProcessors = Environment.ProcessorCount,
+                    phaseSeconds,
+                    totalSeconds = Math.Round(Stopwatch.GetElapsedTime(started).TotalSeconds),
+                    phases,
+                    error = failure,
+                };
+            }
+            finally
+            {
+                host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        try
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // a log file still open: it's in %TEMP%
+        }
+
+        Write(file, report);
+    }
+
+    /// <summary>CPU used over one phase (per core, and as Task Manager shows it: of the whole PC) and memory at its end.</summary>
+    private static object Phase(string name, TimeSpan length)
+    {
+        using var process = Process.GetCurrentProcess();
+        var cpuBefore = process.TotalProcessorTime;
+        var started = Stopwatch.GetTimestamp();
+        Thread.Sleep(length);
+        process.Refresh();
+        var cpu = process.TotalProcessorTime - cpuBefore;
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        var ofOneCore = cpu.TotalMilliseconds / elapsed.TotalMilliseconds * 100;
+        return new
+        {
+            name,
+            seconds = Math.Round(elapsed.TotalSeconds, 1),
+            cpuMs = Math.Round(cpu.TotalMilliseconds),
+            cpuPercentOfOneCore = Math.Round(ofOneCore, 3),
+            cpuPercentOfPc = Math.Round(ofOneCore / Environment.ProcessorCount, 3),
+            workingSetMb = Math.Round(process.WorkingSet64 / 1048576.0, 1),
+            privateMb = Math.Round(process.PrivateMemorySize64 / 1048576.0, 1),
+            managedHeapMb = Math.Round(GC.GetTotalMemory(false) / 1048576.0, 1),
+            threads = process.Threads.Count,
+            handles = process.HandleCount,
+        };
     }
 
     public static void TestAccess(string? file)

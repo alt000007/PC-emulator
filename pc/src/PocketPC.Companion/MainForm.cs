@@ -28,6 +28,7 @@ internal sealed class MainForm : Form
     private readonly Button _commandLog = new() { Text = "Command log…", AutoSize = true };
     private readonly CheckBox _autoStart = new() { Text = "Start PocketPC with Windows", AutoSize = true };
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 10_000 };
+    private bool _wasHidden;
     private bool _allowClose;
     private SunshineAccess? _lastAccess;
 
@@ -99,7 +100,6 @@ internal sealed class MainForm : Form
 
         _host.Devices.Changed += OnDevicesChanged;
         _refreshTimer.Tick += async (_, _) => await RefreshSunshineAsync();
-        _refreshTimer.Start();
 
         RefreshAutoStart();
         RefreshConnection();
@@ -130,6 +130,28 @@ internal sealed class MainForm : Form
 
         using var dialog = new PairingForm(_host);
         dialog.ShowDialog(this);
+    }
+
+    /// <summary>
+    /// Sunshine's state is refreshed every 10 s only while this window is on screen. Closed to the tray, nothing
+    /// polls; showing it again refreshes at once.
+    /// </summary>
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible)
+        {
+            _refreshTimer.Stop();
+            _wasHidden = true;
+            return;
+        }
+
+        _refreshTimer.Start();
+        if (_wasHidden)
+        {
+            _wasHidden = false;
+            _ = RefreshSunshineAsync();
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
