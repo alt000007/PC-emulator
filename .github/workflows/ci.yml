@@ -29,9 +29,9 @@ jobs:
       - name: Publish PocketPC.exe
         run: dotnet publish pc/src/PocketPC.Companion -c Release -o out/PocketPC-Windows
 
-      - name: Add installer script
+      - name: Add installer and hardware-check scripts
         shell: pwsh
-        run: Copy-Item scripts/install-pc.ps1 out/PocketPC-Windows/
+        run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -39,6 +39,33 @@ jobs:
           path: |
             out/PocketPC-Windows/PocketPC.exe
             out/PocketPC-Windows/install-pc.ps1
+            out/PocketPC-Windows/check-remote-hardware.ps1
+
+  hardware-check:
+    name: Hardware check script (Windows PowerShell 5.1 and 7)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # The CI machine has no real monitors or speakers; this proves the script compiles,
+      # its parsers work, and every section finishes without crashing on both PowerShell versions.
+      - name: Windows PowerShell 5.1
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-remote-hardware.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-remote-hardware.ps1 -NoTests -NoPause -OutFile "$env:RUNNER_TEMP\check-ps51.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Content "$env:RUNNER_TEMP\check-ps51.txt"
+
+      - name: PowerShell 7
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/check-remote-hardware.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          pwsh -NoProfile -File scripts/check-remote-hardware.ps1 -NoTests -NoPause -OutFile "$env:RUNNER_TEMP\check-ps7.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Content "$env:RUNNER_TEMP\check-ps7.txt"
 
   interop:
     name: Phone ↔ PC pairing interop
