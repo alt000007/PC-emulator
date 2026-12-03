@@ -683,7 +683,8 @@ namespace PocketPCCheck
 '@
 
 if (-not ('PocketPCCheck.Displays' -as [type])) {
-    Add-Type -TypeDefinition $nativeSource -Language CSharp -IgnoreWarnings
+    # PowerShell 7 prints an "obsolete WebRequest" warning; WebRequest is kept because it also works in 5.1.
+    Add-Type -TypeDefinition $nativeSource -Language CSharp -IgnoreWarnings -WarningAction SilentlyContinue
 }
 [PocketPCCheck.Displays]::MakeDpiAware()
 try {
@@ -732,7 +733,7 @@ function Invoke-Safely([string]$what, [scriptblock]$block) {
     catch { Add-Line "  ($what failed: $($_.Exception.Message))" 'Yellow' }
 }
 
-function ConvertTo-HexByte([int]$value) { return ('{0:X2}' -f $value) }
+function ConvertTo-HexByte([int64]$value) { return ('{0:X2}' -f $value) }
 
 # ------------------------------------------------------------------------------------------------
 # DDC/CI capability string parsing: "vcp(02 10 12 D6(01 04 05) 60(0F 11))" -> @{ 0x10 = @(); 0xD6 = @(1,4,5) }
@@ -868,77 +869,83 @@ try {
             Codes = @{}; Brightness = $null; Contrast = $null; Power = $null
         }
 
-        # Friendly name and cable type from the monitor's EDID (via WMI)
-        if ($m.InterfaceName) {
-            $parts = $m.InterfaceName.Split('#')
-            if ($parts.Count -ge 3) {
-                $key = "DISPLAY\$($parts[1])\$($parts[2])_"
-                $id = $wmiIds | Where-Object { $_.InstanceName.StartsWith($key, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
-                if ($id) {
-                    $vendorCode = ConvertFrom-WmiChars $id.ManufacturerName
-                    $vendor = if ($pnpVendors.ContainsKey($vendorCode)) { $pnpVendors[$vendorCode] } else { $vendorCode }
-                    $model = ConvertFrom-WmiChars $id.UserFriendlyName
-                    if (-not $model) { $model = ConvertFrom-WmiChars $id.ProductCodeID }
-                    $record.Name = ("{0} {1}" -f $vendor, $model).Trim()
-                    if ($id.YearOfManufacture) { $record.Name += " ($($id.YearOfManufacture))" }
-                }
-                $conn = $wmiConnections | Where-Object { $_.InstanceName.StartsWith($key, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
-                if ($conn) {
-                    $tech = [int64]$conn.VideoOutputTechnology
-                    if ($tech -eq 2147483648 -or $tech -eq -2147483648) { $record.Connection = 'built-in screen' }
-                    elseif ($connectionTypes.ContainsKey([int]$tech)) { $record.Connection = $connectionTypes[[int]$tech] }
-                    else { $record.Connection = "type $tech" }
+        try {
+            # Friendly name and cable type from the monitor's EDID (via WMI)
+            if ($m.InterfaceName) {
+                $parts = $m.InterfaceName.Split('#')
+                if ($parts.Count -ge 3) {
+                    $key = "DISPLAY\$($parts[1])\$($parts[2])_"
+                    $id = $wmiIds | Where-Object { $_.InstanceName.StartsWith($key, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+                    if ($id) {
+                        $vendorCode = ConvertFrom-WmiChars $id.ManufacturerName
+                        $vendor = if ($pnpVendors.ContainsKey($vendorCode)) { $pnpVendors[$vendorCode] } else { $vendorCode }
+                        $model = ConvertFrom-WmiChars $id.UserFriendlyName
+                        if (-not $model) { $model = ConvertFrom-WmiChars $id.ProductCodeID }
+                        $record.Name = ("{0} {1}" -f $vendor, $model).Trim()
+                        if ($id.YearOfManufacture) { $record.Name += " ($($id.YearOfManufacture))" }
+                    }
+                    $conn = $wmiConnections | Where-Object { $_.InstanceName.StartsWith($key, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+                    if ($conn) {
+                        # A UInt32 in WMI: 0x80000000 = built-in, 0xFFFFFFFF = "other", 0xFFFFFFFE = unknown
+                        $tech = [int64]$conn.VideoOutputTechnology
+                        if ($tech -eq 2147483648 -or $tech -eq -2147483648) { $record.Connection = 'built-in screen' }
+                        elseif ($tech -ge 0 -and $tech -lt 1000 -and $connectionTypes.ContainsKey([int]$tech)) { $record.Connection = $connectionTypes[[int]$tech] }
+                        elseif ($tech -eq 4294967295 -or $tech -eq -1) { $record.Connection = 'other/virtual' }
+                        else { $record.Connection = 'unknown cable' }
+                    }
                 }
             }
-        }
 
-        Add-Line ''
-        Add-Line ("[{0}] {1} - {2} - {3}x{4} at ({5},{6}){7}" -f $n, $record.Name, $record.Connection, $m.Width, $m.Height,
-            $m.Left, $m.Top, $(if ($m.Primary) { ', main display' } else { '' })) 'White'
+            Add-Line ''
+            Add-Line ("[{0}] {1} - {2} - {3}x{4} at ({5},{6}){7}" -f $n, $record.Name, $record.Connection, $m.Width, $m.Height,
+                $m.Left, $m.Top, $(if ($m.Primary) { ', main display' } else { '' })) 'White'
 
-        if ($m.PhysicalHandle -eq [IntPtr]::Zero) {
-            Add-Line '    DDC/CI: no handle from Windows (built-in screen, virtual display, or the driver does not offer DDC/CI)' 'Yellow'
-        } else {
-            $caps = [PocketPCCheck.Displays]::GetCapabilities($m.PhysicalHandle)
-            $record.Caps = $caps
-            $record.Codes = Get-VcpCodes $caps
-            $record.Brightness = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0x10)
-            $record.Contrast = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0x12)
-            $record.Power = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0xD6)
-            $record.Ddc = [bool]$caps -or $record.Brightness.Ok
-
-            if (-not $record.Ddc) {
-                Add-Line '    DDC/CI: NO ANSWER. Check the monitor''s on-screen menu for "DDC/CI" (often under System, Setup or Others) and turn it on.' 'Yellow'
-                Add-Line '            Docks, KVM switches, some USB-C/DisplayLink adapters and DisplayPort hubs (MST) can also block it.' 'Yellow'
+            if ($m.PhysicalHandle -eq [IntPtr]::Zero) {
+                Add-Line '    DDC/CI: no handle from Windows (built-in screen, virtual display, or the driver does not offer DDC/CI)' 'Yellow'
             } else {
-                $mccs = Get-CapsField $caps 'mccs_ver'
-                $model = Get-CapsField $caps 'model'
-                $type = Get-CapsField $caps 'type'
-                $about = @()
-                if ($mccs) { $about += "MCCS $mccs" }
-                if ($type) { $about += "type $type" }
-                if ($model) { $about += "model $model" }
-                if (-not $caps) { $about += 'no capabilities list (values read directly)' }
-                Add-Line ("    DDC/CI: YES ({0})" -f ($about -join ', ')) 'Green'
+                $caps = [PocketPCCheck.Displays]::GetCapabilities($m.PhysicalHandle)
+                $record.Caps = $caps
+                $record.Codes = Get-VcpCodes $caps
+                $record.Brightness = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0x10)
+                $record.Contrast = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0x12)
+                $record.Power = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0xD6)
+                $record.Ddc = [bool]$caps -or $record.Brightness.Ok
 
-                $b = $record.Brightness
-                $c = $record.Contrast
-                $p = $record.Power
-                Add-Line ("    Brightness (10): {0}" -f $(if ($b.Ok) { "$($b.Current) of $($b.Maximum)" } else { 'not readable' }))
-                Add-Line ("    Contrast (12):   {0}" -f $(if ($c.Ok) { "$($c.Current) of $($c.Maximum)" } else { 'not readable' }))
-                $powerValues = if ($record.Codes.ContainsKey(0xD6)) {
-                    $list = $record.Codes[0xD6]
-                    if ($list.Count -gt 0) { 'listed values ' + (($list | ForEach-Object { ConvertTo-HexByte $_ }) -join ' ') } else { 'listed' }
-                } elseif ($caps) { 'not listed' } else { 'unknown' }
-                Add-Line ("    Power mode (D6): {0}, now {1}" -f $powerValues, $(if ($p.Ok) { ConvertTo-HexByte $p.Current } else { 'not readable' }))
-                $extras = @()
-                if ($record.Codes.ContainsKey(0x60)) { $extras += 'input select (60)' }
-                if ($record.Codes.ContainsKey(0x62)) { $extras += 'speaker volume (62)' }
-                if ($record.Codes.ContainsKey(0x14)) { $extras += 'color preset (14)' }
-                if ($record.Codes.ContainsKey(0xDC)) { $extras += 'picture mode (DC)' }
-                if ($extras.Count -gt 0) { Add-Line ("    Also offers: {0}" -f ($extras -join ', ')) }
-                if ($caps) { Add-Line ("    Capabilities: {0}" -f $caps) 'DarkGray' }
+                if (-not $record.Ddc) {
+                    Add-Line '    DDC/CI: NO ANSWER. Check the monitor''s on-screen menu for "DDC/CI" (often under System, Setup or Others) and turn it on.' 'Yellow'
+                    Add-Line '            Docks, KVM switches, some USB-C/DisplayLink adapters and DisplayPort hubs (MST) can also block it.' 'Yellow'
+                } else {
+                    $mccs = Get-CapsField $caps 'mccs_ver'
+                    $model = Get-CapsField $caps 'model'
+                    $type = Get-CapsField $caps 'type'
+                    $about = @()
+                    if ($mccs) { $about += "MCCS $mccs" }
+                    if ($type) { $about += "type $type" }
+                    if ($model) { $about += "model $model" }
+                    if (-not $caps) { $about += 'no capabilities list (values read directly)' }
+                    Add-Line ("    DDC/CI: YES ({0})" -f ($about -join ', ')) 'Green'
+
+                    $b = $record.Brightness
+                    $c = $record.Contrast
+                    $p = $record.Power
+                    Add-Line ("    Brightness (10): {0}" -f $(if ($b.Ok) { "$($b.Current) of $($b.Maximum)" } else { 'not readable' }))
+                    Add-Line ("    Contrast (12):   {0}" -f $(if ($c.Ok) { "$($c.Current) of $($c.Maximum)" } else { 'not readable' }))
+                    $powerValues = if ($record.Codes.ContainsKey(0xD6)) {
+                        $list = $record.Codes[0xD6]
+                        if ($list.Count -gt 0) { 'listed values ' + (($list | ForEach-Object { ConvertTo-HexByte $_ }) -join ' ') } else { 'listed' }
+                    } elseif ($caps) { 'not listed' } else { 'unknown' }
+                    Add-Line ("    Power mode (D6): {0}, now {1}" -f $powerValues, $(if ($p.Ok) { ConvertTo-HexByte $p.Current } else { 'not readable' }))
+                    $extras = @()
+                    if ($record.Codes.ContainsKey(0x60)) { $extras += 'input select (60)' }
+                    if ($record.Codes.ContainsKey(0x62)) { $extras += 'speaker volume (62)' }
+                    if ($record.Codes.ContainsKey(0x14)) { $extras += 'color preset (14)' }
+                    if ($record.Codes.ContainsKey(0xDC)) { $extras += 'picture mode (DC)' }
+                    if ($extras.Count -gt 0) { Add-Line ("    Also offers: {0}" -f ($extras -join ', ')) }
+                    if ($caps) { Add-Line ("    Capabilities: {0}" -f $caps) 'DarkGray' }
+                }
             }
+        } catch {
+            Add-Line "    (check of monitor $n failed: $($_.Exception.Message))" 'Yellow'
         }
         $monitorRecords += [pscustomobject]$record
     }
@@ -973,128 +980,132 @@ if ($NoTests) {
     Write-Host 'These show how well each monitor can hide the screen. Every value is put back afterwards.' -ForegroundColor White
 
     foreach ($r in $ddcMonitors) {
-        $m = $r.Monitor
-        $label = "monitor $($r.Number) ($($r.Name))"
+        try {
+            $m = $r.Monitor
+            $label = "monitor $($r.Number) ($($r.Name))"
 
-        # --- Test 1: dimming ---------------------------------------------------------------------
-        if ($r.Brightness.Ok) {
-            $origBrightness = $r.Brightness.Current
-            $origContrast = if ($r.Contrast.Ok) { $r.Contrast.Current } else { $null }
-            Write-Host ''
-            Write-Host "Test 1 for ${label}: dimming." -ForegroundColor White
-            Write-Host "Brightness goes to 0 while you look at it, then back to $origBrightness. (If anything goes wrong: your brightness was $origBrightness$(if ($origContrast -ne $null) { ", contrast $origContrast" }).)"
-            if (Ask-YesNo 'Run it?') {
-                try {
-                    $ok = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x10, 0)
-                    if (-not $ok) {
-                        Add-Line "[$($r.Number)] Dimming: the monitor refused the brightness command." 'Yellow'
-                    } else {
-                        $a1 = Ask-Choice "Look at $label now. How does it look at brightness 0?" @(
-                            'completely dark', 'dim, but I can still read text on it', 'hardly changed')
-                        Add-Line "[$($r.Number)] Brightness 0: $a1"
-                        if ($origContrast -ne $null) {
-                            if ([PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x12, 0)) {
-                                $a2 = Ask-Choice "And now with contrast 0 too?" @(
-                                    'completely dark', 'dim, but I can still read text on it', 'hardly changed')
-                                Add-Line "[$($r.Number)] Brightness 0 + contrast 0: $a2"
-                            } else {
-                                Add-Line "[$($r.Number)] Contrast 0: the monitor refused the contrast command." 'Yellow'
+            # --- Test 1: dimming ---------------------------------------------------------------------
+            if ($r.Brightness.Ok) {
+                $origBrightness = $r.Brightness.Current
+                $origContrast = if ($r.Contrast.Ok) { $r.Contrast.Current } else { $null }
+                Write-Host ''
+                Write-Host "Test 1 for ${label}: dimming." -ForegroundColor White
+                Write-Host "Brightness goes to 0 while you look at it, then back to $origBrightness. (If anything goes wrong: your brightness was $origBrightness$(if ($origContrast -ne $null) { ", contrast $origContrast" }).)"
+                if (Ask-YesNo 'Run it?') {
+                    try {
+                        $ok = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x10, 0)
+                        if (-not $ok) {
+                            Add-Line "[$($r.Number)] Dimming: the monitor refused the brightness command." 'Yellow'
+                        } else {
+                            $a1 = Ask-Choice "Look at $label now. How does it look at brightness 0?" @(
+                                'completely dark', 'dim, but I can still read text on it', 'hardly changed')
+                            Add-Line "[$($r.Number)] Brightness 0: $a1"
+                            if ($origContrast -ne $null) {
+                                if ([PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x12, 0)) {
+                                    $a2 = Ask-Choice "And now with contrast 0 too?" @(
+                                        'completely dark', 'dim, but I can still read text on it', 'hardly changed')
+                                    Add-Line "[$($r.Number)] Brightness 0 + contrast 0: $a2"
+                                } else {
+                                    Add-Line "[$($r.Number)] Contrast 0: the monitor refused the contrast command." 'Yellow'
+                                }
                             }
                         }
+                    } finally {
+                        if ($origContrast -ne $null) { [void][PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x12, $origContrast) }
+                        $restored = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x10, $origBrightness)
+                        $back = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0x10)
+                        if ($restored -and $back.Ok -and $back.Current -eq $origBrightness) {
+                            Write-Host "Restored brightness $origBrightness." -ForegroundColor Green
+                        } else {
+                            Add-Line "[$($r.Number)] Could not confirm brightness was restored. Set it back to $origBrightness in the monitor menu." 'Yellow'
+                        }
                     }
-                } finally {
-                    if ($origContrast -ne $null) { [void][PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x12, $origContrast) }
-                    $restored = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0x10, $origBrightness)
-                    $back = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0x10)
-                    if ($restored -and $back.Ok -and $back.Current -eq $origBrightness) {
-                        Write-Host "Restored brightness $origBrightness." -ForegroundColor Green
-                    } else {
-                        Add-Line "[$($r.Number)] Could not confirm brightness was restored. Set it back to $origBrightness in the monitor menu." 'Yellow'
-                    }
+                } else {
+                    Add-Line "[$($r.Number)] Dimming test: skipped"
                 }
-            } else {
-                Add-Line "[$($r.Number)] Dimming test: skipped"
             }
-        }
 
-        # --- Test 2: screen off over DDC/CI --------------------------------------------------------
-        $hasPower = $r.Codes.ContainsKey(0xD6) -or (-not $r.Caps -and $r.Power.Ok)
-        if (-not $hasPower) {
-            Add-Line "[$($r.Number)] Screen-off test: not possible (no power control over DDC/CI)."
-            continue
-        }
-        $values = if ($r.Codes.ContainsKey(0xD6)) { @($r.Codes[0xD6]) } else { @() }
-        $offValue = 4
-        if ($values.Count -gt 0 -and -not ($values -contains 4)) {
-            if ($values -contains 5) { $offValue = 5 } elseif ($values -contains 2) { $offValue = 2 } elseif ($values -contains 3) { $offValue = 3 }
-        }
+            # --- Test 2: screen off over DDC/CI --------------------------------------------------------
+            $hasPower = $r.Codes.ContainsKey(0xD6) -or (-not $r.Caps -and $r.Power.Ok)
+            if (-not $hasPower) {
+                Add-Line "[$($r.Number)] Screen-off test: not possible (no power control over DDC/CI)."
+                continue
+            }
+            $values = if ($r.Codes.ContainsKey(0xD6)) { @($r.Codes[0xD6]) } else { @() }
+            $offValue = 4
+            if ($values.Count -gt 0 -and -not ($values -contains 4)) {
+                if ($values -contains 5) { $offValue = 5 } elseif ($values -contains 2) { $offValue = 2 } elseif ($values -contains 3) { $offValue = 3 }
+            }
 
-        Write-Host ''
-        Write-Host "Test 2 for ${label}: screen off over DDC/CI (power mode $(ConvertTo-HexByte $offValue))." -ForegroundColor White
-        Write-Host 'Its screen turns off for about 10 seconds. Meanwhile this script moves the mouse, taps Shift'
-        Write-Host 'and takes a screenshot, like an automation tool would. Then it turns the screen back on.'
-        if ($offValue -eq 5) { Write-Host 'This monitor only lists "power off" (05); it may need its power button to come back.' -ForegroundColor Yellow }
-        Write-Host 'If it does not come back by itself, press the monitor''s power button. Nothing is lost.'
-        if (-not (Ask-YesNo 'Run it?')) {
-            Add-Line "[$($r.Number)] Screen-off test: skipped"
-            continue
-        }
+            Write-Host ''
+            Write-Host "Test 2 for ${label}: screen off over DDC/CI (power mode $(ConvertTo-HexByte $offValue))." -ForegroundColor White
+            Write-Host 'Its screen turns off for about 10 seconds. Meanwhile this script moves the mouse, taps Shift'
+            Write-Host 'and takes a screenshot, like an automation tool would. Then it turns the screen back on.'
+            if ($offValue -eq 5) { Write-Host 'This monitor only lists "power off" (05); it may need its power button to come back.' -ForegroundColor Yellow }
+            Write-Host 'If it does not come back by itself, press the monitor''s power button. Nothing is lost.'
+            if (-not (Ask-YesNo 'Run it?')) {
+                Add-Line "[$($r.Number)] Screen-off test: skipped"
+                continue
+            }
 
-        $layoutBefore = Get-DesktopLayout
-        $shotBefore = [PocketPCCheck.Displays]::Capture($m.Left, $m.Top, $m.Width, $m.Height)
-        $offAccepted = $false
-        $reportedState = $null
-        $layoutDuring = $null
-        $shotDuring = $null
-        $inputEvents = 0
-        $woke = $false
-        try {
-            Write-Host 'Turning the screen off...' -ForegroundColor White
-            $offAccepted = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0xD6, [uint32]$offValue)
-            Start-Sleep -Seconds 4
-            $state = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0xD6)
-            if ($state.Ok) { $reportedState = ConvertTo-HexByte $state.Current }
-            $inputEvents += [PocketPCCheck.Displays]::SimulateInput()
-            Start-Sleep -Seconds 3
-            $inputEvents += [PocketPCCheck.Displays]::SimulateInput()
-            Start-Sleep -Seconds 2
-            $layoutDuring = Get-DesktopLayout
-            $shotDuring = [PocketPCCheck.Displays]::Capture($m.Left, $m.Top, $m.Width, $m.Height)
-        } finally {
-            Write-Host 'Turning the screen back on...' -ForegroundColor White
-            $woke = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0xD6, 1)
-            if (-not $woke) {
+            $layoutBefore = Get-DesktopLayout
+            $shotBefore = [PocketPCCheck.Displays]::Capture($m.Left, $m.Top, $m.Width, $m.Height)
+            $offAccepted = $false
+            $reportedState = $null
+            $layoutDuring = $null
+            $shotDuring = $null
+            $inputEvents = 0
+            $woke = $false
+            try {
+                Write-Host 'Turning the screen off...' -ForegroundColor White
+                $offAccepted = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0xD6, [uint32]$offValue)
+                Start-Sleep -Seconds 4
+                $state = [PocketPCCheck.Displays]::GetVcp($m.PhysicalHandle, 0xD6)
+                if ($state.Ok) { $reportedState = ConvertTo-HexByte $state.Current }
+                $inputEvents += [PocketPCCheck.Displays]::SimulateInput()
+                Start-Sleep -Seconds 3
+                $inputEvents += [PocketPCCheck.Displays]::SimulateInput()
                 Start-Sleep -Seconds 2
-                $handle = Find-PhysicalHandle $m.InterfaceName
-                if ($handle -ne [IntPtr]::Zero) {
-                    $m.PhysicalHandle = $handle
-                    $woke = [PocketPCCheck.Displays]::SetVcp($handle, 0xD6, 1)
+                $layoutDuring = Get-DesktopLayout
+                $shotDuring = [PocketPCCheck.Displays]::Capture($m.Left, $m.Top, $m.Width, $m.Height)
+            } finally {
+                Write-Host 'Turning the screen back on...' -ForegroundColor White
+                $woke = [PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0xD6, 1)
+                if (-not $woke) {
+                    Start-Sleep -Seconds 2
+                    $handle = Find-PhysicalHandle $m.InterfaceName
+                    if ($handle -ne [IntPtr]::Zero) {
+                        $m.PhysicalHandle = $handle
+                        $woke = [PocketPCCheck.Displays]::SetVcp($handle, 0xD6, 1)
+                    }
                 }
+                Start-Sleep -Seconds 4
             }
-            Start-Sleep -Seconds 4
-        }
-        $layoutAfter = Get-DesktopLayout
+            $layoutAfter = Get-DesktopLayout
 
-        $seen = Ask-Choice "What did $label do?" @(
-            'went dark and stayed dark until the script turned it back on',
-            'went dark, but lit up again by itself before the end',
-            'never went dark',
-            'went dark and is STILL dark')
-        $cameBack = 'yes'
-        if ($seen -like '*STILL dark*') {
-            [void][PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0xD6, 1)
-            if (-not (Ask-YesNo 'Tried again. Is it back now? (If not, press its power button, then answer)')) { $cameBack = 'no' }
-            else { $cameBack = 'after a retry or the power button' }
-        }
+            $seen = Ask-Choice "What did $label do?" @(
+                'went dark and stayed dark until the script turned it back on',
+                'went dark, but lit up again by itself before the end',
+                'never went dark',
+                'went dark and is STILL dark')
+            $cameBack = 'yes'
+            if ($seen -like '*STILL dark*') {
+                [void][PocketPCCheck.Displays]::SetVcp($m.PhysicalHandle, 0xD6, 1)
+                if (-not (Ask-YesNo 'Tried again. Is it back now? (If not, press its power button, then answer)')) { $cameBack = 'no' }
+                else { $cameBack = 'after a retry or the power button' }
+            }
 
-        Add-Line "[$($r.Number)] Screen off (D6=$(ConvertTo-HexByte $offValue)): command $(if ($offAccepted) { 'accepted' } else { 'REFUSED' }); monitor then reported power mode $(if ($reportedState) { $reportedState } else { '(no answer)' })"
-        Add-Line "[$($r.Number)]   You saw: $seen; back on: $cameBack; wake command $(if ($woke) { 'accepted' } else { 'not accepted' })"
-        Add-Line "[$($r.Number)]   Simulated input sent: $inputEvents events"
-        Add-Line ("[{0}]   Windows kept the monitor while it was off: {1}" -f $r.Number,
-            $(if ($layoutDuring -eq $layoutBefore) { 'yes (no windows moved)' } else { 'NO - Windows removed or rearranged displays' }))
-        if ($layoutAfter -ne $layoutBefore) { Add-Line "[$($r.Number)]   Display layout after the test differs from before." 'Yellow' }
-        Add-Line ("[{0}]   Screenshot before: {1}; while off: {2}" -f $r.Number, (Describe-Capture $shotBefore),
-            $(if ($shotDuring) { Describe-Capture $shotDuring } else { 'not taken' }))
+            Add-Line "[$($r.Number)] Screen off (D6=$(ConvertTo-HexByte $offValue)): command $(if ($offAccepted) { 'accepted' } else { 'REFUSED' }); monitor then reported power mode $(if ($reportedState) { $reportedState } else { '(no answer)' })"
+            Add-Line "[$($r.Number)]   You saw: $seen; back on: $cameBack; wake command $(if ($woke) { 'accepted' } else { 'not accepted' })"
+            Add-Line "[$($r.Number)]   Simulated input sent: $inputEvents events"
+            Add-Line ("[{0}]   Windows kept the monitor while it was off: {1}" -f $r.Number,
+                $(if ($layoutDuring -eq $layoutBefore) { 'yes (no windows moved)' } else { 'NO - Windows removed or rearranged displays' }))
+            if ($layoutAfter -ne $layoutBefore) { Add-Line "[$($r.Number)]   Display layout after the test differs from before." 'Yellow' }
+            Add-Line ("[{0}]   Screenshot before: {1}; while off: {2}" -f $r.Number, (Describe-Capture $shotBefore),
+                $(if ($shotDuring) { Describe-Capture $shotDuring } else { 'not taken' }))
+        } catch {
+            Add-Line "[$($r.Number)] Test stopped: $($_.Exception.Message). Check this monitor's brightness and that it is on." 'Yellow'
+        }
     }
 } else {
     Add-Section 'Monitor tests'

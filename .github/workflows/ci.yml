@@ -57,6 +57,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-remote-hardware.ps1 -NoTests -NoPause -OutFile "$env:RUNNER_TEMP\check-ps51.txt"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-Content "$env:RUNNER_TEMP\check-ps51.txt"
+          if (Select-String -Path "$env:RUNNER_TEMP\check-ps51.txt" -Pattern 'failed:' -SimpleMatch) { Write-Error 'A section of the check crashed'; exit 1 }
 
       - name: PowerShell 7
         shell: pwsh
@@ -66,6 +67,7 @@ jobs:
           pwsh -NoProfile -File scripts/check-remote-hardware.ps1 -NoTests -NoPause -OutFile "$env:RUNNER_TEMP\check-ps7.txt"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-Content "$env:RUNNER_TEMP\check-ps7.txt"
+          if (Select-String -Path "$env:RUNNER_TEMP\check-ps7.txt" -Pattern 'failed:' -SimpleMatch) { Write-Error 'A section of the check crashed'; exit 1 }
 
   interop:
     name: Phone ↔ PC pairing interop

@@ -25,6 +25,26 @@ Use your Windows PC and play PC games on your Android phone:
 - **No-camera fallback.** Type the PC's address and the code instead of scanning.
 - **Revoking** a phone on the PC blocks it right away and ends its stream.
 
+## Remote tab (PCRemote): control your PC's settings from the phone
+
+A **Remote** tab is coming to both PocketPC apps. It will control screen brightness and monitor power, sound
+(including Sonar), keep-awake and power actions, presets and a status panel, at home and through Tailscale.
+Its key feature is **privacy mode**: it darkens your screens through the monitors' own hardware controls (DDC/CI)
+and lowers the sound. The PC keeps working and stays unlocked, and screen capture still sees the desktop.
+
+| Step | State |
+|---|---|
+| 0. Research report + hardware check | ✅ [docs/REMOTE-RESEARCH.md](docs/REMOTE-RESEARCH.md), waiting for your OK |
+| 1. Remote API + Remote tab skeleton | next |
+| 2–9. Display, privacy mode, sound, power, presets, status, remote access, polish | – |
+
+**Hardware check (once, on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves:
+```powershell
+irm https://raw.githubusercontent.com/alt000007/PC-emulator/claude/pcremote-phone-control-wjuluo/scripts/check-remote-hardware.ps1 -OutFile check.ps1
+powershell -ExecutionPolicy Bypass -File .\check.ps1
+```
+The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied to the clipboard.
+
 ## Quick start
 
 ### On the PC (once)
@@ -107,7 +127,8 @@ pc/tools/PocketPC.TestHost   headless companion for CI/dev
 pc/tests                     xUnit tests
 android/                     phone app (Moonlight fork) + pocketpc-core (pairing protocol)
 scripts/install-pc.ps1       PC installer
-docs/                        research report, pairing protocol
+scripts/check-remote-hardware.ps1  hardware check for the Remote tab (monitors/DDC/CI, sound, Sonar, Tailscale, OBS)
+docs/                        research reports (streaming, Remote tab), pairing protocol
 ```
 
 ## License and credits
