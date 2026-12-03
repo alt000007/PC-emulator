@@ -6,6 +6,7 @@ using PocketPC.Core.Logging;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
+using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
@@ -16,6 +17,7 @@ namespace PocketPC.Companion;
 internal sealed class CompanionHost : IAsyncDisposable
 {
     private readonly X509Certificate2 _certificate;
+    private readonly WindowsDisplayBackend _displayBackend;
 
     public CompanionHost(CompanionPaths paths)
     {
@@ -32,6 +34,8 @@ internal sealed class CompanionHost : IAsyncDisposable
         Pairing = new PairingWindow();
         Revoker = new DeviceRevoker(Devices, Sunshine, LoggerFactory.CreateLogger<DeviceRevoker>());
         Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory);
+        _displayBackend = new WindowsDisplayBackend(LoggerFactory.CreateLogger<WindowsDisplayBackend>());
+        Display = new DisplayController(_displayBackend, Remote, LoggerFactory.CreateLogger<DisplayController>());
         _certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, protector, Environment.MachineName);
 
         Server = new CompanionServer(
@@ -72,9 +76,18 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>The phone's Remote tab: commands (all logged to commands.log) and live state.</summary>
     public RemoteControl Remote { get; }
 
+    /// <summary>Screens: brightness, contrast, on/off over DDC/CI.</summary>
+    public DisplayController Display { get; }
+
     public CompanionServer Server { get; }
 
-    public Task StartAsync() => Server.StartAsync();
+    public async Task StartAsync()
+    {
+        await Server.StartAsync();
+
+        // Talking to monitors takes a few seconds; the tray icon shouldn't wait for it.
+        _ = Task.Run(Display.StartAsync);
+    }
 
     public void SaveSettings() => Settings.Save(Paths.Settings);
 
@@ -106,6 +119,8 @@ internal sealed class CompanionHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync();
+        Display.Dispose();
+        _displayBackend.Dispose();
         Remote.Dispose();
         Sunshine.Dispose();
         _certificate.Dispose();

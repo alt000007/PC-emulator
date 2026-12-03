@@ -35,16 +35,20 @@ and lowers the sound. The PC keeps working and stays unlocked, and screen captur
 | Step | State |
 |---|---|
 | 0. Research report + hardware check | ✅ [docs/REMOTE-RESEARCH.md](docs/REMOTE-RESEARCH.md), approved, with your results |
-| 1. Remote API + Remote screen | ✅ this version ([protocol](docs/REMOTE-API.md)) |
-| 2. Brightness, contrast, monitor on/off (DDC/CI) | next |
-| 3–9. Privacy mode, sound, power, presets, status, remote access, polish | – |
+| 1. Remote API + Remote screen | ✅ ([protocol](docs/REMOTE-API.md)) |
+| 2. Brightness, contrast, monitor on/off (DDC/CI) | ✅ this version |
+| 3. Privacy mode | next |
+| 4–9. Sound, power, presets, status, remote access, polish | – |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
   - which PC it controls, with **Change** if you paired more than one
   - whether it's connected on your home network or through Tailscale
   - **Test connection**, which shows how fast the PC answers
-  - the coming sections (screens, privacy mode, sound, power, status)
+  - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
+    (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
+    and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
+  - the coming sections (privacy mode, sound, power, status)
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -52,6 +56,14 @@ and lowers the sound. The PC keeps working and stays unlocked, and screen captur
   screen is disconnected right away.
 - **Command log:** every command, and every refused attempt, is written to `%LOCALAPPDATA%\PocketPC\commands.log`.
   Open it from the tray menu or the window (**Command log…**).
+- **Screens on the PC:** the companion finds your monitors when it starts and again whenever Windows reports a display
+  change, so the phone's list stays current. Monitor "off" is the monitor's own standby (DDC/CI): Windows stays
+  unlocked and awake, and your programs keep running.
+- **Your MSI MAG 242F** gave no DDC/CI answer in the hardware check, so for now the phone shows it without sliders.
+  If its on-screen menu has a **DDC/CI** option (often under *Settings*), switch it on and tap **Find screens again**.
+  If it still doesn't answer, privacy mode (next step) will hide it with a black window that screen capture
+  doesn't see. To see what the PC finds, run `PocketPC.exe --list-monitors` and open
+  `%TEMP%\pocketpc-monitors.json`.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -118,6 +130,20 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     opening and closing, and changes to "Allow Remote control".
 15. **The Remote button sits in the phone app's top bar**, next to Settings and Help. That keeps Moonlight's own
     screens unchanged: no new tab bar, just one button.
+16. **Monitor "off" uses DDC/CI standby (value 04) when the monitor lists it**, otherwise "off" (05). Standby wakes up
+    more reliably when you turn the monitor back on from the phone. Some DisplayPort monitors disappear from
+    Windows while in standby; the phone warns about this on DisplayPort screens, and moving the mouse brings them
+    back.
+17. **DDC/CI writes are queued per monitor with 50 ms between them**, and only the latest value of a slider is written
+    next. The phone sends at most one slider value every 150 ms, plus the final one when you let go. Monitors
+    are slow and some lock up when flooded.
+18. **Monitor ids are a hash of Windows' device path** (`m` + 10 hex digits). The id stays the same across restarts
+    as long as the monitor stays on the same port, so presets (step 6) can refer to "the left screen".
+19. **Rescans:** 2 s after Windows reports a display change (it sends bursts), and 3 s after a monitor is turned back
+    on (it may come back with new handles).
+20. **`PocketPC.exe --list-monitors [file]`** writes what the companion sees (monitors, DDC/CI support and the reason
+    when there is none) to a JSON file, for troubleshooting. CI runs it on Windows to check the Windows structure
+    layouts.
 
 ## Tests
 
@@ -130,6 +156,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Remote: revoked phones are blocked | Automated: the live connection gets `bye: revoked` and closes, and the next request gets `403`. "Allow Remote control" off does the same for the Remote screen only; streaming still works. |
 | Remote: every command is logged | Automated: successful, unknown, invalid, failed and refused commands each produce one log line. Also tested: rotation (5 × 1 MB), the rate limit, and that lines can't be forged with newlines. |
 | Remote screen on the phone | **Manual:** open Remote, check "Connected on your home network", tap **Test connection**, then look at **Command log…** on the PC. |
+| Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
 ## Development
 

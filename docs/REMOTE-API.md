@@ -40,6 +40,47 @@ actions; this document lists them as they arrive.
 | Action | Args | Result | Since |
 |---|---|---|---|
 | `ping` | none | `{"pong":true}` | step 1 |
+| `display.setBrightness` | `{"monitor":"m1a2b3c4d5e" \| "all","value":0-100}` | none | step 2 |
+| `display.setContrast` | `{"monitor":"…" \| "all","value":0-100}` | none | step 2 |
+| `display.setPower` | `{"monitor":"…" \| "all","on":true \| false}` | none | step 2 |
+| `display.refresh` | none | none (finds the monitors again; the new list arrives as a `display` update) | step 2 |
+
+`"all"` changes every monitor that can do it and skips the others; it fails only if none can.
+`display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI) and `not_supported`
+(409, it answers but doesn't offer that setting).
+
+#### The `display` section
+
+```json
+{
+  "scanning": false,
+  "monitors": [
+    {
+      "id": "m1a2b3c4d5e",
+      "name": "MSI MAG 242F",
+      "primary": true,
+      "connection": "HDMI",
+      "ddc": false,
+      "noDdcReason": "no_handle (Windows error 0xC0262582)",
+      "brightness": null,
+      "contrast": null,
+      "canTurnOff": false,
+      "on": null,
+      "error": null
+    }
+  ]
+}
+```
+
+- Monitors are listed main screen first, then left to right.
+- `id` stays the same for a monitor on the same port across restarts (a hash of Windows' device path).
+- `brightness` and `contrast` are percent (0–100), whatever scale the monitor uses; `null` when the monitor doesn't
+  offer the setting.
+- `noDdcReason` (only when `ddc` is false) starts with `built_in`, `virtual`, `no_handle` or `no_reply`.
+- `on` is `null` when the monitor doesn't report its power state.
+- `error` is `"no_reply"` while the last change was refused by the monitor; the next accepted change clears it.
+- Changes are shown at once and written to the monitor in the background, one at a time with 50 ms between writes.
+  While a slider is dragged, only the latest value is written next.
 
 ### Live connection
 

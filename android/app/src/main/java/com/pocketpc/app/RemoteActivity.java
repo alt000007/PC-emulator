@@ -29,7 +29,10 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -40,8 +43,9 @@ import java.util.concurrent.Executors;
  * else); the PC pushes every change, so nothing is polled. Leaving the screen closes the connection,
  * which also lets the PC stop gathering status. If the connection drops it is re-opened with backoff.
  * <p>
- * Feature sections (screens, privacy mode, sound, power, status) are filled in by the later steps;
- * a section the PC doesn't offer yet says so.
+ * Each section the app knows how to draw has a {@link RemotePanel}; the others say whether they are
+ * coming later or need a newer app. Commands go out one at a time, and a newer command for the same
+ * setting replaces one that hasn't been sent yet, so a slow connection never builds up a queue.
  */
 public class RemoteActivity extends Activity {
     private static final String PREFS = "pocketpc_remote";
@@ -49,6 +53,7 @@ public class RemoteActivity extends Activity {
     private static final int COLOR_OK = Color.rgb(46, 160, 67);
     private static final int COLOR_WAIT = Color.rgb(210, 150, 0);
     private static final int COLOR_ERROR = Color.rgb(200, 60, 50);
+    private static final long SAME_TOAST_GAP_MS = 3000;
 
     /** Known sections, in screen order, with their titles. */
     private static final String[] SECTION_KEYS = {"display", "privacy", "sound", "power", "status"};
@@ -61,7 +66,11 @@ public class RemoteActivity extends Activity {
     };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService commands = Executors.newSingleThreadExecutor();
+    private final ExecutorService commandThread = Executors.newSingleThreadExecutor();
+
+    /** Commands waiting to be sent, keyed by setting (action + monitor/app…); guarded by itself. */
+    private final Map<String, PendingCommand> pending = new LinkedHashMap<>();
+    private boolean draining;
 
     /** Bumped whenever the live connection should stop (screen hidden, PC changed); stale threads check it. */
     private volatile int generation;
@@ -71,6 +80,9 @@ public class RemoteActivity extends Activity {
 
     private PairedPc pc;
     private JSONObject sections = new JSONObject();
+    /** True once the PC sent its first snapshot; until then a missing section just means "not known yet". */
+    private boolean haveSnapshot;
+    private boolean connected;
 
     private TextView pcName;
     private Button changePc;
@@ -79,7 +91,12 @@ public class RemoteActivity extends Activity {
     private Button pairButton;
     private Button testButton;
     private LinearLayout sectionContainer;
-    private TextView[] sectionBodies;
+    private TextView[] placeholders;
+    private LinearLayout[] panelViews;
+    private RemotePanel[] panels;
+
+    private String lastToast;
+    private long lastToastAt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -123,7 +140,7 @@ public class RemoteActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        commands.shutdownNow();
+        commandThread.shutdownNow();
     }
 
     // ---- Which PC ----
@@ -167,8 +184,7 @@ public class RemoteActivity extends Activity {
                     disconnect();
                     pc = pcs.get(which);
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_LAST_PC, pc.pcId).apply();
-                    sections = new JSONObject();
-                    renderSections();
+                    forgetState();
                     showPc();
                     connect();
                 })
@@ -198,6 +214,10 @@ public class RemoteActivity extends Activity {
             liveThread = null;
         }
         client = null;
+        synchronized (pending) {
+            pending.clear();
+        }
+        setConnected(false);
     }
 
     private boolean isCurrent(int gen) {
@@ -303,11 +323,13 @@ public class RemoteActivity extends Activity {
                 ? R.string.pocketpc_remote_connected_tailscale
                 : R.string.pocketpc_remote_connected_home));
         testButton.setEnabled(true);
+        setConnected(true);
     }
 
     private void onLiveEvent(LiveEvent event) {
         if (LiveEvent.SNAPSHOT.equals(event.name)) {
             sections = event.sections();
+            haveSnapshot = true;
             if (event.remoteApi() > RemoteState.SUPPORTED_API) {
                 Toast.makeText(this, R.string.pocketpc_remote_pc_newer, Toast.LENGTH_LONG).show();
             }
@@ -321,6 +343,8 @@ public class RemoteActivity extends Activity {
             } catch (JSONException e) {
                 LimeLog.warning("PocketPC Remote: bad section update: " + e.getMessage());
             }
+        } else {
+            return;
         }
         renderSections();
     }
@@ -328,13 +352,13 @@ public class RemoteActivity extends Activity {
     private void onNotPaired() {
         showProblem(getString(R.string.pocketpc_error_not_paired));
         pairButton.setVisibility(View.VISIBLE);
-        sections = new JSONObject();
-        renderSections();
+        forgetState();
     }
 
     private void showProblem(String message) {
         showConnection(COLOR_ERROR, message);
         testButton.setEnabled(false);
+        setConnected(false);
     }
 
     private void showConnection(int color, String text) {
@@ -342,11 +366,33 @@ public class RemoteActivity extends Activity {
         connection.setText(text);
     }
 
+    /** Greys the controls out (keeping the last values visible) while there is no connection. */
+    private void setConnected(boolean value) {
+        connected = value;
+        for (RemotePanel panel : panels) {
+            if (panel != null) {
+                panel.setEnabled(value);
+            }
+        }
+    }
+
+    /** Another PC, or this one forgot the phone: nothing shown so far applies any more. */
+    private void forgetState() {
+        sections = new JSONObject();
+        haveSnapshot = false;
+        buildSections();
+    }
+
     // ---- Sections ----
 
     private void buildSections() {
-        sectionBodies = new TextView[SECTION_KEYS.length];
+        sectionContainer.removeAllViews();
+        placeholders = new TextView[SECTION_KEYS.length];
+        panelViews = new LinearLayout[SECTION_KEYS.length];
+        panels = new RemotePanel[SECTION_KEYS.length];
         float density = getResources().getDisplayMetrics().density;
+        RemotePanel.Commands sender = this::sendCommand;
+
         for (int i = 0; i < SECTION_KEYS.length; i++) {
             TextView title = new TextView(this);
             title.setText(SECTION_TITLES[i]);
@@ -354,23 +400,151 @@ public class RemoteActivity extends Activity {
             title.setPadding(0, (int) (20 * density), 0, (int) (4 * density));
             sectionContainer.addView(title);
 
-            TextView body = new TextView(this);
-            sectionContainer.addView(body);
-            sectionBodies[i] = body;
+            TextView placeholder = new TextView(this);
+            sectionContainer.addView(placeholder);
+            placeholders[i] = placeholder;
+
+            LinearLayout panelView = new LinearLayout(this);
+            panelView.setOrientation(LinearLayout.VERTICAL);
+            panelView.setVisibility(View.GONE);
+            sectionContainer.addView(panelView);
+            panelViews[i] = panelView;
+            panels[i] = createPanel(SECTION_KEYS[i], panelView, sender);
+            if (panels[i] != null) {
+                panels[i].setEnabled(connected);
+            }
         }
         renderSections();
     }
 
-    /** Step 1: every section is a placeholder; the following steps replace them with real controls. */
+    /** The panels this version of the app can draw; null for sections that come in later steps. */
+    private RemotePanel createPanel(String key, LinearLayout view, RemotePanel.Commands sender) {
+        if ("display".equals(key)) {
+            return new DisplayPanel(this, view, sender);
+        }
+        return null;
+    }
+
     private void renderSections() {
         for (int i = 0; i < SECTION_KEYS.length; i++) {
-            sectionBodies[i].setText(sections.has(SECTION_KEYS[i])
-                    ? R.string.pocketpc_remote_available_on_pc
-                    : R.string.pocketpc_remote_coming);
+            JSONObject section = sections.optJSONObject(SECTION_KEYS[i]);
+            RemotePanel panel = panels[i];
+            if (panel != null && section != null) {
+                placeholders[i].setVisibility(View.GONE);
+                panelViews[i].setVisibility(View.VISIBLE);
+                panel.render(section);
+                continue;
+            }
+
+            panelViews[i].setVisibility(View.GONE);
+            placeholders[i].setVisibility(View.VISIBLE);
+            int text;
+            if (panel != null) {
+                // This app can draw it; the PC either hasn't answered yet or is an older PocketPC.
+                text = haveSnapshot ? R.string.pocketpc_remote_needs_newer_pc : R.string.pocketpc_remote_waiting;
+            } else {
+                text = sections.has(SECTION_KEYS[i])
+                        ? R.string.pocketpc_remote_available_on_pc
+                        : R.string.pocketpc_remote_coming;
+            }
+            placeholders[i].setText(text);
         }
     }
 
     // ---- Commands ----
+
+    private static final class PendingCommand {
+        final String action;
+        final JSONObject args;
+
+        PendingCommand(String action, JSONObject args) {
+            this.action = action;
+            this.args = args;
+        }
+    }
+
+    /**
+     * Queues a command for the PC. A command for the same setting that is still waiting is replaced, so
+     * dragging a slider over a slow connection sends the latest value next instead of every step in between.
+     */
+    private void sendCommand(String action, JSONObject args) {
+        if (client == null) {
+            toast(getString(R.string.pocketpc_remote_err_offline));
+            return;
+        }
+        String key = action + "|" + (args == null ? "" : args.optString("monitor") + "|" + args.optString("app"));
+        synchronized (pending) {
+            pending.remove(key); // re-inserting moves it behind the others, keeping the order commands were made in
+            pending.put(key, new PendingCommand(action, args));
+            if (draining) {
+                return;
+            }
+            draining = true;
+        }
+        commandThread.execute(this::drainCommands);
+    }
+
+    /** Runs on the command thread: sends waiting commands one by one until none are left. */
+    private void drainCommands() {
+        while (true) {
+            PendingCommand next;
+            synchronized (pending) {
+                Iterator<PendingCommand> it = pending.values().iterator();
+                if (!it.hasNext()) {
+                    draining = false;
+                    return;
+                }
+                next = it.next();
+                it.remove();
+            }
+
+            CompanionClient c = client;
+            if (c == null) {
+                continue; // disconnected meanwhile; disconnect() clears the rest
+            }
+            try {
+                c.remoteCommand(next.action, next.args);
+            } catch (CompanionException e) {
+                final String message = commandError(e);
+                ui.post(() -> toast(message));
+            } catch (IOException e) {
+                LimeLog.info("PocketPC Remote: " + next.action + " failed: " + e.getMessage());
+                ui.post(() -> toast(getString(R.string.pocketpc_remote_err_offline)));
+            }
+        }
+    }
+
+    private String commandError(CompanionException e) {
+        String error = e.error == null ? "" : e.error;
+        switch (error) {
+            case "no_ddc":
+                return getString(R.string.pocketpc_remote_err_no_ddc);
+            case "not_supported":
+                return getString(R.string.pocketpc_remote_err_not_supported);
+            case "unknown_monitor":
+                return getString(R.string.pocketpc_remote_err_unknown_monitor);
+            case "rate_limited":
+                return getString(R.string.pocketpc_remote_err_rate_limited);
+            case "remote_not_allowed":
+                return getString(R.string.pocketpc_remote_not_allowed);
+            default:
+                return getString(R.string.pocketpc_remote_err_failed, e.detail == null ? error : error + ": " + e.detail);
+        }
+    }
+
+    /** Shows a short message, skipping an identical one shown moments ago (e.g. while a slider is dragged). */
+    private void toast(String message) {
+        if (isFinishing()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (message.equals(lastToast) && now - lastToastAt < SAME_TOAST_GAP_MS) {
+            return;
+        }
+        lastToast = message;
+        lastToastAt = now;
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
 
     /** Sends "ping" (logged on the PC like every command) and shows the round trip. */
     private void testConnection() {
@@ -379,7 +553,7 @@ public class RemoteActivity extends Activity {
             return;
         }
         testButton.setEnabled(false);
-        commands.execute(() -> {
+        commandThread.execute(() -> {
             long start = SystemClock.elapsedRealtime();
             String failure = null;
             try {

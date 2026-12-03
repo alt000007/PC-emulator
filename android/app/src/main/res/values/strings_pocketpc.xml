@@ -63,4 +63,31 @@
     <string name="pocketpc_remote_status">Status</string>
     <string name="pocketpc_remote_coming">Coming in a later update.</string>
     <string name="pocketpc_remote_available_on_pc">Available on the PC. Update this app to use it.</string>
+    <string name="pocketpc_remote_waiting">Waiting for the PC…</string>
+    <string name="pocketpc_remote_needs_newer_pc">Update PocketPC on the PC to use this.</string>
+
+    <!-- Screens (DDC/CI) -->
+    <string name="pocketpc_remote_all_screens">All screens</string>
+    <string name="pocketpc_remote_brightness">Brightness: %1$d%%</string>
+    <string name="pocketpc_remote_contrast">Contrast: %1$d%%</string>
+    <string name="pocketpc_remote_screen_on">Screen on</string>
+    <string name="pocketpc_remote_main_screen">main</string>
+    <string name="pocketpc_remote_find_monitors">Find screens again</string>
+    <string name="pocketpc_remote_finding_monitors">Looking for screens…</string>
+    <string name="pocketpc_remote_no_monitors">No screens found.</string>
+    <string name="pocketpc_remote_no_ddc">This screen doesn\'t answer hardware controls (DDC/CI). Look for \"DDC/CI\" in the screen\'s own menu, turn it on, then tap \"Find screens again\". Privacy mode will still be able to hide it another way.</string>
+    <string name="pocketpc_remote_no_ddc_built_in">Built-in screen: it has no hardware controls (DDC/CI).</string>
+    <string name="pocketpc_remote_no_ddc_virtual">Virtual screen: there is nothing to control.</string>
+    <string name="pocketpc_remote_ddc_nothing">This screen answers DDC/CI but offers no brightness, contrast or power control.</string>
+    <string name="pocketpc_remote_monitor_no_reply">The screen didn\'t accept the last change. Try again; if it keeps failing, check DDC/CI in the screen\'s menu.</string>
+    <string name="pocketpc_remote_power_note">Off is the screen\'s own standby: Windows and your programs keep running.</string>
+    <string name="pocketpc_remote_power_note_dp">Off is the screen\'s own standby: Windows and your programs keep running. Some DisplayPort screens disappear from Windows while off; if this one does, it comes back when you move the mouse on the PC.</string>
+
+    <!-- Command errors -->
+    <string name="pocketpc_remote_err_no_ddc">That screen doesn\'t answer hardware controls (DDC/CI).</string>
+    <string name="pocketpc_remote_err_not_supported">That screen doesn\'t offer this setting.</string>
+    <string name="pocketpc_remote_err_unknown_monitor">That screen is no longer connected.</string>
+    <string name="pocketpc_remote_err_rate_limited">Too many changes at once. Slow down a little.</string>
+    <string name="pocketpc_remote_err_failed">The PC refused the change (%1$s).</string>
+    <string name="pocketpc_remote_err_offline">Not connected to the PC.</string>
 </resources>

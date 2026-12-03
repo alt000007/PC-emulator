@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PocketPC.Core;
 
@@ -8,6 +9,14 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Diagnostics: "PocketPC.exe --list-monitors [file]" writes what PocketPC sees of the monitors as JSON and exits.
+        var listMonitors = Array.IndexOf(args, "--list-monitors");
+        if (listMonitors >= 0)
+        {
+            Diagnostics.ListMonitors(listMonitors + 1 < args.Length ? args[listMonitors + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -66,4 +75,25 @@ internal static class SingleInstance
     }
 
     public static EventWaitHandle CreateShowWindowEvent() => new(false, EventResetMode.AutoReset, EventName);
+}
+
+/// <summary>Command-line diagnostics (no window, no tray icon).</summary>
+internal static class Diagnostics
+{
+    public static void ListMonitors(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-monitors.json");
+        object report;
+        try
+        {
+            using var backend = new WindowsDisplayBackend();
+            report = new { structSizes = WindowsDisplayBackend.StructSizes(), monitors = backend.Scan() };
+        }
+        catch (Exception e)
+        {
+            report = new { structSizes = WindowsDisplayBackend.StructSizes(), error = e.ToString() };
+        }
+
+        File.WriteAllText(file, JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
+    }
 }

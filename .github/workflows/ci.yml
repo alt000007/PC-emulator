@@ -29,6 +29,20 @@ jobs:
       - name: Publish PocketPC.exe
         run: dotnet publish pc/src/PocketPC.Companion -c Release -o out/PocketPC-Windows
 
+      # The CI machine has no real monitor; this proves the Windows display code runs (no crash, correct
+      # struct layouts) and shows what it finds. PocketPC.exe is a window app, so it writes a file.
+      - name: Monitor scan smoke test
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'monitors.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--list-monitors', $out -Wait
+          Get-Content $out
+          $report = Get-Content $out -Raw | ConvertFrom-Json
+          if ($report.error) { Write-Error 'Monitor scan crashed'; exit 1 }
+          $s = $report.structSizes
+          if ($s.DISPLAYCONFIG_PATH_INFO -ne 72 -or $s.DISPLAYCONFIG_MODE_INFO -ne 64 -or $s.DISPLAYCONFIG_SOURCE_DEVICE_NAME -ne 84 -or
+              $s.DISPLAYCONFIG_TARGET_DEVICE_NAME -ne 420 -or $s.PHYSICAL_MONITOR -ne 264) { Write-Error 'Struct sizes differ from the Windows SDK'; exit 1 }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/
