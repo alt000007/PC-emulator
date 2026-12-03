@@ -45,15 +45,15 @@
     <string name="pocketpc_remote_connecting">Connecting to %1$s…</string>
     <string name="pocketpc_remote_connected_home">Connected on your home network</string>
     <string name="pocketpc_remote_connected_tailscale">Connected through Tailscale</string>
-    <string name="pocketpc_remote_unreachable">Can't reach %1$s. Is it on, with PocketPC running? Away from home, Tailscale must be on (on the phone and the PC). Retrying…</string>
-    <string name="pocketpc_remote_not_allowed">Remote control is switched off for this phone. On the PC, open PocketPC, select this phone and click "Allow Remote control". Retrying…</string>
+    <string name="pocketpc_remote_unreachable">Can\'t reach %1$s. Is it on, with PocketPC running? Away from home, Tailscale must be on (on the phone and the PC). Retrying…</string>
+    <string name="pocketpc_remote_not_allowed">Remote control is switched off for this phone. On the PC, open PocketPC, select this phone and click \"Allow Remote control\". Retrying…</string>
     <string name="pocketpc_remote_update_pc">PocketPC on %1$s is too old for the Remote tab. Install the latest PocketPC on the PC, then come back.</string>
     <string name="pocketpc_remote_pc_newer">PocketPC on the PC is newer than this app. Update the app to see everything.</string>
     <string name="pocketpc_remote_pc_restarting">PocketPC on the PC is closing or restarting. Reconnecting…</string>
     <string name="pocketpc_remote_error">Something went wrong (%1$s). Retrying…</string>
     <string name="pocketpc_remote_test">Test connection</string>
     <string name="pocketpc_remote_test_ok">The PC answered in %1$d ms.</string>
-    <string name="pocketpc_remote_test_failed">The PC didn't answer (%1$s).</string>
+    <string name="pocketpc_remote_test_failed">The PC didn\'t answer (%1$s).</string>
     <string name="pocketpc_remote_log_note">Every command you send is logged on the PC (tray icon → Command log…).</string>
 
     <string name="pocketpc_remote_display">Screens</string>
