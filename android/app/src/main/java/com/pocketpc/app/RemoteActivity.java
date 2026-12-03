@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,11 +27,13 @@ import com.pocketpc.core.LiveStream;
 import com.pocketpc.core.PairedPc;
 import com.pocketpc.core.RemoteState;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,13 +55,15 @@ import java.util.concurrent.Executors;
 public class RemoteActivity extends Activity {
     private static final String PREFS = "pocketpc_remote";
     private static final String KEY_LAST_PC = "last_pc";
+    /** Followed by the PC's id: when this phone last reached it through Tailscale. */
+    private static final String KEY_TAILSCALE_OK = "tailscale_ok_";
     private static final int COLOR_OK = Color.rgb(46, 160, 67);
     private static final int COLOR_WAIT = Color.rgb(210, 150, 0);
     private static final int COLOR_ERROR = Color.rgb(200, 60, 50);
     private static final long SAME_TOAST_GAP_MS = 3000;
 
     /** Known sections, in screen order, with their titles. */
-    private static final String[] SECTION_KEYS = {"privacy", "presets", "display", "sound", "power", "status"};
+    private static final String[] SECTION_KEYS = {"privacy", "presets", "display", "sound", "power", "status", "access"};
     private static final int[] SECTION_TITLES = {
             R.string.pocketpc_remote_privacy,
             R.string.pocketpc_remote_presets,
@@ -64,6 +71,7 @@ public class RemoteActivity extends Activity {
             R.string.pocketpc_remote_sound,
             R.string.pocketpc_remote_power,
             R.string.pocketpc_remote_status,
+            R.string.pocketpc_remote_access,
     };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -86,6 +94,8 @@ public class RemoteActivity extends Activity {
     private boolean connected;
     /** Connected on the home network (not through Tailscale): auto-Away counts the phone as home. */
     private boolean connectedAtHome;
+    /** Connected through Tailscale right now. */
+    private boolean connectedViaTailscale;
 
     private TextView pcName;
     private Button changePc;
@@ -235,11 +245,15 @@ public class RemoteActivity extends Activity {
         long backoffMs = 2000;
         while (isCurrent(gen)) {
             long retryInMs = backoffMs;
+            // Read again each time: the phone may have learned new addresses for the PC meanwhile.
+            PairedPc stored = PairedPcStore.findById(this, target.pcId);
+            PairedPc current = stored != null ? stored : target;
             try {
                 CompanionClient c = CompanionClient.connectFirstReachable(
-                        DeviceIdentity.get(), target.hosts, target.port, target.serverFingerprint);
-                if (!c.host().equals(target.hosts.get(0))) {
-                    PairedPcStore.save(this, target.withPreferredHost(c.host()));
+                        DeviceIdentity.get(), current.hostsToTry(mayBeHome()), current.port, current.serverFingerprint);
+                PairedPc preferred = current.withPreferredHost(c.host());
+                if (!preferred.hosts.equals(current.hosts)) {
+                    PairedPcStore.save(this, preferred);
                 }
 
                 LiveStream stream = c.openLive();
@@ -330,8 +344,11 @@ public class RemoteActivity extends Activity {
                 : R.string.pocketpc_remote_connected_home));
         testButton.setEnabled(true);
         connectedAtHome = !viaTailscale;
+        connectedViaTailscale = viaTailscale;
         if (connectedAtHome) {
             AutoAway.markHome(this, pc.pcId);
+        } else {
+            recordTailscaleOk(pc.pcId);
         }
         setConnected(true);
     }
@@ -356,7 +373,38 @@ public class RemoteActivity extends Activity {
         } else {
             return;
         }
+        learnAddresses();
         renderSections();
+    }
+
+    /**
+     * Saves addresses the PC reports that this phone doesn't know yet (its Tailscale address once Tailscale runs
+     * there, or a new home address), so away-from-home works without pairing again. They come over the pinned,
+     * mutually authenticated connection, and only home-network and Tailscale addresses are taken.
+     */
+    private void learnAddresses() {
+        JSONObject access = sections.optJSONObject("access");
+        if (access == null || pc == null) {
+            return;
+        }
+        List<String> reported = new ArrayList<>();
+        JSONArray list = access.optJSONArray("addresses");
+        if (list != null) {
+            for (int i = 0; i < list.length(); i++) {
+                reported.add(list.optString(i));
+            }
+        }
+        if (!access.isNull("address")) {
+            reported.add(access.optString("address"));
+        }
+        PairedPc stored = PairedPcStore.findById(this, pc.pcId);
+        PairedPc base = stored != null ? stored : pc;
+        PairedPc learned = base.withLearnedHosts(reported);
+        if (learned != base) {
+            PairedPcStore.save(this, learned);
+            LimeLog.info("PocketPC Remote: learned addresses for " + learned.name + ": " + learned.hosts);
+        }
+        pc = learned;
     }
 
     private void onNotPaired() {
@@ -381,6 +429,7 @@ public class RemoteActivity extends Activity {
         connected = value;
         if (!value) {
             connectedAtHome = false;
+            connectedViaTailscale = false;
         }
         for (RemotePanel panel : panels) {
             if (panel != null) {
@@ -461,6 +510,29 @@ public class RemoteActivity extends Activity {
         if ("status".equals(key)) {
             return new StatusPanel(this, view, this::request);
         }
+        if ("access".equals(key)) {
+            return new AccessPanel(this, view, sender, new AccessPanel.Host() {
+                @Override
+                public PairedPc pc() {
+                    return pc;
+                }
+
+                @Override
+                public boolean viaTailscale() {
+                    return connectedViaTailscale;
+                }
+
+                @Override
+                public long tailscaleOkAt() {
+                    return pc == null ? 0 : getSharedPreferences(PREFS, MODE_PRIVATE).getLong(KEY_TAILSCALE_OK + pc.pcId, 0);
+                }
+
+                @Override
+                public void testTailscale(RemotePanel.Reply reply) {
+                    RemoteActivity.this.testTailscale(reply);
+                }
+            });
+        }
         return null;
     }
 
@@ -495,6 +567,86 @@ public class RemoteActivity extends Activity {
             boolean obsConnected = obs != null && "connected".equals(obs.optString("state"));
             privacyPanel.setCaptureLive(obsConnected && obs.optBoolean("streaming"), obsConnected && obs.optBoolean("recording"));
         }
+    }
+
+    // ---- Away from home ----
+
+    /**
+     * True when the phone is on Wi-Fi or Ethernet, so it may be home: home addresses are tried first. On mobile data
+     * only, Tailscale is tried first. Tailscale's own VPN network is left out of the question.
+     */
+    private boolean mayBeHome() {
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            if (cm == null) {
+                return true;
+            }
+            boolean anyNetwork = false;
+            for (Network network : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    continue;
+                }
+                anyNetwork = true;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    return true;
+                }
+            }
+            return !anyNetwork;
+        } catch (RuntimeException e) {
+            return true; // can't tell: home first, as before
+        }
+    }
+
+    private void recordTailscaleOk(String pcId) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(KEY_TAILSCALE_OK + pcId, System.currentTimeMillis()).apply();
+    }
+
+    /**
+     * Connects to the PC through its Tailscale address only (on its own connection, even while connected at home)
+     * and pings it. The ping is logged on the PC with the Tailscale address it came from.
+     */
+    private void testTailscale(final RemotePanel.Reply reply) {
+        final PairedPc target = pc;
+        final List<String> hosts = target == null ? new ArrayList<>() : target.tailscaleHosts();
+        if (hosts.isEmpty()) {
+            reply.onError(getString(R.string.pocketpc_access_no_address));
+            return;
+        }
+        new Thread(() -> {
+            String failure = null;
+            for (String host : hosts) {
+                try {
+                    CompanionClient c = new CompanionClient(DeviceIdentity.get(), host, target.port, target.serverFingerprint);
+                    c.setTimeouts(6000, 10000);
+                    long start = SystemClock.elapsedRealtime();
+                    c.remoteCommand("ping", null);
+                    long ms = SystemClock.elapsedRealtime() - start;
+                    recordTailscaleOk(target.pcId);
+                    final JSONObject result = new JSONObject().put("host", host).put("ms", ms);
+                    // Answered even if the screen was hidden meanwhile, so the panel's Test button comes back.
+                    ui.post(() -> {
+                        if (!isFinishing()) {
+                            reply.onResult(result);
+                        }
+                    });
+                    return;
+                } catch (CompanionException e) {
+                    failure = commandError("ping", e);
+                } catch (IOException e) {
+                    failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                } catch (GeneralSecurityException | JSONException e) {
+                    failure = e.getMessage();
+                }
+            }
+            final String message = failure;
+            ui.post(() -> {
+                if (!isFinishing()) {
+                    reply.onError(message);
+                }
+            });
+        }, "PocketPC-tailscale-test").start();
     }
 
     // ---- Commands ----

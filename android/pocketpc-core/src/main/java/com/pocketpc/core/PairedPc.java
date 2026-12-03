@@ -21,6 +21,9 @@ public final class PairedPc {
     public final String moonlightUuid;
     public final long pairedAtMillis;
 
+    /** At most this many addresses are kept for a PC. */
+    public static final int MAX_HOSTS = 8;
+
     public PairedPc(String pcId, String name, List<String> hosts, int port, String serverFingerprint,
                     String deviceId, int sunshineHttpPort, String moonlightUuid, long pairedAtMillis) {
         this.pcId = pcId;
@@ -38,7 +41,11 @@ public final class PairedPc {
         return new PairedPc(pcId, name, hosts, port, serverFingerprint, deviceId, sunshineHttpPort, uuid, pairedAtMillis);
     }
 
-    /** Moves the host that just worked to the front, so it's tried first next time. */
+    /**
+     * Moves the host that just worked to the front of its kind, so it's tried first next time. Home-network
+     * addresses always stay ahead of Tailscale ones: Tailscale works at home too, and connecting through it there
+     * would make the phone think it's away.
+     */
     public PairedPc withPreferredHost(String host) {
         List<String> reordered = new ArrayList<>();
         reordered.add(host);
@@ -47,7 +54,92 @@ public final class PairedPc {
                 reordered.add(h);
             }
         }
-        return new PairedPc(pcId, name, reordered, port, serverFingerprint, deviceId, sunshineHttpPort, moonlightUuid, pairedAtMillis);
+        return withHosts(homeFirst(reordered));
+    }
+
+    /**
+     * Adds the addresses the PC reported that this phone doesn't know yet: its Tailscale address once Tailscale runs
+     * on the PC, or a new home-network address. Only home-network (10/8, 172.16/12, 192.168/16) and Tailscale IPv4
+     * addresses are taken, at most {@link #MAX_HOSTS} in all. Returns this object when nothing changed.
+     */
+    public PairedPc withLearnedHosts(List<String> reported) {
+        List<String> merged = new ArrayList<>(hosts);
+        for (String h : reported) {
+            if (merged.size() >= MAX_HOSTS) {
+                break;
+            }
+            if (h != null && isHomeOrTailscaleIpv4(h) && !merged.contains(h)) {
+                merged.add(h);
+            }
+        }
+        return merged.size() == hosts.size() ? this : withHosts(homeFirst(merged));
+    }
+
+    /**
+     * The order to try this PC's addresses in. On Wi-Fi or Ethernet ({@code mayBeHome}) home-network addresses come
+     * first, so at home the phone connects directly. On mobile data Tailscale comes first: home addresses can't
+     * answer there, and each would cost a connection timeout.
+     */
+    public List<String> hostsToTry(boolean mayBeHome) {
+        List<String> home = new ArrayList<>();
+        List<String> tailscale = new ArrayList<>();
+        for (String h : hosts) {
+            (isTailscaleAddress(h) ? tailscale : home).add(h);
+        }
+        List<String> order = new ArrayList<>(mayBeHome ? home : tailscale);
+        order.addAll(mayBeHome ? tailscale : home);
+        return order;
+    }
+
+    /** The PC's Tailscale addresses this phone knows (empty until Tailscale runs on the PC). */
+    public List<String> tailscaleHosts() {
+        List<String> tailscale = new ArrayList<>();
+        for (String h : hosts) {
+            if (isTailscaleAddress(h)) {
+                tailscale.add(h);
+            }
+        }
+        return tailscale;
+    }
+
+    private PairedPc withHosts(List<String> newHosts) {
+        return new PairedPc(pcId, name, newHosts, port, serverFingerprint, deviceId, sunshineHttpPort, moonlightUuid, pairedAtMillis);
+    }
+
+    private static List<String> homeFirst(List<String> list) {
+        List<String> home = new ArrayList<>();
+        List<String> tailscale = new ArrayList<>();
+        for (String h : list) {
+            (isTailscaleAddress(h) ? tailscale : home).add(h);
+        }
+        home.addAll(tailscale);
+        return home;
+    }
+
+    /** Home-network (RFC 1918) or Tailscale IPv4 address, written as four numbers. */
+    static boolean isHomeOrTailscaleIpv4(String host) {
+        String[] parts = host.trim().split("\\.");
+        if (parts.length != 4) {
+            return false;
+        }
+        int[] b = new int[4];
+        try {
+            for (int i = 0; i < 4; i++) {
+                if (parts[i].isEmpty() || parts[i].length() > 3) {
+                    return false;
+                }
+                b[i] = Integer.parseInt(parts[i]);
+                if (b[i] < 0 || b[i] > 255) {
+                    return false;
+                }
+            }
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        return b[0] == 10
+                || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
     }
 
     /**

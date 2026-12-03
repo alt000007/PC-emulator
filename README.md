@@ -41,9 +41,9 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
 | 4. Sound (volume, cap, apps, outputs, Sonar, media) + muting the room in privacy mode | ✅ |
 | 5. Power and system (keep awake, lock/sleep/restart/shutdown, night light, Do Not Disturb) | ✅ |
 | 6. Presets (Away, Night, Normal), schedules, auto-Away | ✅ |
-| 7. Status (CPU, RAM, GPU, temperatures, OBS live, StreamPilot, Peek) | ✅ this version |
-| 8. Remote access away from home (Tailscale) | next |
-| 9. Polish | – |
+| 7. Status (CPU, RAM, GPU, temperatures, OBS live, StreamPilot, Peek) | ✅ |
+| 8. Remote access away from home (Tailscale) | ✅ this version |
+| 9. Polish (measured idle CPU/RAM, RGB off) | next |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -60,6 +60,7 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
   - **Sound:** see [Sound](#sound) below
   - **Power:** see [Power](#power) below
   - **Status:** see [Status](#status) below
+  - **Away from home:** see [Away from home (Tailscale)](#away-from-home-tailscale) below
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -172,6 +173,31 @@ Hides the screens from the room while the PC keeps working. Windows stays unlock
   which CPU temperature tool it found, whether OBS's WebSocket settings were found (never the password) and the size
   of a test Peek. It changes nothing.
 
+### Away from home (Tailscale)
+Away from home, the phone reaches the PC through **Tailscale**: a private network between your own devices. Nothing is
+opened on your router, and the free Personal plan is enough. Setup, once:
+1. **Install Tailscale on the PC** ([tailscale.com/download](https://tailscale.com/download)) and sign in. It starts
+   with Windows.
+2. **Install Tailscale on the phone** (Play Store) and sign in to the **same account**. Leave it connected (on
+   HyperOS, also allow it **Autostart** and set its battery saver to **No restrictions**).
+3. In the **Tailscale admin console** (login.tailscale.com → Machines), open the PC → **⋯** → **Disable key expiry**.
+   Otherwise the PC drops off every few months until you sign in again at it.
+4. **Open the Remote screen once at home.** The phone learns the PC's Tailscale address from the PC (no need to pair
+   again), and the **Away from home** section shows **Ready** after you tap **Test through Tailscale**.
+
+What the phone shows:
+- **Away from home** section: whether Tailscale on the PC is connected (or why not: switched off, signed out, not
+  installed…), the PC's Tailscale name and address, a warning when its key is about to expire, and when this phone last
+  got through. **Test through Tailscale** connects through the Tailscale address only (it works from home too, with
+  Tailscale on), and the ping shows in the command log with the 100.x address it came from.
+- The top line says **Connected on your home network** or **Connected through Tailscale**. At home the phone always
+  tries the home address first; on mobile data it tries Tailscale first, so connecting away doesn't wait for the home
+  address to time out.
+- If the test fails while Tailscale is connected on both: on the PC, open Settings → Network & internet → Tailscale and
+  make sure it's a **Private** network (PocketPC's firewall rule only opens on private networks; Tailscale normally sets
+  this itself).
+- To see what the PC finds, run `PocketPC.exe --test-access` and open `%TEMP%\pocketpc-access.json`.
+
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
 ```powershell
@@ -211,7 +237,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 - **Nothing is exposed to the internet.**
   - The companion drops connections from public IP addresses before TLS starts.
   - Its firewall rule only covers private networks.
-  - There is no UPnP and no port forwarding.
+  - There is no UPnP and no port forwarding. Away from home it works only through Tailscale.
 - **No passwords are stored in plain text.** The Sunshine login and the PC's key are encrypted with Windows DPAPI for your user. You sign in to Steam and other game launchers yourself; PocketPC never sees those passwords.
 - Protocol details: [docs/PAIRING.md](docs/PAIRING.md).
 
@@ -327,7 +353,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     forward, a time that doesn't exist runs an hour later; when they go back, a repeated time runs once.
 47. **Auto-Away is set on the phone, for one PC.** It sends Away once per departure, only after the phone has been home
     (reached the PC's home address) since the last one. It needs the PC's Tailscale address, which the phone learns at
-    pairing. Turning Wi-Fi off at home for over 5 minutes while the PC is reachable through Tailscale looks like
+    pairing or from the PC while the Remote screen is open. Turning Wi-Fi off at home for over 5 minutes while the PC is reachable through Tailscale looks like
     leaving; it only turns privacy mode on, which one tap undoes.
 48. **The Remote screen now starts with privacy mode and presets**, then screens, sound, power and status, as planned
     in the research report.
@@ -353,6 +379,23 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 56. **`PocketPC.exe --test-status [file]`** writes two readings, the GPU counters' and sensors' problems, OBS's
     WebSocket settings (which file, port, on/off, whether there's a password, never the password) and a test Peek's size to
     `%TEMP%\pocketpc-status.json`.
+57. **Away from home is Tailscale only:** no port forwarding, no UPnP, no tunnel services with public links. The
+    companion still refuses every public address, so the internet can't even start a connection to it.
+58. **Tailscale is asked through its own command-line tool** (`tailscale status --json`, installed with Tailscale),
+    only when PocketPC starts, when a phone opens the Remote screen, on **Check again**, and after the PC's network
+    changes while a phone watches. Only the PC's own state, Tailscale address, name and key expiry are taken from the
+    answer; your account name and your other devices are never read into PocketPC's messages.
+59. **The phone learns the PC's addresses from the PC** over the paired, encrypted connection: only home-network and
+    Tailscale IPv4 addresses, at most 8. Installing Tailscale after pairing, or the PC getting a new home address, no
+    longer needs pairing again.
+60. **Home addresses are always tried first on Wi-Fi or Ethernet, Tailscale first on mobile data.** Before, an address
+    that worked once moved to the front, so after one connection from away the phone kept using Tailscale at home too,
+    showed "Connected through Tailscale" and auto-Away never saw it come home.
+61. **"Ready" means:** Tailscale runs on the PC, the phone knows its Tailscale address, and the phone has got through
+    it at least once (the test, or a real connection away from home). PocketPC can't switch key expiry off for you:
+    that's in the Tailscale admin console, so it warns instead (in bold from 14 days before).
+62. **`PocketPC.exe --test-access [file]`** writes what Tailscale reports (state, address, name, key expiry), how long
+    asking took and the addresses phones can use to `%TEMP%\pocketpc-access.json`. It changes nothing.
 
 ## Tests
 
@@ -371,6 +414,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Sound: per-app volume, output switching with Sonar | Automated: an app's sessions on every output change together; output switch through Sonar (Windows' default stays on Sonar) and through Windows; the main volume follows Sonar's output; Sonar is only read while a phone watches; Sonar channels for you and the stream; Sonar's routes against a fake Sonar server (Streamer and Classic, device matching, a route gone after an update, Sonar moving to a new port, nothing sent to non-local addresses); media keys. **CI on Windows:** the real Core Audio, media sessions and Sonar lookup run on a machine without sound devices and write their report. **Manual (with Sonar):** move the app and Sonar sliders and switch outputs from the phone, and run `PocketPC.exe --test-sound`. |
 | Presets and schedules | Automated (C#, the real command router with recorded handlers): Away, Night and Normal run the right commands in the right order (privacy off first, on last) as "Pixel, Away preset"; what's refused is reported and the rest applied; editing, reset, bad values, a broken presets.json; Save current as Normal reads the PC's state and is refused while privacy mode is on; schedules run on time on their days, are skipped (and logged) when the PC slept through them, survive a restart, follow time zone changes and both daylight saving changes; presets drive the real keep awake and never a power action; the tray. **Manual:** tap each preset on the phone and check the screens, sound and the command log; switch on the Night schedule and wait for it. **Auto-Away (manual, needs Tailscale):** switch it on at home, then switch the phone's Wi-Fi off; about 5 minutes later the PC should go to Away (command log: `presets.apply {"preset":"away","auto":true}`). |
 | Power: confirm, countdown, cancel | Automated (C#, simulated Windows power): an action without confirmation is refused; it runs only when the countdown ends; cancel from the phone and from the PC; one at a time; the countdown range; Windows refusing is reported; keep awake with a timer, after a restart, and a timer that ran out while PocketPC was closed; night light and Do Not Disturb read back after changing, "not applied" and "not supported". **CI on Windows:** keep awake appears in `powercfg /requests` and goes away when switched off. **Manual:** tap **Lock** and cancel on the phone, tap it again and cancel at the PC, then let one run; switch night light and Do Not Disturb and check Windows' Settings. |
+| Away from home (Tailscale) | Automated (C#): reading Tailscale's answer (state, address, name, key expiry; account names and other devices never published), every Tailscale state, odd output; Tailscale is asked when a phone opens the Remote screen, once after a burst of network changes while one watches and never while none does; **Check again** is logged; a failure reads "unknown". **Java:** home addresses stay ahead of Tailscale (also fixing lists saved by older versions), mobile data tries Tailscale first, learning addresses from the PC (home-network and Tailscale IPv4 only, at most 8). **CI on Windows:** `--test-access` must report a Tailscale state (`not_installed` on GitHub's machines). **Manual:** set up Tailscale on both, open Remote at home and tap **Test through Tailscale**; then switch the phone's Wi-Fi off: the top line should say **Connected through Tailscale** and every control should work; the command log shows the 100.x address. Back on Wi-Fi at home it should say **Connected on your home network** again. |
 | Status | Automated (C#, simulated readings): nothing is measured while no phone watches; every 2 s while one does (one sampler for two phones); no stale numbers after; a failing reading; OBS connected while watching and let go 30 s after the last phone leaves; Peek off by default with no phone command to switch it on; switched at the PC, logged and remembered; the picture's size, the one-per-second limit, a failed capture, and that the picture never reaches the log. **OBS (C#, a fake obs-websocket 5 server):** the password handshake, OBS without a password, a wrong password (`auth_failed`), the WebSocket server off, OBS not running or quitting, live and recording events, reading OBS's settings file. **CI on Windows:** `--test-status` must read CPU load and memory; GPU and Peek are reported. **Manual:** open Remote while a game runs and compare with Task Manager; start LibreHardwareMonitor or HWiNFO for the CPU temperature; start streaming or recording in OBS and check **Live** and the warning in privacy mode; allow Peek in the tray and tap **Peek at the screens** (then check the command log). |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 

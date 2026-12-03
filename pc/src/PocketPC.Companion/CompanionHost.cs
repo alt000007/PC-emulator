@@ -6,6 +6,7 @@ using PocketPC.Core.Logging;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
+using PocketPC.Core.Remote.Access;
 using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Power;
 using PocketPC.Core.Remote.Presets;
@@ -30,6 +31,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly WindowsPowerBackend _powerBackend;
     private readonly WindowsStatusSampler _statusSampler;
     private readonly ObsClient _obs;
+    private readonly WindowsTailscaleProbe _tailscale;
 
     public CompanionHost(CompanionPaths paths)
     {
@@ -84,6 +86,11 @@ internal sealed class CompanionHost : IAsyncDisposable
             Revoker,
             Remote,
             LoggerFactory);
+
+        // After the server: the section names the port it listens on.
+        _tailscale = new WindowsTailscaleProbe(LoggerFactory.CreateLogger<WindowsTailscaleProbe>());
+        Access = new AccessController(
+            _tailscale, Remote, HostAddresses.Discover, () => Server.BoundPort, LoggerFactory.CreateLogger<AccessController>());
     }
 
     public CompanionPaths Paths { get; }
@@ -125,6 +132,9 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>Status panel: load, temperatures, OBS, Peek. Gathered only while a phone watches.</summary>
     public StatusController Status { get; }
 
+    /// <summary>Away from home: whether Tailscale on the PC is connected, its address and key expiry.</summary>
+    public AccessController Access { get; }
+
     /// <summary>OBS's settings folder, where obs-websocket's port and password are: read when connecting, never copied.</summary>
     public static string ObsConfigDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio");
@@ -138,6 +148,9 @@ internal sealed class CompanionHost : IAsyncDisposable
         // Talking to monitors takes a few seconds; the tray icon shouldn't wait for it. If privacy mode was on when
         // PocketPC stopped, the first scan re-applies it.
         _ = Task.Run(Display.StartAsync);
+
+        // Asks Tailscale once now (a few seconds at most, in the background); then again when a phone looks.
+        _ = Access.RefreshAsync();
     }
 
     public void SaveSettings() => Settings.Save(Paths.Settings);
@@ -195,6 +208,8 @@ internal sealed class CompanionHost : IAsyncDisposable
         Status.Dispose();
         _obs.Dispose();
         _statusSampler.Dispose();
+        Access.Dispose();
+        _tailscale.Dispose();
         Presets.Dispose();
         Power.Dispose();
         _powerBackend.Dispose();

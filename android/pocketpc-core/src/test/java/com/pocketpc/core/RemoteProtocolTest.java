@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import org.json.JSONObject;
@@ -86,6 +88,60 @@ class RemoteProtocolTest {
         assertFalse(PairedPc.isTailscaleAddress("192.168.1.20"));
         assertFalse(PairedPc.isTailscaleAddress("my-pc"));
         assertFalse(PairedPc.isTailscaleAddress(null));
+    }
+
+    private static PairedPc pcWith(String... hosts) {
+        return new PairedPc("id", "PC", Arrays.asList(hosts), 47880, "a".repeat(64), "dev", 47989, null, 1L);
+    }
+
+    @Test
+    void homeAddressesStayAheadOfTailscale() {
+        PairedPc pc = pcWith("192.168.1.20", "192.168.1.21", "100.64.0.9");
+
+        // Connected through Tailscale while away: it must not jump ahead, or the phone would use it at home too.
+        assertEquals(Arrays.asList("192.168.1.20", "192.168.1.21", "100.64.0.9"), pc.withPreferredHost("100.64.0.9").hosts);
+        assertEquals(Arrays.asList("192.168.1.21", "192.168.1.20", "100.64.0.9"), pc.withPreferredHost("192.168.1.21").hosts);
+
+        // A list saved by an older version, with Tailscale first, is put right.
+        assertEquals(Arrays.asList("10.0.0.2", "100.64.0.9", "100.64.0.10"),
+                pcWith("100.64.0.9", "10.0.0.2", "100.64.0.10").withPreferredHost("10.0.0.2").hosts);
+    }
+
+    @Test
+    void triesTailscaleFirstOnMobileData() {
+        PairedPc pc = pcWith("100.64.0.9", "192.168.1.20", "my-pc");
+
+        assertEquals(Arrays.asList("192.168.1.20", "my-pc", "100.64.0.9"), pc.hostsToTry(true));
+        assertEquals(Arrays.asList("100.64.0.9", "192.168.1.20", "my-pc"), pc.hostsToTry(false));
+        assertEquals(Collections.singletonList("100.64.0.9"), pc.tailscaleHosts());
+        assertTrue(pcWith("192.168.1.20").tailscaleHosts().isEmpty());
+    }
+
+    @Test
+    void learnsTheAddressesThePcReports() {
+        PairedPc pc = pcWith("192.168.1.20");
+
+        // Tailscale installed after pairing, and the PC got a second home address.
+        PairedPc learned = pc.withLearnedHosts(Arrays.asList("192.168.1.20", "10.0.0.5", "100.101.102.103"));
+        assertEquals(Arrays.asList("192.168.1.20", "10.0.0.5", "100.101.102.103"), learned.hosts);
+        assertEquals(pc.pcId, learned.pcId);
+        assertEquals(pc.serverFingerprint, learned.serverFingerprint);
+
+        // Nothing new: the same object, so nothing is saved.
+        assertTrue(learned == learned.withLearnedHosts(Arrays.asList("10.0.0.5", "100.101.102.103")));
+
+        // Only home-network and Tailscale IPv4 addresses are taken.
+        assertTrue(pc == pc.withLearnedHosts(Arrays.asList(
+                "8.8.8.8", "example.com", "172.32.0.1", "100.128.0.1", "fd7a:115c:a1e0::1", "192.168.1.256", "192.168.01", null)));
+        assertEquals(Arrays.asList("192.168.1.20", "172.16.0.1", "172.31.255.254"),
+                pc.withLearnedHosts(Arrays.asList("172.16.0.1", "172.31.255.254")).hosts);
+
+        // At most MAX_HOSTS.
+        List<String> many = new ArrayList<>();
+        for (int i = 1; i <= 20; i++) {
+            many.add("10.0.0." + i);
+        }
+        assertEquals(PairedPc.MAX_HOSTS, pc.withLearnedHosts(many).hosts.size());
     }
 
     @Test

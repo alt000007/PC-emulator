@@ -54,6 +54,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-access [file]": what Tailscale on this PC reports (state, its address, key expiry) and the
+        // addresses phones can use. Changes nothing. CI runs it on Windows.
+        var testAccess = Array.IndexOf(args, "--test-access");
+        if (testAccess >= 0)
+        {
+            Diagnostics.TestAccess(testAccess + 1 < args.Length ? args[testAccess + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -274,6 +283,32 @@ internal static class Diagnostics
                 keepAwakeListed = requests?.Contains("PocketPC keep awake", StringComparison.Ordinal),
                 keepAwakeClearedAfter = after is null ? (bool?)null : !after.Contains("PocketPC keep awake", StringComparison.Ordinal),
                 powerRequests = requests,
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    public static void TestAccess(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-access.json");
+        object report;
+        try
+        {
+            using var probe = new WindowsTailscaleProbe();
+            var started = Environment.TickCount64;
+            var status = probe.Read();
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                tailscaleCli = WindowsTailscaleProbe.FindCli(),
+                tailscale = status,
+                askedInMs = Environment.TickCount64 - started,
+                addresses = Core.Net.HostAddresses.Discover(),
             };
         }
         catch (Exception e)

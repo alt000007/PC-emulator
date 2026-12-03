@@ -295,7 +295,7 @@ In general:
 | ✅ 5 | **Power and system**: keep awake + timer; lock/sleep/restart/shutdown with countdown and cancel; night light; notifications off | Automated: countdown, cancel and confirmation (fake power backend). CI on Windows: keep awake shows in `powercfg /requests`. Real actions manual. |
 | ✅ 6 | **Presets and schedules**, auto-Away | Automated: preset apply/restore, schedule timing (days, missed while asleep, clock and daylight saving changes). Auto-Away manual (needs a phone leaving home). |
 | ✅ 7 | **Status panel**: CPU/RAM/GPU/temperatures, OBS live, StreamPilot, Peek | Automated: sampling stops when no phone watches, Peek off by default and only switched on at the PC, every Peek logged; OBS against a fake obs-websocket server. CI on Windows: real CPU/RAM/GPU counters and a test Peek. Temperatures and OBS manual on your PC. |
-| 8 | **Remote access**: Tailscale guide, "reachable away from home" indicator | Manual: phone on mobile data |
+| ✅ 8 | **Remote access**: Tailscale guide, "reachable away from home" indicator, the phone learns the PC's Tailscale address, home addresses first at home | Automated: Tailscale's answer, when it's asked, address learning and order (C# and Java). CI on Windows: `--test-access`. Manual: phone on mobile data. |
 | 9 | **Polish**: README, measured idle CPU/RAM, UI | — |
 
 ## 14. What I need from you

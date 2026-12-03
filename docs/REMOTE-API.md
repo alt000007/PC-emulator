@@ -31,6 +31,7 @@ Each feature publishes one section. A feature the PC doesn't offer (yet) has **n
 | `power` | 5 | Keep awake, pending power action (countdown), night light, notifications |
 | `presets` | 6 | Away / Night / Normal and schedules |
 | `status` | 7 | CPU, RAM, GPU, temperatures, OBS live / recording, StreamPilot, whether Peek is allowed. Only measured while a phone has the Remote tab open. |
+| `access` | 8 | Away from home: Tailscale on the PC (connected or why not), its Tailscale address and key expiry, every address phones can use |
 
 ### Commands
 
@@ -68,6 +69,7 @@ actions; this document lists them as they arrive.
 | `presets.saveNormal` | none | none (Normal becomes the PC's current settings) | step 6 |
 | `presets.setSchedule` | `{"id"?:"…","preset":"…","time":"HH:mm","days":[0-6, …],"enabled":true \| false}` | `{"id":"…"}` (without `id`: a new schedule) | step 6 |
 | `presets.deleteSchedule` | `{"id":"…"}` | none | step 6 |
+| `access.check` | none | `{"tailscale":"running"}`: asks Tailscale on the PC again; the new `access` section follows | step 8 |
 | `status.peek` | `{"maxWidth"?:160-1280}` | `{"image":"<base64 JPEG>","width":640,"height":360,"at":"…"}`: one screenshot of all the screens (default 640 wide) | step 7 |
 
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
@@ -335,6 +337,33 @@ roles: console, multimedia, communications).
   saved password was refused) or `stopped` (no phone watching). OBS stays connected for 30 s after the last phone
   leaves, in case it comes right back.
 - `streamPilot`: whether StreamPilot is running (found by its process name, `StreamPilot.exe`).
+
+#### The `access` section
+
+```json
+{
+  "tailscale": "running",
+  "address": "100.101.102.103",
+  "name": "gaming-pc.tail1234.ts.net",
+  "keyExpiry": "2027-05-30T10:00:00+00:00",
+  "keyExpiryDays": 177,
+  "addresses": ["192.168.1.20", "100.101.102.103"],
+  "port": 47880,
+  "checkedAt": "2026-12-03T21:00:00+01:00"
+}
+```
+
+- `tailscale`: `null` until the PC first asked, then `running`, `starting`, `stopped` (switched off in Tailscale's
+  menu), `needs_login` (signed out, or the key expired), `needs_approval` (waiting in the Tailscale admin console),
+  `other_user` (another Windows user's Tailscale), `not_running` (installed, but its service doesn't answer),
+  `not_installed` or `unknown`.
+- `address` / `name`: the PC's Tailscale IPv4 address and MagicDNS name. `keyExpiry` / `keyExpiryDays`: `null` when
+  key expiry is off for the PC.
+- `addresses`: every address phones can use, home network first. The phone adds the ones it doesn't know (home-network
+  and Tailscale IPv4 only) to its saved list, so installing Tailscale later or a new home address needs no new pairing.
+- The PC asks Tailscale (its command-line tool) when PocketPC starts, when a phone opens the Remote tab, on
+  `access.check`, and 3 s after the PC's addresses change while a phone watches. Nothing is polled. Only the PC's own
+  state, address, name and key expiry are taken from Tailscale's answer: never the account name or other devices.
 
 ### Live connection
 

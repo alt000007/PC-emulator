@@ -61,6 +61,7 @@
     <string name="pocketpc_remote_sound">Sound</string>
     <string name="pocketpc_remote_power">Power</string>
     <string name="pocketpc_remote_status">Status</string>
+    <string name="pocketpc_remote_access">Away from home</string>
     <string name="pocketpc_remote_coming">Coming in a later update.</string>
     <string name="pocketpc_remote_available_on_pc">Available on the PC. Update this app to use it.</string>
     <string name="pocketpc_remote_waiting">Waiting for the PC…</string>
@@ -266,7 +267,7 @@
     <string name="pocketpc_presets_schedule_note">Schedules run on the PC, so they work with the phone off. If the PC is asleep at that time, that run is skipped.</string>
     <string name="pocketpc_presets_auto_away">Auto-Away: switch to Away when I leave home</string>
     <string name="pocketpc_presets_auto_away_note">When this phone can no longer reach %1$s on your home network but still can through Tailscale, it applies Away 5 minutes later. No location is used. Coming home doesn\'t turn privacy mode off. On Xiaomi phones, set PocketPC\'s battery saver to No restrictions and allow Autostart.</string>
-    <string name="pocketpc_presets_auto_away_no_tailscale">Auto-Away needs Tailscale on the PC and on this phone. If you installed it after pairing, pair this phone again so it learns the PC\'s Tailscale address.</string>
+    <string name="pocketpc_presets_auto_away_no_tailscale">Auto-Away needs Tailscale on the PC and on this phone. Once Tailscale runs on the PC, open this screen once and the phone learns the PC\'s Tailscale address (see Away from home).</string>
     <string name="pocketpc_presets_auto_away_other_pc">Auto-Away is on for %1$s. Switching it on here moves it to this PC.</string>
     <string name="pocketpc_remote_err_unknown_schedule">That schedule was deleted meanwhile.</string>
     <string name="pocketpc_remote_err_too_many_schedules">That\'s the most schedules PocketPC keeps. Delete one first.</string>
@@ -329,4 +330,33 @@
     <string name="pocketpc_remote_err_capture_failed">The PC couldn\'t take a screenshot (a UAC prompt or the lock screen may be showing).</string>
     <string name="pocketpc_privacy_obs_live">OBS is live: privacy mode hides the screens from the room only. The stream still shows the desktop.</string>
     <string name="pocketpc_privacy_obs_recording">OBS is recording: privacy mode hides the screens from the room only. The recording still shows the desktop.</string>
+    <!-- Remote: away from home (Tailscale) -->
+    <string name="pocketpc_access_checking">Asking Tailscale on the PC…</string>
+    <string name="pocketpc_access_ready">Ready: away from home, this phone reaches the PC through Tailscale.</string>
+    <string name="pocketpc_access_untested">Tailscale runs on the PC. Test once that this phone gets through.</string>
+    <string name="pocketpc_access_learning">Tailscale runs on the PC; this phone is saving its address…</string>
+    <string name="pocketpc_access_starting">Tailscale on the PC is starting…</string>
+    <string name="pocketpc_access_stopped">Tailscale is switched off on the PC. Click the Tailscale icon in the PC\'s taskbar and choose Connect.</string>
+    <string name="pocketpc_access_needs_login">Tailscale on the PC is signed out, or its key expired. Sign in again with the Tailscale icon in the PC\'s taskbar.</string>
+    <string name="pocketpc_access_needs_approval">Tailscale on the PC is waiting to be approved in the Tailscale admin console.</string>
+    <string name="pocketpc_access_other_user">Tailscale on the PC is in use by another Windows user.</string>
+    <string name="pocketpc_access_not_running">Tailscale is installed on the PC but isn\'t running. Start Tailscale on the PC.</string>
+    <string name="pocketpc_access_not_installed">Not set up yet: Tailscale isn\'t installed on the PC.</string>
+    <string name="pocketpc_access_unknown">PocketPC couldn\'t ask Tailscale on the PC. Tap Check again.</string>
+    <string name="pocketpc_access_address">PC on Tailscale: %1$s</string>
+    <string name="pocketpc_access_connected_now">Connected through Tailscale right now.</string>
+    <string name="pocketpc_access_last_ok">Last got through: %1$s</string>
+    <plurals name="pocketpc_access_key_expires">
+        <item quantity="one">The PC\'s Tailscale key expires in %1$d day. In the Tailscale admin console, turn off key expiry for the PC (Machines › the PC › ⋯ › Disable key expiry), or it drops off until you sign in again at the PC.</item>
+        <item quantity="other">The PC\'s Tailscale key expires in %1$d days. In the Tailscale admin console, turn off key expiry for the PC (Machines › the PC › ⋯ › Disable key expiry), or it drops off until you sign in again at the PC.</item>
+    </plurals>
+    <string name="pocketpc_access_key_expired">The PC\'s Tailscale key has expired. Sign in again at the PC, then turn off key expiry for it in the Tailscale admin console.</string>
+    <string name="pocketpc_access_guide">Setup (once):\n1. Install Tailscale on the PC and on this phone (tailscale.com/download), and sign in to the same account on both.\n2. Leave it connected on both; on the PC it starts with Windows.\n3. In the Tailscale admin console, turn off key expiry for the PC.\n4. Open this screen once at home: the phone learns the PC\'s Tailscale address. Then tap Test.</string>
+    <string name="pocketpc_access_test">Test through Tailscale</string>
+    <string name="pocketpc_access_testing">Testing…</string>
+    <string name="pocketpc_access_check_again">Check again</string>
+    <string name="pocketpc_access_test_ok">Worked: the PC answered through Tailscale (%1$s) in %2$d ms.</string>
+    <string name="pocketpc_access_test_failed">Didn\'t get through Tailscale (%1$s). Check that Tailscale is connected on this phone too, with the same account as the PC.</string>
+    <string name="pocketpc_access_no_address">This phone doesn\'t know the PC\'s Tailscale address yet.</string>
+    <string name="pocketpc_access_private_note">No router ports are opened: away from home, the phone reaches the PC only through your private Tailscale network, with the same encryption and pairing as at home.</string>
 </resources>

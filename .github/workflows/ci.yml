@@ -115,6 +115,16 @@ jobs:
           if ($null -eq $r.peek) { Write-Warning 'Peek capture failed on this runner' }
           if ($null -eq $r.second.gpu) { Write-Warning "No GPU load on this runner: $($r.gpuError)" }
 
+      - name: Access check (Tailscale state, addresses)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'access.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-access', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Access test crashed'; exit 1 }
+          if (-not $r.tailscale.state) { Write-Error 'No Tailscale state'; exit 1 }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/
