@@ -56,10 +56,11 @@ public class RemoteActivity extends Activity {
     private static final long SAME_TOAST_GAP_MS = 3000;
 
     /** Known sections, in screen order, with their titles. */
-    private static final String[] SECTION_KEYS = {"display", "privacy", "sound", "power", "status"};
+    private static final String[] SECTION_KEYS = {"privacy", "presets", "display", "sound", "power", "status"};
     private static final int[] SECTION_TITLES = {
-            R.string.pocketpc_remote_display,
             R.string.pocketpc_remote_privacy,
+            R.string.pocketpc_remote_presets,
+            R.string.pocketpc_remote_display,
             R.string.pocketpc_remote_sound,
             R.string.pocketpc_remote_power,
             R.string.pocketpc_remote_status,
@@ -83,6 +84,8 @@ public class RemoteActivity extends Activity {
     /** True once the PC sent its first snapshot; until then a missing section just means "not known yet". */
     private boolean haveSnapshot;
     private boolean connected;
+    /** Connected on the home network (not through Tailscale): auto-Away counts the phone as home. */
+    private boolean connectedAtHome;
 
     private TextView pcName;
     private Button changePc;
@@ -119,6 +122,7 @@ public class RemoteActivity extends Activity {
         testButton.setOnClickListener(v -> testConnection());
 
         buildSections();
+        AutoAway.ensureRegistered(this);
     }
 
     @Override
@@ -323,6 +327,10 @@ public class RemoteActivity extends Activity {
                 ? R.string.pocketpc_remote_connected_tailscale
                 : R.string.pocketpc_remote_connected_home));
         testButton.setEnabled(true);
+        connectedAtHome = !viaTailscale;
+        if (connectedAtHome) {
+            AutoAway.markHome(this, pc.pcId);
+        }
         setConnected(true);
     }
 
@@ -369,6 +377,9 @@ public class RemoteActivity extends Activity {
     /** Greys the controls out (keeping the last values visible) while there is no connection. */
     private void setConnected(boolean value) {
         connected = value;
+        if (!value) {
+            connectedAtHome = false;
+        }
         for (RemotePanel panel : panels) {
             if (panel != null) {
                 panel.setEnabled(value);
@@ -424,6 +435,19 @@ public class RemoteActivity extends Activity {
         }
         if ("privacy".equals(key)) {
             return new PrivacyPanel(this, view, sender);
+        }
+        if ("presets".equals(key)) {
+            return new PresetsPanel(this, view, sender, new PresetsPanel.AutoAwayHost() {
+                @Override
+                public PairedPc pc() {
+                    return pc;
+                }
+
+                @Override
+                public boolean atHome() {
+                    return connectedAtHome;
+                }
+            });
         }
         if ("sound".equals(key)) {
             return new SoundPanel(this, view, sender);
@@ -482,7 +506,8 @@ public class RemoteActivity extends Activity {
             return;
         }
         String key = action + "|" + (args == null ? "" : args.optString("monitor") + "|" + args.optString("app")
-                + "|" + args.optString("output") + "|" + args.optString("channel") + "|" + args.optString("mix"));
+                + "|" + args.optString("output") + "|" + args.optString("channel") + "|" + args.optString("mix")
+                + "|" + args.optString("preset") + "|" + args.optString("id"));
         synchronized (pending) {
             pending.remove(key); // re-inserting moves it behind the others, keeping the order commands were made in
             pending.put(key, new PendingCommand(action, args));
@@ -532,6 +557,9 @@ public class RemoteActivity extends Activity {
         if ("not_supported".equals(error) && action.startsWith("power.")) {
             return getString(R.string.pocketpc_remote_err_setting_not_supported);
         }
+        if ("privacy_on".equals(error) && action.startsWith("presets.")) {
+            return getString(R.string.pocketpc_remote_err_presets_privacy_on);
+        }
         switch (error) {
             case "no_ddc":
                 return getString(R.string.pocketpc_remote_err_no_ddc);
@@ -565,6 +593,10 @@ public class RemoteActivity extends Activity {
                 return getString(R.string.pocketpc_remote_err_nothing_pending);
             case "not_applied":
                 return getString(R.string.pocketpc_remote_err_not_applied);
+            case "unknown_schedule":
+                return getString(R.string.pocketpc_remote_err_unknown_schedule);
+            case "too_many_schedules":
+                return getString(R.string.pocketpc_remote_err_too_many_schedules);
             default:
                 return getString(R.string.pocketpc_remote_err_failed, e.detail == null ? error : error + ": " + e.detail);
         }

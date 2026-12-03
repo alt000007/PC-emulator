@@ -62,6 +62,12 @@ actions; this document lists them as they arrive.
 | `power.cancel` | none | none | step 5 |
 | `power.nightLight` | `{"on":true \| false}` | none | step 5 |
 | `power.doNotDisturb` | `{"on":true \| false}` | none | step 5 |
+| `presets.apply` | `{"preset":"away" \| "night" \| "normal","auto"?:true}` | `{"skipped":["brightness: privacy_on"]}`: what couldn't be applied | step 6 |
+| `presets.update` | `{"preset":"…","settings":{…}}` | none (replaces what the preset changes; see below) | step 6 |
+| `presets.reset` | `{"preset":"…"}` | none (back to the built-in values) | step 6 |
+| `presets.saveNormal` | none | none (Normal becomes the PC's current settings) | step 6 |
+| `presets.setSchedule` | `{"id"?:"…","preset":"…","time":"HH:mm","days":[0-6, …],"enabled":true \| false}` | `{"id":"…"}` (without `id`: a new schedule) | step 6 |
+| `presets.deleteSchedule` | `{"id":"…"}` | none | step 6 |
 
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
 `display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
@@ -89,6 +95,29 @@ method at once.
 `power.action` never acts at once: the PC shows "Shutting down in 10 s (asked by Pixel) – Cancel" on top of everything,
 and the `power` section carries the countdown, so it can be cancelled from the phone or at the PC. When it ends, the
 command log gets a line `PC (countdown) | - | power.shutdown | done (asked by Pixel)`.
+
+`presets.*` errors:
+- `privacy_on` (409): `presets.saveNormal` while privacy mode hides the screens and sound
+- `unknown_schedule` (404), `too_many_schedules` (409, 20 at most)
+- `invalid_args`: an unknown preset, a time that isn't `HH:mm`, a day outside 0–6 (0 = Sunday), a value out of range
+
+`presets.apply` runs the same commands the phone would, in this order: privacy mode off (if the preset turns it off),
+cap, volume, keep awake, night light, Do Not Disturb, brightness of all screens, brightness per screen, privacy mode
+on (if the preset turns it on). Each refusal (e.g. brightness while privacy mode is on) is listed in `skipped` and the
+rest is still applied. `auto: true` is the phone's auto-Away; the PC only names it so. Presets never lock, sleep,
+restart or shut down.
+
+Preset `settings` (every field optional; a missing one is left as it is):
+
+| Field | Value |
+|---|---|
+| `privacy` | `true` / `false` |
+| `brightness` | 0–100, every screen that can |
+| `monitors` | `{"m1a2b3c4d5e": 65, …}`: brightness per screen (what **Save current as Normal** stores) |
+| `volume` | 0–100, the output you hear (`main`); the cap still applies |
+| `cap`, `capMax` | volume cap on/off, and its level (5–100) |
+| `keepAwake` | `true` (until switched off) / `false` |
+| `nightLight`, `doNotDisturb` | `true` / `false` |
 
 `sound.setOutput` without `via`: with Sonar running, Sonar's output (what you hear) moves to that device and Windows'
 default stays on Sonar; without Sonar, or for one of Sonar's own devices, Windows' default output changes (all three
@@ -238,6 +267,33 @@ roles: console, multimedia, communications).
 - `countdownSeconds`: the countdown used when `power.action` has no `seconds`.
 - `nightLight` / `doNotDisturb`: `null` when this Windows doesn't have it (or stores it in an unknown layout). Read
   again whenever a phone opens the Remote tab, since both can be changed at the PC.
+
+#### The `presets` section
+
+```json
+{
+  "presets": [
+    { "id": "away", "settings": { "privacy": true, "cap": true, "capMax": 20, "keepAwake": true }, "isDefault": true },
+    { "id": "night", "settings": { "brightness": 30, "cap": true, "capMax": 30, "nightLight": true }, "isDefault": true },
+    { "id": "normal", "settings": { "privacy": false, "cap": false, "keepAwake": false, "nightLight": false }, "isDefault": true }
+  ],
+  "schedules": [
+    { "id": "night", "preset": "night", "time": "23:00", "days": [0, 1, 2, 3, 4, 5, 6], "enabled": true, "next": "2026-12-03T23:00:00+01:00" },
+    { "id": "morning", "preset": "normal", "time": "08:00", "days": [0, 1, 2, 3, 4, 5, 6], "enabled": false, "next": null }
+  ],
+  "last": { "preset": "night", "at": "2026-12-02T23:00:00.4+01:00", "by": "schedule 23:00, Night preset", "skipped": ["brightness: no_ddc"] },
+  "applying": null,
+  "maxSchedules": 20
+}
+```
+
+- `time` and `days` are in the PC's time zone; `days`: 0 = Sunday … 6 = Saturday. `next` is when it runs next
+  (`null` while switched off or with no days).
+- A schedule that comes due while the PC is asleep is skipped (and logged), not run when the PC wakes. Schedules are
+  planned again when Windows' clock or time zone changes, and when the PC wakes up.
+- `last.by` is who applied it: `"Pixel, Away preset"`, `"Pixel, auto-Away"`, `"schedule 23:00, Night preset"` or
+  `"PC (tray), Normal preset"`. Privacy mode shows the same name as who turned it on.
+- `applying` is the preset being applied right now, else `null`.
 
 ### Live connection
 

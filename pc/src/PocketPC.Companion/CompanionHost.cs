@@ -8,6 +8,7 @@ using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Power;
+using PocketPC.Core.Remote.Presets;
 using PocketPC.Core.Remote.Privacy;
 using PocketPC.Core.Remote.Sound;
 using PocketPC.Core.Security;
@@ -53,6 +54,11 @@ internal sealed class CompanionHost : IAsyncDisposable
             Display, _privacyBackend, Remote, paths.Privacy, LoggerFactory.CreateLogger<PrivacyController>(), sound: Sound);
         _powerBackend = new WindowsPowerBackend(LoggerFactory.CreateLogger<WindowsPowerBackend>());
         Power = new PowerController(_powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>());
+        Presets = new PresetController(Remote, paths.Presets, LoggerFactory.CreateLogger<PresetController>());
+
+        // Schedules are planned in PC time: plan again when the clock or time zone changes, or the PC wakes up.
+        Microsoft.Win32.SystemEvents.TimeChanged += OnClockChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, protector, Environment.MachineName);
 
         Server = new CompanionServer(
@@ -104,6 +110,9 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     /// <summary>Power: keep awake, lock/sleep/restart/shut down after a countdown, night light, Do Not Disturb.</summary>
     public PowerController Power { get; }
+
+    /// <summary>Presets (Away, Night, Normal) and their schedules.</summary>
+    public PresetController Presets { get; }
 
     public CompanionServer Server { get; }
 
@@ -166,6 +175,9 @@ internal sealed class CompanionHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync();
+        Microsoft.Win32.SystemEvents.TimeChanged -= OnClockChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        Presets.Dispose();
         Power.Dispose();
         _powerBackend.Dispose();
         Privacy.Dispose();
@@ -180,5 +192,20 @@ internal sealed class CompanionHost : IAsyncDisposable
         Sunshine.Dispose();
         _certificate.Dispose();
         LoggerFactory.Dispose();
+    }
+
+    private void OnClockChanged(object? sender, EventArgs e)
+    {
+        TimeZoneInfo.ClearCachedData(); // .NET keeps the time zone it read first; a changed one is read again
+        Presets.Rearm();
+    }
+
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+        {
+            TimeZoneInfo.ClearCachedData();
+            Presets.Rearm();
+        }
     }
 }

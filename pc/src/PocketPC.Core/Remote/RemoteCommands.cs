@@ -74,6 +74,9 @@ public sealed class RemoteReply
 
     public JsonElement? Result { get; }
 
+    /// <summary>Added to the command log's result column after "ok" (e.g. what a preset skipped). Never sent.</summary>
+    public string? LogNote { get; private init; }
+
     public bool IsOk => Error is null;
 
     /// <param name="result">Anything JSON-serialisable (camelCase), or null.</param>
@@ -81,6 +84,8 @@ public sealed class RemoteReply
         new(200, null, null, result is null ? null : result is JsonElement element ? element : JsonSerializer.SerializeToElement(result, WebJson));
 
     public static RemoteReply Fail(string error, int status = 400, string? detail = null) => new(status, error, detail, null);
+
+    public RemoteReply WithLogNote(string? note) => new(Status, Error, Detail, Result) { LogNote = note };
 }
 
 public delegate Task<RemoteReply> RemoteHandler(RemoteCall call);
@@ -105,6 +110,7 @@ public sealed partial class RemoteCommandRouter
     public const double RefillPerSecond = 20;
 
     private static readonly TimeSpan RateLimitLogQuiet = TimeSpan.FromSeconds(10);
+    private static readonly JsonSerializerOptions LocalJson = new(JsonSerializerDefaults.Web);
 
     private readonly Dictionary<string, RemoteHandler> _handlers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
@@ -202,8 +208,34 @@ public sealed partial class RemoteCommandRouter
             }
         }
 
-        Write(device.LogLabel, address, logAction, argsText, reply.Error ?? "ok", started);
+        Write(device.LogLabel, address, logAction, argsText, reply.Error ?? (reply.LogNote is { } note ? "ok: " + note : "ok"), started);
         return reply;
+    }
+
+    /// <summary>
+    /// Runs a registered command on the PC's own behalf (a preset or a schedule), as <paramref name="actingAs"/>: the
+    /// name handlers show ("started by"). No rate limit and no log line of its own: the caller logs the whole.
+    /// </summary>
+    public async Task<RemoteReply> RunLocalAsync(PairedDevice actingAs, string action, object args, CancellationToken ct = default)
+    {
+        if (!TryGetHandler(action, out var handler))
+        {
+            return RemoteReply.Fail("unknown_action", StatusCodes.Status404NotFound);
+        }
+
+        try
+        {
+            return await handler(new RemoteCall(actingAs, null, action, JsonSerializer.SerializeToElement(args, LocalJson), ct));
+        }
+        catch (RemoteArgumentException e)
+        {
+            return RemoteReply.Fail("invalid_args", detail: e.Argument);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogError(e, "{Action} for {Who} failed", action, actingAs.Name);
+            return RemoteReply.Fail("internal_error", StatusCodes.Status500InternalServerError);
+        }
     }
 
     /// <summary>Logs a request that never reached a handler (unpaired phone, Remote switched off for the phone).</summary>

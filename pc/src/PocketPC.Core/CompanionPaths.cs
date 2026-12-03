@@ -31,4 +31,7 @@ public sealed class CompanionPaths(string root)
 
     /// <summary>Power: keep awake and when its timer ends.</summary>
     public string Power => Path.Combine(Root, "power.json");
+
+    /// <summary>Presets (Away, Night, Normal), schedules and the last preset applied.</summary>
+    public string Presets => Path.Combine(Root, "presets.json");
 }

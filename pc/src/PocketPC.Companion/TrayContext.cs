@@ -37,6 +37,11 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_privacy);
         menu.Items.Add(_privacyTest);
+        var presets = new ToolStripMenuItem("Presets");
+        presets.DropDownItems.Add("Away", null, (_, _) => ApplyPreset("away"));
+        presets.DropDownItems.Add("Night", null, (_, _) => ApplyPreset("night"));
+        presets.DropDownItems.Add("Normal", null, (_, _) => ApplyPreset("normal"));
+        menu.Items.Add(presets);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Sunshine web page", null, (_, _) => OpenUrl(_host.Sunshine.WebUi.ToString()));
         menu.Items.Add(_startWithWindows);
@@ -141,17 +146,21 @@ internal sealed class TrayContext : ApplicationContext
     private void TogglePrivacy()
     {
         var on = !_host.Privacy.IsOn;
-        RunInBackground(() => _host.Privacy.SetFromPcAsync(on, "tray"));
+        RunInBackground("Privacy mode", () => _host.Privacy.SetFromPcAsync(on, "tray"));
     }
+
+    /// <summary>Away, Night or Normal from the tray (what each changes is set on the phone).</summary>
+    private void ApplyPreset(string preset) =>
+        RunInBackground("The preset", () => _host.Presets.ApplyFromPcAsync(preset, "tray"));
 
     /// <summary>Hides the screens for a few seconds, then restores them: shows what privacy mode does on these monitors.</summary>
     private void TestPrivacy()
     {
         _tray.ShowBalloonTip(4000, "PocketPC", $"Privacy mode test: the screens come back in {PrivacyTestSeconds} seconds (or press {_host.Privacy.ExitHotkey}).", ToolTipIcon.Info);
-        RunInBackground(() => _host.Privacy.TestAsync(TimeSpan.FromSeconds(PrivacyTestSeconds)));
+        RunInBackground("Privacy mode", () => _host.Privacy.TestAsync(TimeSpan.FromSeconds(PrivacyTestSeconds)));
     }
 
-    private void RunInBackground(Func<Task> action) => _ = Task.Run(async () =>
+    private void RunInBackground(string what, Func<Task> action) => _ = Task.Run(async () =>
     {
         try
         {
@@ -159,8 +168,8 @@ internal sealed class TrayContext : ApplicationContext
         }
         catch (Exception e)
         {
-            _host.Log.LogError(e, "Privacy mode from the tray failed");
-            _ui.Post(_ => _tray.ShowBalloonTip(4000, "PocketPC", "Privacy mode failed: " + e.Message, ToolTipIcon.Warning), null);
+            _host.Log.LogError(e, "{What} from the tray failed", what);
+            _ui.Post(_ => _tray.ShowBalloonTip(4000, "PocketPC", $"{what} failed: " + e.Message, ToolTipIcon.Warning), null);
         }
     });
 

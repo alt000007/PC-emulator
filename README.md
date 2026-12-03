@@ -39,21 +39,23 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
 | 2. Brightness, contrast, monitor on/off (DDC/CI) | ✅ |
 | 3. Privacy mode | ✅ |
 | 4. Sound (volume, cap, apps, outputs, Sonar, media) + muting the room in privacy mode | ✅ |
-| 5. Power and system (keep awake, lock/sleep/restart/shutdown, night light, Do Not Disturb) | ✅ this version |
-| 6. Presets (Away, Night, Normal) and schedules | next |
-| 7–9. Status, remote access, polish | – |
+| 5. Power and system (keep awake, lock/sleep/restart/shutdown, night light, Do Not Disturb) | ✅ |
+| 6. Presets (Away, Night, Normal), schedules, auto-Away | ✅ this version |
+| 7. Status (CPU, RAM, GPU, temperatures, OBS live) | next |
+| 8–9. Remote access, polish | – |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
   - which PC it controls, with **Change** if you paired more than one
   - whether it's connected on your home network or through Tailscale
   - **Test connection**, which shows how fast the PC answers
-  - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
-    (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
-    and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
   - **Privacy mode:** **Hide the screens** hides every monitor from the room and mutes the room; **tap to restore**
     puts back brightness, contrast, power and sound exactly as they were. Each monitor shows how it's hidden, with
     **Change** to pick another way. **Mute the room sound too** can be switched off.
+  - **Presets:** see [Presets and schedules](#presets-and-schedules) below
+  - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
+    (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
+    and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
   - **Sound:** see [Sound](#sound) below
   - **Power:** see [Power](#power) below
   - the coming section (status)
@@ -126,6 +128,26 @@ Hides the screens from the room while the PC keeps working. Windows stays unlock
   hidden when this Windows doesn't offer it.
 - Everything is in the command log, including the countdown's end: `PC (countdown) | - | power.shutdown | done (asked by Pixel)`.
 - To see what the PC finds, run `PocketPC.exe --test-power` and open `%TEMP%\pocketpc-power.json`. It changes nothing.
+
+### Presets and schedules
+- **Away, Night, Normal:** one tap each on the phone, or from the tray menu (**Presets**). Out of the box:
+  - **Away:** privacy mode on, volume cap 20 %, keep the PC awake.
+  - **Night:** brightness 30 % (screens with hardware control), volume cap 30 %, night light on.
+  - **Normal:** privacy mode off, no cap, keep awake off, night light off. **Save current as Normal** makes it your
+    usual values instead: each screen's brightness, the volume, the cap, keep awake, night light and Do Not Disturb.
+- **Edit** shows what a preset changes; each setting can be **Leave as it is**. **Reset to default** brings back the
+  values above. Presets are kept on the PC, so they're the same on every paired phone.
+- If something can't be applied, the rest still is, and the phone says what was skipped and why (for example
+  "brightness (privacy mode is on)" or "brightness (no hardware control)" for your MAG 242F for now).
+- **Schedules** run on the PC, so they work with the phone off. Two come switched off: **Night at 23:00** and **Normal at
+  08:00**, every day. Switch them on, change the preset, time or days, or add your own (up to 20). If the PC is asleep
+  when one is due, that run is skipped rather than done when it wakes.
+- **Auto-Away** (off by default, a setting of this phone): when the phone can no longer reach the PC on your home
+  network but still can through Tailscale, it applies **Away** 5 minutes later. It's checked only when Android reports
+  a network change: no location, no polling. Coming home doesn't turn privacy mode off; one tap does. On Xiaomi/HyperOS,
+  set PocketPC's battery saver to **No restrictions** and allow **Autostart**, or Android may not run the check.
+- Everything is in the command log: `Pixel | … | presets.apply {"preset":"away"} | ok`, and for schedules
+  `PC (schedule) | - | presets.apply night | ok: skipped brightness: no_ddc`.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -269,6 +291,23 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     notifications stay silent either way.
 42. **`PocketPC.exe --test-power [file]`** writes night light, Do Not Disturb and whether keep awake shows up in
     Windows' power requests (switched on for a moment, then off) to `%TEMP%\pocketpc-power.json`.
+43. **Presets run the same commands the phone sends**, so every rule still holds (brightness waits while privacy mode
+    is on, the cap limits the volume…). Privacy mode is turned off first and on last, so it saves and later restores
+    the values the preset just set. Presets never lock, sleep, restart or shut down.
+44. **Three fixed presets** (Away, Night, Normal), editable, rather than custom ones: that's what you asked for, and it
+    keeps the phone screen short. Away keeps the PC awake until you switch it off (Normal does).
+45. **Normal starts as "everything back to normal"** (privacy, cap, keep awake and night light off) and doesn't touch
+    brightness or volume until you use **Save current as Normal**, since PocketPC can't know your usual values.
+    Saving is refused while privacy mode is on: the screens and sound show hidden values then.
+46. **Schedules ship switched off** (Night 23:00, Normal 08:00). They use the PC's time zone. A schedule more than 2
+    minutes late (the PC was asleep) is skipped and logged instead of running late. On the night the clocks go
+    forward, a time that doesn't exist runs an hour later; when they go back, a repeated time runs once.
+47. **Auto-Away is set on the phone, for one PC.** It sends Away once per departure, only after the phone has been home
+    (reached the PC's home address) since the last one. It needs the PC's Tailscale address, which the phone learns at
+    pairing. Turning Wi-Fi off at home for over 5 minutes while the PC is reachable through Tailscale looks like
+    leaving; it only turns privacy mode on, which one tap undoes.
+48. **The Remote screen now starts with privacy mode and presets**, then screens, sound, power and status, as planned
+    in the research report.
 
 ## Tests
 
@@ -285,6 +324,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Sound: volume cap | Automated (C#, simulated Windows sound): enabling the cap lowers only the room outputs; turning one up "at the PC" is undone at once; phone changes are clamped and say so; it survives a restart; changing what counts as the room. **Manual:** set a cap, then press the volume keys on the PC. |
 | Sound: privacy mode mutes the room | Automated: room outputs muted, virtual ones and Sonar's untouched; unmuting at the PC is undone; the phone can't unmute; new headphones are muted too; turning off unmutes only what wasn't muted; survives a restart; an unplugged output is reported; a leftover mute is undone at start; the "Mute the room sound too" switch, also while on. **Manual:** turn privacy mode on while music plays; the room goes silent while OBS still records the sound. |
 | Sound: per-app volume, output switching with Sonar | Automated: an app's sessions on every output change together; output switch through Sonar (Windows' default stays on Sonar) and through Windows; the main volume follows Sonar's output; Sonar is only read while a phone watches; Sonar channels for you and the stream; Sonar's routes against a fake Sonar server (Streamer and Classic, device matching, a route gone after an update, Sonar moving to a new port, nothing sent to non-local addresses); media keys. **CI on Windows:** the real Core Audio, media sessions and Sonar lookup run on a machine without sound devices and write their report. **Manual (with Sonar):** move the app and Sonar sliders and switch outputs from the phone, and run `PocketPC.exe --test-sound`. |
+| Presets and schedules | Automated (C#, the real command router with recorded handlers): Away, Night and Normal run the right commands in the right order (privacy off first, on last) as "Pixel, Away preset"; what's refused is reported and the rest applied; editing, reset, bad values, a broken presets.json; Save current as Normal reads the PC's state and is refused while privacy mode is on; schedules run on time on their days, are skipped (and logged) when the PC slept through them, survive a restart, follow time zone changes and both daylight saving changes; presets drive the real keep awake and never a power action; the tray. **Manual:** tap each preset on the phone and check the screens, sound and the command log; switch on the Night schedule and wait for it. **Auto-Away (manual, needs Tailscale):** switch it on at home, then switch the phone's Wi-Fi off; about 5 minutes later the PC should go to Away (command log: `presets.apply {"preset":"away","auto":true}`). |
 | Power: confirm, countdown, cancel | Automated (C#, simulated Windows power): an action without confirmation is refused; it runs only when the countdown ends; cancel from the phone and from the PC; one at a time; the countdown range; Windows refusing is reported; keep awake with a timer, after a restart, and a timer that ran out while PocketPC was closed; night light and Do Not Disturb read back after changing, "not applied" and "not supported". **CI on Windows:** keep awake appears in `powercfg /requests` and goes away when switched off. **Manual:** tap **Lock** and cancel on the phone, tap it again and cancel at the PC, then let one run; switch night light and Do Not Disturb and check Windows' Settings. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
