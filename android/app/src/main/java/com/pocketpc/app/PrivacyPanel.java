@@ -2,6 +2,7 @@ package com.pocketpc.app;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -42,6 +43,7 @@ final class PrivacyPanel implements RemotePanel {
 
     private final Button toggle;
     private final TextView status;
+    private final TextView captureNote;
     private final LinearLayout monitorList;
     private final TextView notRestored;
     private final TextView hotkey;
@@ -82,6 +84,13 @@ final class PrivacyPanel implements RemotePanel {
         status = new TextView(context);
         status.setPadding(0, Math.round(4 * density), 0, Math.round(4 * density));
         root.addView(status);
+
+        captureNote = new TextView(context);
+        captureNote.setTypeface(Typeface.DEFAULT_BOLD);
+        captureNote.setTextColor(Color.rgb(210, 150, 0));
+        captureNote.setPadding(0, 0, 0, Math.round(4 * density));
+        captureNote.setVisibility(View.GONE);
+        root.addView(captureNote);
 
         notRestored = new TextView(context);
         notRestored.setVisibility(View.GONE);
@@ -170,6 +179,22 @@ final class PrivacyPanel implements RemotePanel {
             }
         }
         refreshEnabled();
+    }
+
+    /**
+     * Warns while OBS streams or records: privacy mode hides the screens from the room only, and capture keeps
+     * seeing the real desktop on purpose, so the stream or recording still shows it.
+     */
+    void setCaptureLive(boolean streaming, boolean recording) {
+        if (streaming) {
+            captureNote.setText(R.string.pocketpc_privacy_obs_live);
+            captureNote.setVisibility(View.VISIBLE);
+        } else if (recording) {
+            captureNote.setText(R.string.pocketpc_privacy_obs_recording);
+            captureNote.setVisibility(View.VISIBLE);
+        } else {
+            captureNote.setVisibility(View.GONE);
+        }
     }
 
     @Override

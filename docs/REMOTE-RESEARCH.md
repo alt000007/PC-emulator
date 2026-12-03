@@ -170,7 +170,8 @@ Screen capture still sees the real desktop, and simulated mouse/keyboard input d
 - **CPU, RAM and GPU load:** Windows performance counters. GPU load uses the same counters as Task Manager, so it works
   for any GPU brand.
 - **Temperatures:**
-  - **GPU:** the same source Task Manager uses (dedicated GPUs), or `nvidia-smi` on NVIDIA.
+  - **GPU:** the same source Task Manager uses (dedicated GPUs), or `nvidia-smi` on NVIDIA. *Built:* the driver's
+    report through Windows only, as Task Manager does; `nvidia-smi` would mean starting a program every 2 s.
   - **CPU:** needs a kernel driver, and PocketPC won't install one. CPU temperature shows up if LibreHardwareMonitor or
     HWiNFO is running; otherwise it shows "n/a".
 - **OBS live / recording:** obs-websocket, which has been built into OBS since version 28. The companion gets events,
@@ -293,7 +294,7 @@ In general:
 | ✅ 4 | **Sound**: master volume, mute, cap, per-app volume, output switching, media keys, Sonar channels | Automated: cap logic against a fake device that "something" keeps turning up; Sonar against a fake Sonar server. Manual on your PC with Sonar running (CI has no sound hardware). |
 | ✅ 5 | **Power and system**: keep awake + timer; lock/sleep/restart/shutdown with countdown and cancel; night light; notifications off | Automated: countdown, cancel and confirmation (fake power backend). CI on Windows: keep awake shows in `powercfg /requests`. Real actions manual. |
 | ✅ 6 | **Presets and schedules**, auto-Away | Automated: preset apply/restore, schedule timing (days, missed while asleep, clock and daylight saving changes). Auto-Away manual (needs a phone leaving home). |
-| 7 | **Status panel**: CPU/RAM/GPU/temperatures, OBS live, Peek | Automated: sampling stops when no phone watches, Peek off by default |
+| ✅ 7 | **Status panel**: CPU/RAM/GPU/temperatures, OBS live, StreamPilot, Peek | Automated: sampling stops when no phone watches, Peek off by default and only switched on at the PC, every Peek logged; OBS against a fake obs-websocket server. CI on Windows: real CPU/RAM/GPU counters and a test Peek. Temperatures and OBS manual on your PC. |
 | 8 | **Remote access**: Tailscale guide, "reachable away from home" indicator | Manual: phone on mobile data |
 | 9 | **Polish**: README, measured idle CPU/RAM, UI | — |
 

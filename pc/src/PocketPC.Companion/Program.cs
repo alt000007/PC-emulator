@@ -45,6 +45,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-status [file]": the status panel's readings (two, 2 s apart), which CPU temperature tool
+        // is running, whether OBS's settings were found (never the password) and a Peek-sized capture. CI runs it.
+        var testStatus = Array.IndexOf(args, "--test-status");
+        if (testStatus >= 0)
+        {
+            Diagnostics.TestStatus(testStatus + 1 < args.Length ? args[testStatus + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -266,6 +275,41 @@ internal static class Diagnostics
                 keepAwakeClearedAfter = after is null ? (bool?)null : !after.Contains("PocketPC keep awake", StringComparison.Ordinal),
                 powerRequests = requests,
             };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    public static void TestStatus(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-status.json");
+        object report;
+        try
+        {
+            using var sampler = new WindowsStatusSampler();
+            sampler.Start();
+            var first = sampler.Sample();
+            Thread.Sleep(2000);
+            var second = sampler.Sample();
+            var obs = Core.Remote.Status.ObsClient.ReadSettings(CompanionHost.ObsSettingsPath);
+            var peek = new WindowsPeekSource().Capture(Core.Remote.Status.StatusController.DefaultPeekWidth);
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                first,
+                second,
+                gpuError = sampler.GpuError,
+                obsSettingsFound = obs is not null,
+                obsEnabled = obs?.Enabled,
+                obsPort = obs?.Port,
+                obsHasPassword = obs?.Password is not null,
+                peek = peek is null ? null : new { peek.Width, peek.Height, bytes = peek.Jpeg.Length },
+            };
+            sampler.Stop();
         }
         catch (Exception e)
         {

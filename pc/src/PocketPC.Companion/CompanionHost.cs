@@ -11,6 +11,7 @@ using PocketPC.Core.Remote.Power;
 using PocketPC.Core.Remote.Presets;
 using PocketPC.Core.Remote.Privacy;
 using PocketPC.Core.Remote.Sound;
+using PocketPC.Core.Remote.Status;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
@@ -27,6 +28,8 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly WindowsMediaBackend _mediaBackend;
     private readonly SonarClient _sonar;
     private readonly WindowsPowerBackend _powerBackend;
+    private readonly WindowsStatusSampler _statusSampler;
+    private readonly ObsClient _obs;
 
     public CompanionHost(CompanionPaths paths)
     {
@@ -55,6 +58,11 @@ internal sealed class CompanionHost : IAsyncDisposable
         _powerBackend = new WindowsPowerBackend(LoggerFactory.CreateLogger<WindowsPowerBackend>());
         Power = new PowerController(_powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>());
         Presets = new PresetController(Remote, paths.Presets, LoggerFactory.CreateLogger<PresetController>());
+        _statusSampler = new WindowsStatusSampler(LoggerFactory.CreateLogger<WindowsStatusSampler>());
+        _obs = new ObsClient(() => ObsClient.ReadSettings(ObsSettingsPath), logger: LoggerFactory.CreateLogger<ObsClient>());
+        Status = new StatusController(
+            _statusSampler, _obs, new WindowsPeekSource(LoggerFactory.CreateLogger<WindowsPeekSource>()), Remote, paths.Status,
+            LoggerFactory.CreateLogger<StatusController>());
 
         // Schedules are planned in PC time: plan again when the clock or time zone changes, or the PC wakes up.
         Microsoft.Win32.SystemEvents.TimeChanged += OnClockChanged;
@@ -113,6 +121,13 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     /// <summary>Presets (Away, Night, Normal) and their schedules.</summary>
     public PresetController Presets { get; }
+
+    /// <summary>Status panel: load, temperatures, OBS, Peek. Gathered only while a phone watches.</summary>
+    public StatusController Status { get; }
+
+    /// <summary>OBS's own obs-websocket settings (port, password): read when connecting, never copied.</summary>
+    public static string ObsSettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio", "plugin_config", "obs-websocket", "config.json");
 
     public CompanionServer Server { get; }
 
@@ -177,6 +192,9 @@ internal sealed class CompanionHost : IAsyncDisposable
         await Server.DisposeAsync();
         Microsoft.Win32.SystemEvents.TimeChanged -= OnClockChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        Status.Dispose();
+        _obs.Dispose();
+        _statusSampler.Dispose();
         Presets.Dispose();
         Power.Dispose();
         _powerBackend.Dispose();

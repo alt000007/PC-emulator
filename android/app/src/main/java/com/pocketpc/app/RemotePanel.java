@@ -9,6 +9,23 @@ interface RemotePanel {
         void send(String action, JSONObject args);
     }
 
+    /**
+     * Sends a Remote command whose answer the panel shows itself (Peek). Not coalesced, and errors aren't shown
+     * for the panel: they come back to it as a message.
+     */
+    interface Requests {
+        void request(String action, JSONObject args, Reply reply);
+    }
+
+    /** The answer to a {@link Requests#request}, on the UI thread. Dropped if the Remote screen was left meanwhile. */
+    interface Reply {
+        /** @param result the command's result (an empty object if it had none) */
+        void onResult(JSONObject result);
+
+        /** @param message what went wrong, ready to show */
+        void onError(String message);
+    }
+
     /** Draws the PC's current section; called again (with the whole section) on every change. */
     void render(JSONObject section);
 

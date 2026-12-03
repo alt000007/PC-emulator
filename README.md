@@ -40,9 +40,10 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
 | 3. Privacy mode | ✅ |
 | 4. Sound (volume, cap, apps, outputs, Sonar, media) + muting the room in privacy mode | ✅ |
 | 5. Power and system (keep awake, lock/sleep/restart/shutdown, night light, Do Not Disturb) | ✅ |
-| 6. Presets (Away, Night, Normal), schedules, auto-Away | ✅ this version |
-| 7. Status (CPU, RAM, GPU, temperatures, OBS live) | next |
-| 8–9. Remote access, polish | – |
+| 6. Presets (Away, Night, Normal), schedules, auto-Away | ✅ |
+| 7. Status (CPU, RAM, GPU, temperatures, OBS live, StreamPilot, Peek) | ✅ this version |
+| 8. Remote access away from home (Tailscale) | next |
+| 9. Polish | – |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -58,7 +59,7 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
     and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
   - **Sound:** see [Sound](#sound) below
   - **Power:** see [Power](#power) below
-  - the coming section (status)
+  - **Status:** see [Status](#status) below
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -148,6 +149,28 @@ Hides the screens from the room while the PC keeps working. Windows stays unlock
   set PocketPC's battery saver to **No restrictions** and allow **Autostart**, or Android may not run the check.
 - Everything is in the command log: `Pixel | … | presets.apply {"preset":"away"} | ok`, and for schedules
   `PC (schedule) | - | presets.apply night | ok: skipped brightness: no_ddc`.
+
+### Status
+- **CPU, memory and GPU:** load in percent (GPU like Task Manager: its busiest engine), memory used of total, video
+  memory used, and temperatures. Updated every 2 seconds while the Remote screen is open. When no phone has it open,
+  the PC measures nothing at all.
+- **Temperatures:** the GPU's comes from its driver through Windows (when the driver reports it, like Task Manager).
+  Windows doesn't report the CPU's, so it shows when **LibreHardwareMonitor** or **HWiNFO** (with *Shared Memory
+  Support* on) is running on the PC; the phone says which one it came from, or how to get it.
+- **OBS:** **Live**, **Recording**, or why PocketPC can't tell (OBS not running, its WebSocket server off, password
+  refused). PocketPC uses OBS's built-in WebSocket server (Tools › WebSocket Server Settings in OBS 28 or later) and
+  reads the password from OBS's own settings each time it connects; it never stores it or sends it to the phone. OBS
+  only tells PocketPC when streaming or recording starts or stops: nothing is polled.
+- **While OBS is live or recording, the privacy mode panel warns** that the stream still shows the desktop: privacy
+  mode hides the screens from the room only.
+- **StreamPilot:** running or not.
+- **Peek** (off by default): one small screenshot of all the screens per tap, to check on a download or a render.
+  Only the PC can allow it: tray icon › **Allow Peek (phone sees a screenshot)**. It shows the real desktop also in
+  privacy mode, the phone keeps it only on screen (gone when you leave the Remote screen), and every Peek is logged:
+  `Pixel [0123abcd] | … | status.peek {"maxWidth":960} | ok: screenshot sent (960×270) | 85 ms`.
+- To see what the PC finds, run `PocketPC.exe --test-status` and open `%TEMP%\pocketpc-status.json`: two readings,
+  which CPU temperature tool it found, whether OBS's WebSocket settings were found (never the password) and the size
+  of a test Peek. It changes nothing.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -308,6 +331,26 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     leaving; it only turns privacy mode on, which one tap undoes.
 48. **The Remote screen now starts with privacy mode and presets**, then screens, sound, power and status, as planned
     in the research report.
+49. **CPU temperature only from LibreHardwareMonitor or HWiNFO.** Windows has no dependable CPU temperature (its ACPI
+    "thermal zone" is the motherboard's guess, often fixed or missing), and reading the sensors directly needs a kernel
+    driver, which PocketPC won't install. PocketPC looks for either tool every 30 s while a phone watches.
+50. **GPU numbers come from Windows**: load and video memory from the same counters as Task Manager, temperature from
+    the graphics driver through Windows. No vendor tools are needed; a value the driver doesn't report shows as n/a.
+51. **OBS's password is read from OBS's settings file each time PocketPC connects**, used for the handshake and
+    dropped. PocketPC never saves it or sends it to the phone. If you change it in OBS, nothing needs changing here.
+52. **Status runs only while a phone watches**, every 2 seconds. OBS stays connected for 30 s after the last phone
+    leaves, so a quick look again doesn't reconnect.
+53. **Peek is off by default and only the PC can switch it on**, so a lost or stolen phone can't look at your screen.
+    One per second at most, 640 pixels wide by default (the phone asks for its own width, at most 960), JPEG. Every
+    Peek is logged with its size; the picture isn't stored on the PC or the phone. Switching Peek off at the PC also
+    hides a picture the phone still shows.
+54. **StreamPilot is "running" when its process (`StreamPilot.exe`) runs.** It has no interface PocketPC knows of, so
+    that's all it can tell.
+55. **Privacy mode warns while OBS is live or recording** instead of hiding the desktop from capture: keeping capture
+    working is the point of privacy mode, so the warning only makes sure you know.
+56. **`PocketPC.exe --test-status [file]`** writes two readings, the GPU counters' and sensors' problems, OBS's
+    WebSocket settings (port, on/off, whether there's a password, never the password) and a test Peek's size to
+    `%TEMP%\pocketpc-status.json`.
 
 ## Tests
 
@@ -326,6 +369,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Sound: per-app volume, output switching with Sonar | Automated: an app's sessions on every output change together; output switch through Sonar (Windows' default stays on Sonar) and through Windows; the main volume follows Sonar's output; Sonar is only read while a phone watches; Sonar channels for you and the stream; Sonar's routes against a fake Sonar server (Streamer and Classic, device matching, a route gone after an update, Sonar moving to a new port, nothing sent to non-local addresses); media keys. **CI on Windows:** the real Core Audio, media sessions and Sonar lookup run on a machine without sound devices and write their report. **Manual (with Sonar):** move the app and Sonar sliders and switch outputs from the phone, and run `PocketPC.exe --test-sound`. |
 | Presets and schedules | Automated (C#, the real command router with recorded handlers): Away, Night and Normal run the right commands in the right order (privacy off first, on last) as "Pixel, Away preset"; what's refused is reported and the rest applied; editing, reset, bad values, a broken presets.json; Save current as Normal reads the PC's state and is refused while privacy mode is on; schedules run on time on their days, are skipped (and logged) when the PC slept through them, survive a restart, follow time zone changes and both daylight saving changes; presets drive the real keep awake and never a power action; the tray. **Manual:** tap each preset on the phone and check the screens, sound and the command log; switch on the Night schedule and wait for it. **Auto-Away (manual, needs Tailscale):** switch it on at home, then switch the phone's Wi-Fi off; about 5 minutes later the PC should go to Away (command log: `presets.apply {"preset":"away","auto":true}`). |
 | Power: confirm, countdown, cancel | Automated (C#, simulated Windows power): an action without confirmation is refused; it runs only when the countdown ends; cancel from the phone and from the PC; one at a time; the countdown range; Windows refusing is reported; keep awake with a timer, after a restart, and a timer that ran out while PocketPC was closed; night light and Do Not Disturb read back after changing, "not applied" and "not supported". **CI on Windows:** keep awake appears in `powercfg /requests` and goes away when switched off. **Manual:** tap **Lock** and cancel on the phone, tap it again and cancel at the PC, then let one run; switch night light and Do Not Disturb and check Windows' Settings. |
+| Status | Automated (C#, simulated readings): nothing is measured while no phone watches; every 2 s while one does (one sampler for two phones); no stale numbers after; a failing reading; OBS connected while watching and let go 30 s after the last phone leaves; Peek off by default with no phone command to switch it on; switched at the PC, logged and remembered; the picture's size, the one-per-second limit, a failed capture, and that the picture never reaches the log. **OBS (C#, a fake obs-websocket 5 server):** the password handshake, OBS without a password, a wrong password (`auth_failed`), the WebSocket server off, OBS not running or quitting, live and recording events, reading OBS's settings file. **CI on Windows:** `--test-status` must read CPU load and memory; GPU and Peek are reported. **Manual:** open Remote while a game runs and compare with Task Manager; start LibreHardwareMonitor or HWiNFO for the CPU temperature; start streaming or recording in OBS and check **Live** and the warning in privacy mode; allow Peek in the tray and tap **Peek at the screens** (then check the command log). |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
 ## Development

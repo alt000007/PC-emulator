@@ -97,6 +97,8 @@ public class RemoteActivity extends Activity {
     private TextView[] placeholders;
     private LinearLayout[] panelViews;
     private RemotePanel[] panels;
+    /** Told when OBS is live, since privacy mode hides the screens from the room but not from the stream. */
+    private PrivacyPanel privacyPanel;
 
     private String lastToast;
     private long lastToastAt;
@@ -434,7 +436,8 @@ public class RemoteActivity extends Activity {
             return new DisplayPanel(this, view, sender);
         }
         if ("privacy".equals(key)) {
-            return new PrivacyPanel(this, view, sender);
+            privacyPanel = new PrivacyPanel(this, view, sender);
+            return privacyPanel;
         }
         if ("presets".equals(key)) {
             return new PresetsPanel(this, view, sender, new PresetsPanel.AutoAwayHost() {
@@ -454,6 +457,9 @@ public class RemoteActivity extends Activity {
         }
         if ("power".equals(key)) {
             return new PowerPanel(this, view, sender);
+        }
+        if ("status".equals(key)) {
+            return new StatusPanel(this, view, this::request);
         }
         return null;
     }
@@ -481,6 +487,13 @@ public class RemoteActivity extends Activity {
                         : R.string.pocketpc_remote_coming;
             }
             placeholders[i].setText(text);
+        }
+
+        if (privacyPanel != null) {
+            JSONObject status = sections.optJSONObject("status");
+            JSONObject obs = status == null ? null : status.optJSONObject("obs");
+            boolean obsConnected = obs != null && "connected".equals(obs.optString("state"));
+            privacyPanel.setCaptureLive(obsConnected && obs.optBoolean("streaming"), obsConnected && obs.optBoolean("recording"));
         }
     }
 
@@ -549,6 +562,32 @@ public class RemoteActivity extends Activity {
         }
     }
 
+    /**
+     * Sends a command whose answer a panel shows itself (Peek). It waits behind commands already queued, isn't
+     * coalesced, and an answer for a connection that has since been closed is dropped.
+     */
+    private void request(final String action, final JSONObject args, final RemotePanel.Reply reply) {
+        final CompanionClient c = client;
+        if (c == null) {
+            reply.onError(getString(R.string.pocketpc_remote_err_offline));
+            return;
+        }
+        final int gen = generation;
+        commandThread.execute(() -> {
+            try {
+                JSONObject result = c.remoteCommand(action, args);
+                final JSONObject answer = result == null ? new JSONObject() : result;
+                post(gen, () -> reply.onResult(answer));
+            } catch (CompanionException e) {
+                final String message = commandError(action, e);
+                post(gen, () -> reply.onError(message));
+            } catch (IOException e) {
+                LimeLog.info("PocketPC Remote: " + action + " failed: " + e.getMessage());
+                post(gen, () -> reply.onError(getString(R.string.pocketpc_remote_err_offline)));
+            }
+        });
+    }
+
     private String commandError(String action, CompanionException e) {
         String error = e.error == null ? "" : e.error;
         if ("privacy_on".equals(error) && action.startsWith("sound.")) {
@@ -597,6 +636,10 @@ public class RemoteActivity extends Activity {
                 return getString(R.string.pocketpc_remote_err_unknown_schedule);
             case "too_many_schedules":
                 return getString(R.string.pocketpc_remote_err_too_many_schedules);
+            case "peek_off":
+                return getString(R.string.pocketpc_remote_err_peek_off);
+            case "capture_failed":
+                return getString(R.string.pocketpc_remote_err_capture_failed);
             default:
                 return getString(R.string.pocketpc_remote_err_failed, e.detail == null ? error : error + ": " + e.detail);
         }

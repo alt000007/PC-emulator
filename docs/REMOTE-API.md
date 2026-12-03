@@ -30,7 +30,7 @@ Each feature publishes one section. A feature the PC doesn't offer (yet) has **n
 | `sound` | 4 | Volume, mute, cap, apps, outputs, Sonar channels, media |
 | `power` | 5 | Keep awake, pending power action (countdown), night light, notifications |
 | `presets` | 6 | Away / Night / Normal and schedules |
-| `status` | 7 | CPU, RAM, GPU, temperatures, OBS live. Only gathered while a phone has the Remote tab open. |
+| `status` | 7 | CPU, RAM, GPU, temperatures, OBS live / recording, StreamPilot, whether Peek is allowed. Only measured while a phone has the Remote tab open. |
 
 ### Commands
 
@@ -68,6 +68,7 @@ actions; this document lists them as they arrive.
 | `presets.saveNormal` | none | none (Normal becomes the PC's current settings) | step 6 |
 | `presets.setSchedule` | `{"id"?:"…","preset":"…","time":"HH:mm","days":[0-6, …],"enabled":true \| false}` | `{"id":"…"}` (without `id`: a new schedule) | step 6 |
 | `presets.deleteSchedule` | `{"id":"…"}` | none | step 6 |
+| `status.peek` | `{"maxWidth"?:160-1280}` | `{"image":"<base64 JPEG>","width":640,"height":360,"at":"…"}`: one screenshot of all the screens (default 640 wide) | step 7 |
 
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
 `display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
@@ -118,6 +119,14 @@ Preset `settings` (every field optional; a missing one is left as it is):
 | `cap`, `capMax` | volume cap on/off, and its level (5–100) |
 | `keepAwake` | `true` (until switched off) / `false` |
 | `nightLight`, `doNotDisturb` | `true` / `false` |
+
+`status.peek` errors:
+- `peek_off` (403): Peek is off. Only the PC can switch it on (tray icon › **Allow Peek**); there is no command for it.
+- `rate_limited` (429): one Peek per second at most
+- `capture_failed` (502): Windows didn't give a screenshot (a UAC prompt or the lock screen is showing)
+
+Every Peek is logged with its size (`ok: screenshot sent (640×360)`); the picture itself is never logged or kept on
+the PC. It shows the real desktop, also in privacy mode, like screen capture does.
 
 `sound.setOutput` without `via`: with Sonar running, Sonar's output (what you hear) moves to that device and Windows'
 default stays on Sonar; without Sonar, or for one of Sonar's own devices, Windows' default output changes (all three
@@ -295,6 +304,38 @@ roles: console, multimedia, communications).
   `"PC (tray), Normal preset"`. Privacy mode shows the same name as who turned it on.
 - `applying` is the preset being applied right now, else `null`.
 
+#### The `status` section
+
+```json
+{
+  "watching": true,
+  "cpu": 12.3,
+  "ramUsedMb": 8192,
+  "ramTotalMb": 32768,
+  "gpu": 45.7,
+  "gpuMemoryUsedMb": 2048,
+  "gpuTemp": 61.0,
+  "cpuTemp": 55.5,
+  "cpuTempSource": "LibreHardwareMonitor",
+  "obs": { "state": "connected", "streaming": true, "recording": false },
+  "streamPilot": true,
+  "peekAllowed": false,
+  "sampleSeconds": 2
+}
+```
+
+- Measured every `sampleSeconds` while at least one phone has the live connection open (`watching`). With none, the
+  PC measures nothing and every number is `null`. The first reading after a phone arrives may lack `cpu` and `gpu`
+  (they need two readings).
+- Any number can be `null` when this PC can't tell: `gpu`, `gpuMemoryUsedMb` and `gpuTemp` come from Windows and the
+  graphics driver; `cpuTemp` only from LibreHardwareMonitor or HWiNFO (shared memory) running on the PC, named in
+  `cpuTempSource`.
+- `obs` is `null` on a PC without OBS support. `state`: `connected`, `connecting`, `not_running`, `disabled` (OBS's
+  WebSocket server is off), `no_password` (OBS asks for a password that isn't in its settings), `auth_failed` (the
+  saved password was refused) or `stopped` (no phone watching). OBS stays connected for 30 s after the last phone
+  leaves, in case it comes right back.
+- `streamPilot`: whether StreamPilot is running (found by its process name, `StreamPilot.exe`).
+
 ### Live connection
 
 `GET /v1/remote/live` stays open while the Remote tab is on screen. The phone closes it when the tab leaves the screen.
@@ -323,7 +364,7 @@ Errors are `{"error":"code"}`, sometimes with `"detail"`.
 | 404 | none (empty body) | The PC's PocketPC has no Remote API at all: update it. |
 | 400 | `invalid_action` | The action name isn't valid. |
 | 400 | `invalid_args` | An argument is missing or out of range. `detail` names it. |
-| 429 | `rate_limited` | More than 40 commands at once or 20 per second, sustained. |
+| 429 | `rate_limited` | More than 40 commands at once or 20 per second, sustained (Peek: more than one per second). |
 | 500 | `internal_error` | The command failed on the PC. Details go to `companion.log`, never to the phone. |
 
 ## Security rules

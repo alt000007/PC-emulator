@@ -12,6 +12,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ToolStripMenuItem _startWithWindows;
     private readonly ToolStripMenuItem _privacy;
     private readonly ToolStripMenuItem _privacyTest;
+    private readonly ToolStripMenuItem _peek;
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showWait;
     private readonly SynchronizationContext _ui;
@@ -42,6 +43,11 @@ internal sealed class TrayContext : ApplicationContext
         presets.DropDownItems.Add("Night", null, (_, _) => ApplyPreset("night"));
         presets.DropDownItems.Add("Normal", null, (_, _) => ApplyPreset("normal"));
         menu.Items.Add(presets);
+        _peek = new ToolStripMenuItem("Allow Peek (phone sees a screenshot)", null, (_, _) => TogglePeek())
+        {
+            Checked = _host.Status.PeekAllowed,
+        };
+        menu.Items.Add(_peek);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Sunshine web page", null, (_, _) => OpenUrl(_host.Sunshine.WebUi.ToString()));
         menu.Items.Add(_startWithWindows);
@@ -147,6 +153,14 @@ internal sealed class TrayContext : ApplicationContext
     {
         var on = !_host.Privacy.IsOn;
         RunInBackground("Privacy mode", () => _host.Privacy.SetFromPcAsync(on, "tray"));
+    }
+
+    /// <summary>Peek is off until switched on here; phones can't switch it on.</summary>
+    private void TogglePeek()
+    {
+        var allowed = !_host.Status.PeekAllowed;
+        _host.Status.SetPeekAllowed(allowed, "tray");
+        _peek.Checked = allowed;
     }
 
     /// <summary>Away, Night or Normal from the tray (what each changes is set on the phone).</summary>

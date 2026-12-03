@@ -34,4 +34,7 @@ public sealed class CompanionPaths(string root)
 
     /// <summary>Presets (Away, Night, Normal), schedules and the last preset applied.</summary>
     public string Presets => Path.Combine(Root, "presets.json");
+
+    /// <summary>Status panel settings: whether Peek is allowed (off by default).</summary>
+    public string Status => Path.Combine(Root, "status.json");
 }

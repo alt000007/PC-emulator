@@ -100,6 +100,21 @@ jobs:
           }
           if ($null -eq $r.nightLight) { Write-Warning 'No night light state on this runner (normal on a fresh Windows)' }
 
+      # Status panel readings on a real Windows: CPU and RAM must be read, and a Peek-sized capture made. GPU load and
+      # temperatures are reported (the runner has no real GPU, so they may be missing).
+      - name: Status check (CPU, RAM, GPU counters, temperatures, Peek)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'status.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-status', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Status test crashed'; exit 1 }
+          if ($null -eq $r.second.cpu) { Write-Error 'CPU load was not read'; exit 1 }
+          if (-not ($r.second.ramTotalMb -gt 0)) { Write-Error 'RAM was not read'; exit 1 }
+          if ($null -eq $r.peek) { Write-Warning 'Peek capture failed on this runner' }
+          if ($null -eq $r.second.gpu) { Write-Warning "No GPU load on this runner: $($r.gpuError)" }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/
