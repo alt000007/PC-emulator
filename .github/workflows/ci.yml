@@ -82,6 +82,24 @@ jobs:
           }
           if ($r.soundError) { Write-Warning "No Windows sound on this runner: $($r.soundError)" }
 
+      # Keep awake must show up in Windows' power requests and go away when switched off. Night light and Do Not
+      # Disturb are only read (the report shows whether this Windows has the night light layout PocketPC knows).
+      - name: Power check (keep awake request, night light, notifications)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'power.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-power', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Power test crashed'; exit 1 }
+          if ($r.powerRequests -match 'SYSTEM:') {
+            if (-not $r.keepAwakeListed) { Write-Error 'Keep awake is missing from powercfg /requests'; exit 1 }
+            if (-not $r.keepAwakeClearedAfter) { Write-Error 'Keep awake stayed in powercfg /requests after switching off'; exit 1 }
+          } else {
+            Write-Warning "powercfg /requests didn't run on this runner; the keep awake check was skipped"
+          }
+          if ($null -eq $r.nightLight) { Write-Warning 'No night light state on this runner (normal on a fresh Windows)' }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/

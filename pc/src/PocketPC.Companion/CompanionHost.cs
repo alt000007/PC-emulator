@@ -7,6 +7,7 @@ using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Display;
+using PocketPC.Core.Remote.Power;
 using PocketPC.Core.Remote.Privacy;
 using PocketPC.Core.Remote.Sound;
 using PocketPC.Core.Security;
@@ -24,6 +25,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly WindowsSoundBackend _soundBackend;
     private readonly WindowsMediaBackend _mediaBackend;
     private readonly SonarClient _sonar;
+    private readonly WindowsPowerBackend _powerBackend;
 
     public CompanionHost(CompanionPaths paths)
     {
@@ -49,6 +51,8 @@ internal sealed class CompanionHost : IAsyncDisposable
         _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
         Privacy = new PrivacyController(
             Display, _privacyBackend, Remote, paths.Privacy, LoggerFactory.CreateLogger<PrivacyController>(), sound: Sound);
+        _powerBackend = new WindowsPowerBackend(LoggerFactory.CreateLogger<WindowsPowerBackend>());
+        Power = new PowerController(_powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>());
         _certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, protector, Environment.MachineName);
 
         Server = new CompanionServer(
@@ -97,6 +101,9 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     /// <summary>Privacy mode: screens hidden and the room muted, PC still working and visible to screen capture.</summary>
     public PrivacyController Privacy { get; }
+
+    /// <summary>Power: keep awake, lock/sleep/restart/shut down after a countdown, night light, Do Not Disturb.</summary>
+    public PowerController Power { get; }
 
     public CompanionServer Server { get; }
 
@@ -159,6 +166,8 @@ internal sealed class CompanionHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync();
+        Power.Dispose();
+        _powerBackend.Dispose();
         Privacy.Dispose();
         _privacyBackend.Dispose();
         Sound.Dispose();

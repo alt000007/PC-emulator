@@ -428,6 +428,9 @@ public class RemoteActivity extends Activity {
         if ("sound".equals(key)) {
             return new SoundPanel(this, view, sender);
         }
+        if ("power".equals(key)) {
+            return new PowerPanel(this, view, sender);
+        }
         return null;
     }
 
@@ -526,6 +529,9 @@ public class RemoteActivity extends Activity {
         if ("privacy_on".equals(error) && action.startsWith("sound.")) {
             return getString(R.string.pocketpc_remote_err_privacy_sound);
         }
+        if ("not_supported".equals(error) && action.startsWith("power.")) {
+            return getString(R.string.pocketpc_remote_err_setting_not_supported);
+        }
         switch (error) {
             case "no_ddc":
                 return getString(R.string.pocketpc_remote_err_no_ddc);
@@ -551,6 +557,14 @@ public class RemoteActivity extends Activity {
                 return getString(R.string.pocketpc_remote_err_no_media);
             case "device_error":
                 return getString(R.string.pocketpc_remote_err_device_error);
+            case "confirm_required":
+                return getString(R.string.pocketpc_remote_err_confirm_required);
+            case "already_pending":
+                return getString(R.string.pocketpc_remote_err_already_pending);
+            case "nothing_pending":
+                return getString(R.string.pocketpc_remote_err_nothing_pending);
+            case "not_applied":
+                return getString(R.string.pocketpc_remote_err_not_applied);
             default:
                 return getString(R.string.pocketpc_remote_err_failed, e.detail == null ? error : error + ": " + e.detail);
         }

@@ -28,4 +28,7 @@ public sealed class CompanionPaths(string root)
 
     /// <summary>Sound: the volume cap, which outputs the room hears and, while privacy mode mutes them, what to unmute.</summary>
     public string Sound => Path.Combine(Root, "sound.json");
+
+    /// <summary>Power: keep awake and when its timer ends.</summary>
+    public string Power => Path.Combine(Root, "power.json");
 }

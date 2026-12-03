@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
+using PocketPC.Core.Remote.Power;
 
 namespace PocketPC.Companion;
 
@@ -15,6 +16,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly RegisteredWaitHandle _showWait;
     private readonly SynchronizationContext _ui;
     private MainForm? _main;
+    private CountdownForm? _countdown;
 
     public TrayContext(CompanionHost host, bool showWindow)
     {
@@ -57,6 +59,12 @@ internal sealed class TrayContext : ApplicationContext
             Visible = true,
         };
         _tray.DoubleClick += (_, _) => ShowMain();
+
+        _host.Power.PendingChanged += (_, pending) => _ui.Post(_ => ShowCountdown(pending), null);
+        if (_host.Power.Pending is { } waiting)
+        {
+            ShowCountdown(waiting);
+        }
 
         _host.Server.DevicePaired += (_, device) => _ui.Post(_ =>
             _tray.ShowBalloonTip(4000, "PocketPC", $"Paired with {device.Name}.", ToolTipIcon.Info), null);
@@ -155,6 +163,40 @@ internal sealed class TrayContext : ApplicationContext
             _ui.Post(_ => _tray.ShowBalloonTip(4000, "PocketPC", "Privacy mode failed: " + e.Message, ToolTipIcon.Warning), null);
         }
     });
+
+    /// <summary>Shows the countdown of a power action from the phone (with Cancel), or closes it when it's over.</summary>
+    private void ShowCountdown(PendingPower? pending)
+    {
+        var old = _countdown;
+        _countdown = null;
+        if (old is { IsDisposed: false })
+        {
+            old.Close();
+        }
+
+        if (pending is null || !ReferenceEquals(_host.Power.Pending, pending))
+        {
+            return;
+        }
+
+        // Cancels only this countdown, never one started after it.
+        var form = new CountdownForm(pending, () =>
+        {
+            if (ReferenceEquals(_host.Power.Pending, pending))
+            {
+                _host.Power.CancelFromPc();
+            }
+        });
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_countdown, form))
+            {
+                _countdown = null;
+            }
+        };
+        _countdown = form;
+        form.Show();
+    }
 
     private void Quit()
     {

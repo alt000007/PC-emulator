@@ -38,9 +38,10 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
 | 1. Remote API + Remote screen | ✅ ([protocol](docs/REMOTE-API.md)) |
 | 2. Brightness, contrast, monitor on/off (DDC/CI) | ✅ |
 | 3. Privacy mode | ✅ |
-| 4. Sound (volume, cap, apps, outputs, Sonar, media) + muting the room in privacy mode | ✅ this version |
-| 5. Power and system (keep awake, lock/sleep/restart/shutdown, Do Not Disturb) | next |
-| 6–9. Presets, status, remote access, polish | – |
+| 4. Sound (volume, cap, apps, outputs, Sonar, media) + muting the room in privacy mode | ✅ |
+| 5. Power and system (keep awake, lock/sleep/restart/shutdown, night light, Do Not Disturb) | ✅ this version |
+| 6. Presets (Away, Night, Normal) and schedules | next |
+| 7–9. Status, remote access, polish | – |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -54,7 +55,8 @@ and mutes the room. The PC keeps working and stays unlocked, and screen capture 
     puts back brightness, contrast, power and sound exactly as they were. Each monitor shows how it's hidden, with
     **Change** to pick another way. **Mute the room sound too** can be switched off.
   - **Sound:** see [Sound](#sound) below
-  - the coming sections (power, status)
+  - **Power:** see [Power](#power) below
+  - the coming section (status)
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -112,6 +114,18 @@ Hides the screens from the room while the PC keeps working. Windows stays unlock
   devices (HD Audio, HDMI, S/PDIF, USB, Bluetooth) yes, virtual ones (Sonar, Voicemeeter, VB-Cable) no.
 - **Media:** what's playing (app, title, artist) with previous, play/pause and next, through Windows' media sessions.
 - To see what the PC finds, run `PocketPC.exe --test-sound` and open `%TEMP%\pocketpc-sound.json`. It changes nothing.
+
+### Power
+- **Keep the PC awake:** for 30 minutes, 1, 2 or 4 hours, or until you switch it off. The PC won't sleep; the screens
+  can still turn off (or stay hidden by privacy mode). It carries on after PocketPC or Windows restarts, unless its
+  time ran out meanwhile.
+- **Lock, Sleep, Restart, Shut down:** the phone asks first ("Shut down the PC?", with what it means), then the PC shows
+  **Shutting down in 10 s (asked by your phone) – Cancel** on top of everything. **Cancel** works on the phone and at the
+  PC (closing the notice or pressing Esc cancels too). One action at a time. If Windows refuses, the phone says so.
+- **Night light** and **Do Not Disturb** (Windows' notifications off: no banners, no notification sounds). A switch is
+  hidden when this Windows doesn't offer it.
+- Everything is in the command log, including the countdown's end: `PC (countdown) | - | power.shutdown | done (asked by Pixel)`.
+- To see what the PC finds, run `PocketPC.exe --test-power` and open `%TEMP%\pocketpc-power.json`. It changes nothing.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -236,6 +250,25 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     apps that register. A game's own music isn't one.
 35. **`PocketPC.exe --test-sound [file]`** writes what the companion sees (outputs and the driver each ends in, apps,
     media, Sonar) to `%TEMP%\pocketpc-sound.json`. It only writes each volume back with the value it just read.
+36. **Every power action asks on the phone, then counts down 10 s on the PC**, lock included, so whoever is at the PC
+    can stop it. Only one can count down at a time. The API accepts 5–120 s; the phone uses 10. Closing the PC's
+    notice (Cancel, X or Esc) cancels, and quitting PocketPC during a countdown cancels it too.
+37. **Restart and shut down are graceful:** apps are asked to close and can save; only apps that don't answer are
+    closed. An app that refuses (unsaved work) can still hold it up on Windows' "apps are preventing shutdown" screen,
+    which the phone can't see. That's safer than forcing it.
+38. **Sleep is plain sleep, never hibernate,** with wake events left on (so Wake-on-LAN and scheduled wake-ups still
+    work). Windows' own settings decide if it hibernates later.
+39. **Keep awake is a Windows power request** (it shows in `powercfg /requests` as PocketPC), the same mechanism video
+    players use. It's dropped when PocketPC quits and taken up again when it starts; it doesn't keep the screens on.
+40. **Night light has no Windows API.** PocketPC changes the registry value Settings itself uses, only when it has the
+    layout PocketPC knows (checked first), and reads it back afterwards. If a Windows update changes the layout, the
+    switch disappears instead of writing something wrong. Needs checking on your PC (see Tests).
+41. **Do Not Disturb = Windows' notifications switch** (Settings → System → Notifications), not Windows 11's own
+    "Do not disturb" button: that one is undocumented and can't be checked from here, so the step 0 fallback is used.
+    It applies to notifications that arrive afterwards. The notification center's button may not show it, but
+    notifications stay silent either way.
+42. **`PocketPC.exe --test-power [file]`** writes night light, Do Not Disturb and whether keep awake shows up in
+    Windows' power requests (switched on for a moment, then off) to `%TEMP%\pocketpc-power.json`.
 
 ## Tests
 
@@ -252,6 +285,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Sound: volume cap | Automated (C#, simulated Windows sound): enabling the cap lowers only the room outputs; turning one up "at the PC" is undone at once; phone changes are clamped and say so; it survives a restart; changing what counts as the room. **Manual:** set a cap, then press the volume keys on the PC. |
 | Sound: privacy mode mutes the room | Automated: room outputs muted, virtual ones and Sonar's untouched; unmuting at the PC is undone; the phone can't unmute; new headphones are muted too; turning off unmutes only what wasn't muted; survives a restart; an unplugged output is reported; a leftover mute is undone at start; the "Mute the room sound too" switch, also while on. **Manual:** turn privacy mode on while music plays; the room goes silent while OBS still records the sound. |
 | Sound: per-app volume, output switching with Sonar | Automated: an app's sessions on every output change together; output switch through Sonar (Windows' default stays on Sonar) and through Windows; the main volume follows Sonar's output; Sonar is only read while a phone watches; Sonar channels for you and the stream; Sonar's routes against a fake Sonar server (Streamer and Classic, device matching, a route gone after an update, Sonar moving to a new port, nothing sent to non-local addresses); media keys. **CI on Windows:** the real Core Audio, media sessions and Sonar lookup run on a machine without sound devices and write their report. **Manual (with Sonar):** move the app and Sonar sliders and switch outputs from the phone, and run `PocketPC.exe --test-sound`. |
+| Power: confirm, countdown, cancel | Automated (C#, simulated Windows power): an action without confirmation is refused; it runs only when the countdown ends; cancel from the phone and from the PC; one at a time; the countdown range; Windows refusing is reported; keep awake with a timer, after a restart, and a timer that ran out while PocketPC was closed; night light and Do Not Disturb read back after changing, "not applied" and "not supported". **CI on Windows:** keep awake appears in `powercfg /requests` and goes away when switched off. **Manual:** tap **Lock** and cancel on the phone, tap it again and cancel at the PC, then let one run; switch night light and Do Not Disturb and check Windows' Settings. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
 ## Development

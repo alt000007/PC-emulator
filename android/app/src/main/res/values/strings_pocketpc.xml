@@ -153,6 +153,40 @@
     <string name="pocketpc_sound_kind_virtual">virtual</string>
     <string name="pocketpc_sound_kind_sonar">Sonar</string>
 
+    <!-- Remote tab: power -->
+    <string name="pocketpc_power_keep_awake">Keep the PC awake</string>
+    <string name="pocketpc_power_keep_awake_off">Off: Windows\' own sleep settings apply.</string>
+    <string name="pocketpc_power_keep_awake_forever">On until you switch it off. The screens can still turn off; the PC won\'t sleep.</string>
+    <string name="pocketpc_power_keep_awake_until">On until %1$s. The screens can still turn off; the PC won\'t sleep.</string>
+    <string name="pocketpc_power_keep_awake_for">Keep the PC awake for</string>
+    <string name="pocketpc_power_30_min">30 minutes</string>
+    <string name="pocketpc_power_1_hour">1 hour</string>
+    <string name="pocketpc_power_2_hours">2 hours</string>
+    <string name="pocketpc_power_4_hours">4 hours</string>
+    <string name="pocketpc_power_until_off">Until I switch it off</string>
+    <string name="pocketpc_power_night_light">Night light</string>
+    <string name="pocketpc_power_dnd">Do Not Disturb</string>
+    <string name="pocketpc_power_dnd_note">Turns off Windows notifications (banners and their sounds).</string>
+    <string name="pocketpc_power_lock">Lock</string>
+    <string name="pocketpc_power_sleep">Sleep</string>
+    <string name="pocketpc_power_restart">Restart</string>
+    <string name="pocketpc_power_shutdown">Shut down</string>
+    <string name="pocketpc_power_lock_title">Lock the PC?</string>
+    <string name="pocketpc_power_sleep_title">Put the PC to sleep?</string>
+    <string name="pocketpc_power_restart_title">Restart the PC?</string>
+    <string name="pocketpc_power_shutdown_title">Shut down the PC?</string>
+    <string name="pocketpc_power_lock_message">It locks after a %1$d second countdown on the PC. Programs keep running, but anything that works the screen (like computer use) can\'t while it\'s locked.</string>
+    <string name="pocketpc_power_sleep_message">It sleeps after a %1$d second countdown on the PC. Everything running pauses, downloads included.</string>
+    <string name="pocketpc_power_restart_message">It restarts after a %1$d second countdown on the PC. Programs are asked to close and can save first; one that doesn\'t answer is closed.</string>
+    <string name="pocketpc_power_shutdown_message">It shuts down after a %1$d second countdown on the PC. Programs are asked to close and can save first. To start it again from the phone, the PC must be set up for Wake-on-LAN.</string>
+    <string name="pocketpc_power_countdown_note">You can cancel here, and anyone at the PC can cancel there.</string>
+    <string name="pocketpc_power_pending_lock">Locking in %1$d s (asked by %2$s)</string>
+    <string name="pocketpc_power_pending_sleep">Going to sleep in %1$d s (asked by %2$s)</string>
+    <string name="pocketpc_power_pending_restart">Restarting in %1$d s (asked by %2$s)</string>
+    <string name="pocketpc_power_pending_shutdown">Shutting down in %1$d s (asked by %2$s)</string>
+    <string name="pocketpc_power_cancel">Cancel</string>
+    <string name="pocketpc_power_refused">Windows refused the last request (%1$s). Try it at the PC.</string>
+
     <!-- Command errors -->
     <string name="pocketpc_remote_err_privacy_on">Privacy mode is on: screen settings are paused until it\'s off.</string>
     <string name="pocketpc_remote_err_privacy_sound">Privacy mode is keeping the room muted until it\'s off.</string>
@@ -168,4 +202,9 @@
     <string name="pocketpc_remote_err_rate_limited">Too many changes at once. Slow down a little.</string>
     <string name="pocketpc_remote_err_failed">The PC refused the change (%1$s).</string>
     <string name="pocketpc_remote_err_offline">Not connected to the PC.</string>
+    <string name="pocketpc_remote_err_confirm_required">The PC wants a confirmation first. Update the PocketPC app.</string>
+    <string name="pocketpc_remote_err_already_pending">Another power action is already counting down. Cancel it first.</string>
+    <string name="pocketpc_remote_err_nothing_pending">Nothing was counting down any more.</string>
+    <string name="pocketpc_remote_err_not_applied">Windows didn\'t take the change. Try it at the PC.</string>
+    <string name="pocketpc_remote_err_setting_not_supported">This Windows doesn\'t offer that setting.</string>
 </resources>

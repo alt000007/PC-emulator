@@ -36,6 +36,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-power [file]": night light and Do Not Disturb as PocketPC reads them, and whether keep awake
+        // shows up in Windows' power requests (switched on for a moment, then off). Changes nothing. CI runs it on Windows.
+        var testPower = Array.IndexOf(args, "--test-power");
+        if (testPower >= 0)
+        {
+            Diagnostics.TestPower(testPower + 1 < args.Length ? args[testPower + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -226,6 +235,36 @@ internal static class Diagnostics
                 sonarError,
                 sonarOutputIsWindowsId = sonarState?.OutputDeviceId is { } id ? outputs.Any(o => string.Equals(o.Id, id, StringComparison.OrdinalIgnoreCase)) : (bool?)null,
                 sonarOutputNameMatches = sonarState?.OutputDeviceName is { } name ? outputs.Any(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase)) : (bool?)null,
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    public static void TestPower(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-power.json");
+        object report;
+        try
+        {
+            using var backend = new WindowsPowerBackend();
+            backend.SetKeepAwake(true);
+            var requests = PowerRequests();
+            backend.SetKeepAwake(false);
+            var after = PowerRequests();
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                nightLight = backend.NightLight(),
+                nightLightBytes = backend.NightLightBytes(),
+                doNotDisturb = backend.NotificationsOff(),
+                keepAwakeListed = requests?.Contains("PocketPC keep awake", StringComparison.Ordinal),
+                keepAwakeClearedAfter = after is null ? (bool?)null : !after.Contains("PocketPC keep awake", StringComparison.Ordinal),
+                powerRequests = requests,
             };
         }
         catch (Exception e)

@@ -57,6 +57,11 @@ actions; this document lists them as they arrive.
 | `sound.sonar.setVolume` | `{"channel":"master" \| "game" \| "chatRender" \| "media" \| "aux" \| "chatCapture","value":0-100,"mix"?:"monitoring" \| "streaming"}` | none | step 4 |
 | `sound.sonar.setMute` | `{"channel":"…","muted":true \| false,"mix"?:"monitoring" \| "streaming"}` | none | step 4 |
 | `sound.media` | `{"action":"playPause" \| "next" \| "previous"}` | none | step 4 |
+| `power.keepAwake` | `{"on":true \| false,"minutes"?:1-1440}` | none (without `minutes`: until switched off) | step 5 |
+| `power.action` | `{"action":"lock" \| "sleep" \| "restart" \| "shutdown","confirm":true,"seconds"?:5-120}` | `{"seconds":10}`: the countdown | step 5 |
+| `power.cancel` | none | none | step 5 |
+| `power.nightLight` | `{"on":true \| false}` | none | step 5 |
+| `power.doNotDisturb` | `{"on":true \| false}` | none | step 5 |
 
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
 `display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
@@ -73,6 +78,17 @@ method at once.
 - `no_media` (409): nothing is playing
 - `not_supported` (409): e.g. sending Sonar's output to one of Sonar's own devices
 - `device_error` (502): Windows refused the change
+
+`power.*` errors:
+- `confirm_required` (400): `power.action` without `"confirm":true` (the phone asks "Shut down the PC?" first)
+- `already_pending` (409): another action is counting down; cancel it first
+- `nothing_pending` (409): `power.cancel` with nothing counting down
+- `not_supported` (409): this Windows has no night light, or stores it in a layout PocketPC doesn't know
+- `not_applied` (502): the setting was written but Windows didn't take it
+
+`power.action` never acts at once: the PC shows "Shutting down in 10 s (asked by Pixel) – Cancel" on top of everything,
+and the `power` section carries the countdown, so it can be cancelled from the phone or at the PC. When it ends, the
+command log gets a line `PC (countdown) | - | power.shutdown | done (asked by Pixel)`.
 
 `sound.setOutput` without `via`: with Sonar running, Sonar's output (what you hear) moves to that device and Windows'
 default stays on Sonar; without Sonar, or for one of Sonar's own devices, Windows' default output changes (all three
@@ -200,6 +216,28 @@ roles: console, multimedia, communications).
   Remote tab open. `streamVolume`/`streamMuted` (the stream mix) only exist in Streamer mode.
 - `sonarProblem`: `"needs_update"` when Sonar answered but a route is gone (a GG update changed it).
 - `media` is `null` when nothing is playing or paused.
+
+#### The `power` section
+
+```json
+{
+  "keepAwake": { "on": true, "until": "2026-12-03T23:30:00+01:00" },
+  "pending": { "action": "shutdown", "at": "2026-12-03T22:10:08.12+01:00", "seconds": 10, "secondsLeft": 8, "by": "Pixel" },
+  "lastError": null,
+  "countdownSeconds": 10,
+  "nightLight": false,
+  "doNotDisturb": false
+}
+```
+
+- `keepAwake.until`: when keep awake switches itself off (PC time, with its UTC offset); `null` means until switched
+  off. Keep awake survives PocketPC restarts; a timer that ran out while PocketPC was closed isn't resumed.
+- `pending` is `null` when nothing counts down. `secondsLeft` is as of the moment the section was sent: count down
+  locally from it (the section isn't re-sent every second).
+- `lastError`: the action Windows refused last (`"sleep"`…), cleared by the next action.
+- `countdownSeconds`: the countdown used when `power.action` has no `seconds`.
+- `nightLight` / `doNotDisturb`: `null` when this Windows doesn't have it (or stores it in an unknown layout). Read
+  again whenever a phone opens the Remote tab, since both can be changed at the PC.
 
 ### Live connection
 
