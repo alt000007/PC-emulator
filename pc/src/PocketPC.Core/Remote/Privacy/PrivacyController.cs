@@ -23,6 +23,8 @@ public sealed record PrivacyOutcome(bool Changed, IReadOnlyList<string> NotResto
 /// </list>
 /// <item>Sound: by default the outputs the room hears are muted and kept muted (<see cref="IRoomSound"/>); turning
 /// privacy mode off unmutes what wasn't muted before.</item>
+/// <item>RGB lighting (optional, off by default): switched off through the lighting apps (<see cref="IRoomLighting"/>)
+/// and handed back to them when privacy mode ends.</item>
 /// </summary>
 public sealed class PrivacyController : IDisposable
 {
@@ -43,6 +45,7 @@ public sealed class PrivacyController : IDisposable
     private readonly DisplayController _display;
     private readonly IPrivacyBackend _backend;
     private readonly IRoomSound? _sound;
+    private readonly IRoomLighting? _lighting;
     private readonly RemoteStateHub _state;
     private readonly RemoteCommandRouter _commands;
     private readonly PrivacyStore _store;
@@ -61,11 +64,13 @@ public sealed class PrivacyController : IDisposable
         string filePath,
         ILogger? logger = null,
         TimeProvider? time = null,
-        IRoomSound? sound = null)
+        IRoomSound? sound = null,
+        IRoomLighting? lighting = null)
     {
         _display = display;
         _backend = backend;
         _sound = sound;
+        _lighting = lighting;
         _state = remote.State;
         _commands = remote.Commands;
         _logger = logger ?? NullLogger.Instance;
@@ -86,6 +91,10 @@ public sealed class PrivacyController : IDisposable
 
         _display.Rescanned += OnRescanned;
         _backend.ExitHotkeyPressed += OnExitHotkey;
+        if (_lighting is not null)
+        {
+            _lighting.Changed += OnLightingChanged;
+        }
 
         if (_store.Active is not null)
         {
@@ -99,6 +108,11 @@ public sealed class PrivacyController : IDisposable
             if (_store.Active.SoundHeld)
             {
                 HoldSound(); // keeps the states saved back then
+            }
+
+            if (_store.Active.LightsHeld)
+            {
+                _ = HoldLightsAsync(); // the lighting apps gave it back when PocketPC stopped
             }
         }
         else if (_sound?.Holding == true)
@@ -190,6 +204,11 @@ public sealed class PrivacyController : IDisposable
         _disposed = true;
         _display.Rescanned -= OnRescanned;
         _backend.ExitHotkeyPressed -= OnExitHotkey;
+        if (_lighting is not null)
+        {
+            _lighting.Changed -= OnLightingChanged;
+        }
+
         _watchdog?.Dispose();
     }
 
@@ -251,7 +270,13 @@ public sealed class PrivacyController : IDisposable
 
         // No more phone changes from here; pending slider moves land first, so the saved values are the ones you chose.
         _display.Lock(LockOwner);
-        var session = new PrivacySession { Since = _time.GetLocalNow(), StartedBy = source, SoundHeld = _sound is not null && _store.MuteSound };
+        var session = new PrivacySession
+        {
+            Since = _time.GetLocalNow(),
+            StartedBy = source,
+            SoundHeld = _sound is not null && _store.MuteSound,
+            LightsHeld = _lighting is not null && _store.LightsOff,
+        };
         try
         {
             await _display.FlushAsync();
@@ -278,6 +303,11 @@ public sealed class PrivacyController : IDisposable
         if (session.SoundHeld)
         {
             HoldSound();
+        }
+
+        if (session.LightsHeld)
+        {
+            await HoldLightsAsync();
         }
 
         StartWatchdog();
@@ -320,6 +350,7 @@ public sealed class PrivacyController : IDisposable
         _backend.SetActive(false);
         _display.Unlock();
         notRestored.AddRange(ReleaseSound());
+        await ReleaseLightsAsync();
 
         _store.Active = null;
         _store.Save();
@@ -498,6 +529,61 @@ public sealed class PrivacyController : IDisposable
         }
     }
 
+    // ---- Lighting ----
+
+    private async Task HoldLightsAsync()
+    {
+        try
+        {
+            await _lighting!.HoldOffAsync();
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Privacy mode: switching the lighting off failed");
+        }
+    }
+
+    private async Task ReleaseLightsAsync()
+    {
+        try
+        {
+            if (_lighting is not null)
+            {
+                await _lighting.ReleaseAsync(); // no-op when it wasn't holding
+            }
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Privacy mode: handing the lighting back failed");
+        }
+    }
+
+    /// <summary>A lighting app switched off (or stopped doing so) after the fact: tell the phones.</summary>
+    private void OnLightingChanged(object? sender, EventArgs e)
+    {
+        if (!_disposed)
+        {
+            _ = RepublishAsync();
+        }
+    }
+
+    private async Task RepublishAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            Publish();
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Privacy mode: publishing failed");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     // ---- Events ----
 
     private void OnRescanned(object? sender, EventArgs e)
@@ -646,10 +732,19 @@ public sealed class PrivacyController : IDisposable
         }
     }
 
-    /// <summary><c>{muteSound}</c>: whether privacy mode mutes the room. While it's on, the change applies at once.</summary>
+    /// <summary>
+    /// <c>{muteSound, lightsOff}</c> (either or both): whether privacy mode mutes the room and switches the RGB lighting
+    /// off. While it's on, a change applies at once.
+    /// </summary>
     private async Task<RemoteReply> SetOptionsCommand(RemoteCall call)
     {
         var muteSound = call.Has("muteSound") ? call.GetBool("muteSound") : (bool?)null;
+        var lightsOff = call.Has("lightsOff") ? call.GetBool("lightsOff") : (bool?)null;
+        if (lightsOff == true && _lighting is null)
+        {
+            return RemoteReply.Fail("not_supported", 409);
+        }
+
         await _gate.WaitAsync();
         try
         {
@@ -677,6 +772,24 @@ public sealed class PrivacyController : IDisposable
                 }
             }
 
+            if (lightsOff is { } lights)
+            {
+                _store.LightsOff = lights;
+                if (_store.Active is { } session && session.LightsHeld != lights)
+                {
+                    session.LightsHeld = lights;
+                    _store.Save();
+                    if (lights)
+                    {
+                        await HoldLightsAsync();
+                    }
+                    else
+                    {
+                        await ReleaseLightsAsync();
+                    }
+                }
+            }
+
             _store.Save();
             Publish();
             return RemoteReply.Ok();
@@ -698,6 +811,19 @@ public sealed class PrivacyController : IDisposable
         PrivacyMethod.DimCover => "dimCover",
         _ => "none",
     };
+
+    private IReadOnlyList<string> LightingApps()
+    {
+        try
+        {
+            return _lighting?.Apps ?? [];
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Listing the lighting apps failed");
+            return [];
+        }
+    }
 
     private void Publish()
     {
@@ -747,6 +873,10 @@ public sealed class PrivacyController : IDisposable
             muteSound = _sound is not null && _store.MuteSound,
             soundHeld = session?.SoundHeld == true,
             soundProblem = _problems.GetValueOrDefault(SoundProblemKey),
+            lightsApps = LightingApps(),
+            lightsOff = _lighting is not null && _store.LightsOff,
+            lightsHeld = session?.LightsHeld == true,
+            lightsFailed = session?.LightsHeld == true && _lighting is not null ? _lighting.Failed : [],
         });
     }
 }

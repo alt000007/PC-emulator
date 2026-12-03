@@ -28,8 +28,8 @@ import java.util.Locale;
 
 /**
  * Privacy mode: one big button to hide the screens and mute the room (and one tap to bring everything back exactly
- * as it was), the method used for each screen with a way to change it, whether the sound is muted, and anything that
- * went wrong.
+ * as it was), the method used for each screen with a way to change it, whether the sound is muted, whether the RGB
+ * lighting goes off too, and anything that went wrong.
  */
 final class PrivacyPanel implements RemotePanel {
     /** How long the big button stays disabled waiting for the PC to confirm the change. */
@@ -49,6 +49,8 @@ final class PrivacyPanel implements RemotePanel {
     private final TextView hotkey;
     private final Switch muteSound;
     private final TextView soundNote;
+    private final Switch lightsOff;
+    private final TextView lightsNote;
     private boolean updatingSwitch;
 
     private boolean enabled = true;
@@ -123,6 +125,27 @@ final class PrivacyPanel implements RemotePanel {
         soundNote = new TextView(context);
         soundNote.setTextAppearance(android.R.style.TextAppearance_Small);
         root.addView(soundNote);
+
+        lightsOff = new Switch(context);
+        lightsOff.setText(R.string.pocketpc_privacy_lights_off);
+        lightsOff.setPadding(0, Math.round(8 * density), 0, 0);
+        lightsOff.setVisibility(View.GONE);
+        lightsOff.setOnCheckedChangeListener((button, checked) -> {
+            if (updatingSwitch) {
+                return;
+            }
+            try {
+                commands.send("privacy.setOptions", new JSONObject().put("lightsOff", checked));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        root.addView(lightsOff);
+
+        lightsNote = new TextView(context);
+        lightsNote.setTextAppearance(android.R.style.TextAppearance_Small);
+        lightsNote.setVisibility(View.GONE);
+        root.addView(lightsNote);
     }
 
     @Override
@@ -155,6 +178,8 @@ final class PrivacyPanel implements RemotePanel {
                     : R.string.pocketpc_privacy_mute_sound_note);
         }
 
+        renderLights(section);
+
         JSONArray missing = section.optJSONArray("notRestored");
         if (!on && missing != null && missing.length() > 0) {
             notRestored.setText(context.getString(R.string.pocketpc_privacy_not_restored, join(missing)));
@@ -167,6 +192,7 @@ final class PrivacyPanel implements RemotePanel {
         controls.clear();
         controls.add(toggle);
         controls.add(muteSound);
+        controls.add(lightsOff);
         JSONArray monitors = section.optJSONArray("monitors");
         if (monitors == null || monitors.length() == 0) {
             monitorList.addView(text(context.getString(R.string.pocketpc_remote_no_monitors)));
@@ -179,6 +205,36 @@ final class PrivacyPanel implements RemotePanel {
             }
         }
         refreshEnabled();
+    }
+
+    /**
+     * RGB off (PocketPC on the PC from the Polish update on): shown when the PC has SteelSeries GG or Logitech G HUB, or
+     * while the option is on (so it can always be switched back off).
+     */
+    private void renderLights(JSONObject section) {
+        JSONArray apps = section.optJSONArray("lightsApps");
+        boolean hasApps = apps != null && apps.length() > 0;
+        boolean option = section.optBoolean("lightsOff");
+        boolean shown = hasApps || option;
+        lightsOff.setVisibility(shown ? View.VISIBLE : View.GONE);
+        lightsNote.setVisibility(shown ? View.VISIBLE : View.GONE);
+        if (!shown) {
+            return;
+        }
+
+        updatingSwitch = true;
+        lightsOff.setChecked(option);
+        updatingSwitch = false;
+
+        String appNames = hasApps ? join(apps) : context.getString(R.string.pocketpc_privacy_lights_no_app);
+        JSONArray failed = section.optJSONArray("lightsFailed");
+        if (on && section.optBoolean("lightsHeld") && failed != null && failed.length() > 0) {
+            lightsNote.setText(context.getString(R.string.pocketpc_privacy_lights_failed, join(failed)));
+        } else if (on && section.optBoolean("lightsHeld")) {
+            lightsNote.setText(context.getString(R.string.pocketpc_privacy_lights_held, appNames));
+        } else {
+            lightsNote.setText(context.getString(R.string.pocketpc_privacy_lights_note, appNames));
+        }
     }
 
     /**

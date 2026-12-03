@@ -99,6 +99,11 @@
     <string name="pocketpc_privacy_sound_failed">Muting the room failed. Check companion.log on the PC.</string>
     <string name="pocketpc_privacy_no_sound">The PC has no sound outputs PocketPC can control.</string>
     <string name="pocketpc_privacy_sound_needs_newer_pc">Update PocketPC on the PC to also mute the room sound.</string>
+    <string name="pocketpc_privacy_lights_off">Switch the RGB lighting off too</string>
+    <string name="pocketpc_privacy_lights_note">Through %1$s. Your own lighting comes back when privacy mode ends (SteelSeries within 15 seconds).</string>
+    <string name="pocketpc_privacy_lights_held">The lighting is off. Turning privacy mode off gives it back to %1$s.</string>
+    <string name="pocketpc_privacy_lights_failed">Not switched off: %1$s. SteelSeries GG must be running; in Logitech G HUB, \"Allow games &amp; applications to control illumination\" must be on.</string>
+    <string name="pocketpc_privacy_lights_no_app">SteelSeries GG or Logitech G HUB (neither is installed now)</string>
     <string name="pocketpc_privacy_auto_short">automatic</string>
     <string name="pocketpc_privacy_change_method">Change</string>
     <string name="pocketpc_privacy_method_title">How to hide %1$s</string>

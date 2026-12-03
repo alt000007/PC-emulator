@@ -65,11 +65,14 @@ public sealed class PrivacySession
 
     /// <summary>Whether this session keeps the room muted (the sound module saved what to unmute afterwards).</summary>
     public bool SoundHeld { get; set; }
+
+    /// <summary>Whether this session keeps the RGB lighting off.</summary>
+    public bool LightsHeld { get; set; }
 }
 
 /// <summary>
 /// privacy.json: the per-monitor method choices, monitors known to disconnect when turned off, whether to mute the
-/// room, and the active session. Written atomically, so a crash or power cut never leaves half a file (and the restore values survive).
+/// room and switch the RGB lighting off, and the active session. Written atomically, so a crash or power cut never leaves half a file (and the restore values survive).
 /// </summary>
 public sealed class PrivacyStore
 {
@@ -90,6 +93,7 @@ public sealed class PrivacyStore
             Methods = new Dictionary<string, PrivacyMethod>(data.Methods, StringComparer.Ordinal);
             DropsWhenOff = new HashSet<string>(data.DropsWhenOff, StringComparer.Ordinal);
             MuteSound = data.MuteSound;
+            LightsOff = data.LightsOff;
             Active = data.Active;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -118,6 +122,9 @@ public sealed class PrivacyStore
     /// <summary>Whether privacy mode also mutes the outputs the room hears (default on).</summary>
     public bool MuteSound { get; set; } = true;
 
+    /// <summary>Whether privacy mode also switches the RGB lighting off (default off).</summary>
+    public bool LightsOff { get; set; }
+
     public PrivacySession? Active { get; set; }
 
     public PrivacyMethod ChoiceFor(string monitorId) =>
@@ -127,7 +134,7 @@ public sealed class PrivacyStore
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temp = _path + ".tmp";
-        var data = new Data { Methods = Methods, DropsWhenOff = [.. DropsWhenOff.Order(StringComparer.Ordinal)], MuteSound = MuteSound, Active = Active };
+        var data = new Data { Methods = Methods, DropsWhenOff = [.. DropsWhenOff.Order(StringComparer.Ordinal)], MuteSound = MuteSound, LightsOff = LightsOff, Active = Active };
         File.WriteAllText(temp, JsonSerializer.Serialize(data, Options));
         File.Move(temp, _path, overwrite: true);
     }
@@ -141,6 +148,8 @@ public sealed class PrivacyStore
         public List<string> DropsWhenOff { get; set; } = [];
 
         public bool MuteSound { get; set; } = true;
+
+        public bool LightsOff { get; set; }
 
         public PrivacySession? Active { get; set; }
     }

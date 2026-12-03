@@ -64,6 +64,17 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-lights [seconds] [file]": switches the RGB lighting off through SteelSeries GG and Logitech
+        // G HUB for a few seconds (default 10), then hands it back, and reports which apps did it. Close PocketPC first.
+        var testLights = Array.IndexOf(args, "--test-lights");
+        if (testLights >= 0)
+        {
+            var rest = args.Skip(testLights + 1).ToList();
+            var seconds = rest.Count > 0 && int.TryParse(rest[0], out var s) && s is >= 1 and <= 120 ? s : 10;
+            Diagnostics.TestLights(seconds, rest.FirstOrDefault(a => !int.TryParse(a, out _)));
+            return;
+        }
+
         // "PocketPC.exe --measure [seconds] [file]": runs the whole companion (tray icon, server, every Remote feature)
         // with a throw-away data folder and a free port, and measures its CPU and memory: idle, while a simulated phone
         // watches the Remote tab, during OBS's grace period, and idle again. Close PocketPC first. CI runs it on Windows.
@@ -312,6 +323,11 @@ internal static class Diagnostics
         file ??= Path.Combine(Path.GetTempPath(), "pocketpc-measure.json");
         var folder = Path.Combine(Path.GetTempPath(), "pocketpc-measure-" + Guid.NewGuid().ToString("N"));
         object report;
+        var phases = new List<object>();
+
+        // Whatever goes wrong, the report says so (and keeps the phases measured until then).
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Write(file, new { phaseSeconds, phases = phases.ToList(), error = "crashed: " + e.ExceptionObject });
         try
         {
             ApplicationConfiguration.Initialize();
@@ -321,7 +337,6 @@ internal static class Diagnostics
             settings.Save(paths.Settings);
 
             var host = new CompanionHost(paths);
-            var phases = new List<object>();
             string? failure = null;
             var done = false;
             try
@@ -346,16 +361,18 @@ internal static class Diagnostics
                         Thread.Sleep(TimeSpan.FromSeconds(15)); // start-up: monitor scan, Tailscale, first sections
                         phases.Add(Phase("idle", length));
 
-                        // A phone with the Remote tab open: what the live connection does with each update.
+                        // A phone with the Remote tab open: what the live connection does with each update. The
+                        // reader stops (and is waited for) before the subscription goes away.
                         using (var subscription = host.Remote.State.Subscribe(phone))
+                        using (var stop = new CancellationTokenSource())
                         {
                             var reader = new Thread(() =>
                             {
                                 try
                                 {
-                                    while (!subscription.Closed.IsCancellationRequested)
+                                    while (!stop.IsCancellationRequested)
                                     {
-                                        if (subscription.WaitAsync(TimeSpan.FromSeconds(20), subscription.Closed).GetAwaiter().GetResult())
+                                        if (subscription.WaitAsync(TimeSpan.FromSeconds(1), stop.Token).GetAwaiter().GetResult())
                                         {
                                             foreach (var update in subscription.TakePending())
                                             {
@@ -366,11 +383,13 @@ internal static class Diagnostics
                                 }
                                 catch (OperationCanceledException)
                                 {
-                                    // closed
+                                    // stopped
                                 }
-                            }) { IsBackground = true };
+                            }) { IsBackground = true, Name = "PocketPC-measure-phone" };
                             reader.Start();
                             phases.Add(Phase("phone watching", length));
+                            stop.Cancel();
+                            reader.Join(TimeSpan.FromSeconds(5));
                         }
 
                         phases.Add(Phase("phone left (OBS grace period)", Core.Remote.Status.StatusController.ObsGrace));
@@ -456,6 +475,46 @@ internal static class Diagnostics
             threads = process.Threads.Count,
             handles = process.HandleCount,
         };
+    }
+
+    public static void TestLights(int seconds, string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-lights.json");
+        object report;
+        try
+        {
+            using var gameSense = new Core.Remote.Privacy.GameSenseLighting();
+            using var logitech = new WindowsLogitechLighting();
+            using var lighting = new Core.Remote.Privacy.RoomLighting([gameSense, logitech]);
+            var apps = lighting.Apps;
+            var started = Stopwatch.GetTimestamp();
+            lighting.HoldOffAsync().GetAwaiter().GetResult();
+            var offMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            var failedAtFirst = lighting.Failed;
+            Thread.Sleep(TimeSpan.FromSeconds(seconds)); // the keep-alive runs meanwhile, as in privacy mode
+            var failedAtEnd = lighting.Failed;
+            lighting.ReleaseAsync().GetAwaiter().GetResult();
+            report = new
+            {
+                apps,
+                steelSeriesInstalled = gameSense.Installed,
+                logitechSdk = WindowsLogitechLighting.FindServer(),
+                seconds,
+                switchOffMs = offMs,
+                switchedOff = apps.Except(failedAtEnd).ToList(),
+                failedAtFirst,
+                failedAtEnd,
+                note = apps.Count == 0
+                    ? "No supported lighting app found (SteelSeries GG or Logitech G HUB)."
+                    : "Did the lights go dark for the test and come back afterwards? SteelSeries can take up to 15 s to come back.",
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
     }
 
     public static void TestAccess(string? file)

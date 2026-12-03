@@ -125,6 +125,15 @@ jobs:
           if ($r.error) { Write-Error 'Access test crashed'; exit 1 }
           if (-not $r.tailscale.state) { Write-Error 'No Tailscale state'; exit 1 }
 
+      - name: Lighting check (no lighting apps on the runner, so nothing to switch off)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'lights.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-lights', '2', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Lighting check crashed'; exit 1 }
+
       - name: Idle CPU and memory (the whole companion, 45 s per phase)
         shell: pwsh
         run: |

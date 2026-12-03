@@ -25,6 +25,8 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly X509Certificate2 _certificate;
     private readonly WindowsDisplayBackend _displayBackend;
     private readonly WindowsPrivacyBackend _privacyBackend;
+    private readonly GameSenseLighting _gameSense;
+    private readonly WindowsLogitechLighting _logitech;
     private readonly WindowsSoundBackend _soundBackend;
     private readonly WindowsMediaBackend _mediaBackend;
     private readonly SonarClient _sonar;
@@ -55,8 +57,12 @@ internal sealed class CompanionHost : IAsyncDisposable
         _sonar = new SonarClient(logger: LoggerFactory.CreateLogger<SonarClient>());
         Sound = new SoundController(_soundBackend, _mediaBackend, _sonar, Remote, paths.Sound, LoggerFactory.CreateLogger<SoundController>());
         _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
+        _gameSense = new GameSenseLighting(logger: LoggerFactory.CreateLogger<GameSenseLighting>());
+        _logitech = new WindowsLogitechLighting(LoggerFactory.CreateLogger<WindowsLogitechLighting>());
+        Lighting = new RoomLighting([_gameSense, _logitech], LoggerFactory.CreateLogger<RoomLighting>());
         Privacy = new PrivacyController(
-            Display, _privacyBackend, Remote, paths.Privacy, LoggerFactory.CreateLogger<PrivacyController>(), sound: Sound);
+            Display, _privacyBackend, Remote, paths.Privacy, LoggerFactory.CreateLogger<PrivacyController>(), sound: Sound,
+            lighting: Lighting);
         _powerBackend = new WindowsPowerBackend(LoggerFactory.CreateLogger<WindowsPowerBackend>());
         Power = new PowerController(_powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>());
         Presets = new PresetController(Remote, paths.Presets, LoggerFactory.CreateLogger<PresetController>());
@@ -122,6 +128,9 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     /// <summary>Privacy mode: screens hidden and the room muted, PC still working and visible to screen capture.</summary>
     public PrivacyController Privacy { get; }
+
+    /// <summary>RGB off for privacy mode (SteelSeries GG, Logitech G HUB).</summary>
+    public RoomLighting Lighting { get; }
 
     /// <summary>Power: keep awake, lock/sleep/restart/shut down after a countdown, night light, Do Not Disturb.</summary>
     public PowerController Power { get; }
@@ -215,6 +224,9 @@ internal sealed class CompanionHost : IAsyncDisposable
         _powerBackend.Dispose();
         Privacy.Dispose();
         _privacyBackend.Dispose();
+        Lighting.Dispose();
+        _gameSense.Dispose();
+        _logitech.Dispose(); // G HUB shows your own lighting again
         Sound.Dispose();
         _mediaBackend.Dispose();
         _soundBackend.Dispose();
