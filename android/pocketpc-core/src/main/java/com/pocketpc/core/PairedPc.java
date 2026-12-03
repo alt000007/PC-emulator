@@ -50,6 +50,34 @@ public final class PairedPc {
         return new PairedPc(pcId, name, reordered, port, serverFingerprint, deviceId, sunshineHttpPort, moonlightUuid, pairedAtMillis);
     }
 
+    /**
+     * True for Tailscale addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48): the phone reached the PC
+     * through the private Tailscale network rather than the home network.
+     */
+    public static boolean isTailscaleAddress(String host) {
+        if (host == null) {
+            return false;
+        }
+        String h = host.trim().toLowerCase(java.util.Locale.ROOT);
+        if (h.startsWith("[") && h.endsWith("]")) {
+            h = h.substring(1, h.length() - 1);
+        }
+        if (h.startsWith("fd7a:115c:a1e0:")) {
+            return true;
+        }
+        String[] parts = h.split("\\.");
+        if (parts.length != 4) {
+            return false;
+        }
+        try {
+            int first = Integer.parseInt(parts[0]);
+            int second = Integer.parseInt(parts[1]);
+            return first == 100 && second >= 64 && second <= 127;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     public JSONObject toJson() throws JSONException {
         return new JSONObject()
                 .put("pcId", pcId)

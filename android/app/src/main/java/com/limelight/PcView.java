@@ -154,6 +154,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 startActivity(i);
             }
         });
+        // PocketPC: Remote tab (control the paired PC's screens, sound and power)
+        findViewById(R.id.pocketpcRemoteButton).setOnClickListener(v ->
+                startActivity(new Intent(PcView.this, com.pocketpc.app.RemoteActivity.class)));
         helpButton.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {

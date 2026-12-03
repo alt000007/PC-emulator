@@ -19,4 +19,7 @@ public sealed class CompanionPaths(string root)
     public string SunshineCredentials => Path.Combine(Root, "sunshine-login.bin");
 
     public string Log => Path.Combine(Root, "companion.log");
+
+    /// <summary>Every Remote command a phone sent (time, phone, action, result). Rotated, 5 × 1 MB.</summary>
+    public string CommandLog => Path.Combine(Root, "commands.log");
 }

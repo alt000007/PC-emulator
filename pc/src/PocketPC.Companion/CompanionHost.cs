@@ -5,13 +5,14 @@ using PocketPC.Core.Devices;
 using PocketPC.Core.Logging;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
+using PocketPC.Core.Remote;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
 
 namespace PocketPC.Companion;
 
-/// <summary>Owns everything that runs in the background: settings, devices, Sunshine and the phone API.</summary>
+/// <summary>Owns everything that runs in the background: settings, devices, Sunshine, the Remote tab and the phone API.</summary>
 internal sealed class CompanionHost : IAsyncDisposable
 {
     private readonly X509Certificate2 _certificate;
@@ -30,6 +31,7 @@ internal sealed class CompanionHost : IAsyncDisposable
         Sunshine = new SunshineConnection(SunshineLogins);
         Pairing = new PairingWindow();
         Revoker = new DeviceRevoker(Devices, Sunshine, LoggerFactory.CreateLogger<DeviceRevoker>());
+        Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory);
         _certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, protector, Environment.MachineName);
 
         Server = new CompanionServer(
@@ -45,6 +47,7 @@ internal sealed class CompanionHost : IAsyncDisposable
             Pairing,
             new SunshinePairing(Sunshine, Devices, LoggerFactory.CreateLogger<SunshinePairing>()),
             Revoker,
+            Remote,
             LoggerFactory);
     }
 
@@ -65,6 +68,9 @@ internal sealed class CompanionHost : IAsyncDisposable
     public PairingWindow Pairing { get; }
 
     public DeviceRevoker Revoker { get; }
+
+    /// <summary>The phone's Remote tab: commands (all logged to commands.log) and live state.</summary>
+    public RemoteControl Remote { get; }
 
     public CompanionServer Server { get; }
 
@@ -87,9 +93,20 @@ internal sealed class CompanionHost : IAsyncDisposable
         return (session, uri);
     }
 
+    /// <summary>Switches "Allow Remote control" for one phone. Saved right away; switching it off also closes its live connection.</summary>
+    public void SetRemoteAllowed(string deviceId, bool allowed)
+    {
+        var updated = Devices.Update(deviceId, d => d with { RemoteAllowed = allowed });
+        if (updated is not null)
+        {
+            Remote.Commands.LogEvent(updated, null, "remote.allowed (changed on the PC)", allowed ? "on" : "off");
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync();
+        Remote.Dispose();
         Sunshine.Dispose();
         _certificate.Dispose();
         LoggerFactory.Dispose();

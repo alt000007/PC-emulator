@@ -79,6 +79,21 @@
         android:layout_alignParentLeft="true"
         android:layout_below="@id/helpButton"
         android:src="@drawable/ic_add"
+        android:nextFocusForward="@+id/pocketpcRemoteButton"
+        style="?android:attr/borderlessButtonStyle"/>
+
+    <!-- PocketPC: opens the Remote tab (screens, sound, power of the paired PC) -->
+    <ImageButton
+        android:id="@+id/pocketpcRemoteButton"
+        android:layout_width="70dp"
+        android:layout_height="65dp"
+        android:cropToPadding="false"
+        android:scaleType="fitXY"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentLeft="true"
+        android:layout_below="@id/manuallyAddPc"
+        android:src="@drawable/ic_pocketpc_remote"
+        android:contentDescription="@string/pocketpc_remote_title"
         style="?android:attr/borderlessButtonStyle"/>
 
 </RelativeLayout>

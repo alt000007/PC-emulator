@@ -29,6 +29,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Sunshine web page", null, (_, _) => OpenUrl(_host.Sunshine.WebUi.ToString()));
         menu.Items.Add(_startWithWindows);
+        menu.Items.Add("Command log…", null, (_, _) => OpenCommandLog(null, _host));
         menu.Items.Add("Open log folder", null, (_, _) => OpenUrl(_host.Paths.Root));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit PocketPC", null, (_, _) => Quit());
@@ -57,6 +58,19 @@ internal sealed class TrayContext : ApplicationContext
 
     public static void OpenUrl(string target) =>
         Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+
+    /// <summary>Opens commands.log (every Remote command phones sent) in Notepad.</summary>
+    public static void OpenCommandLog(IWin32Window? owner, CompanionHost host)
+    {
+        var path = host.Remote.Log.FilePath;
+        if (!File.Exists(path))
+        {
+            MessageBox.Show(owner, "No phone has sent a Remote command yet.", "Command log", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = false });
+    }
 
     protected override void Dispose(bool disposing)
     {

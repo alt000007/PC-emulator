@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace PocketPC.Core.Devices;
 
 /// <summary>
@@ -25,4 +27,14 @@ public sealed record PairedDevice
 
     /// <summary>Sunshine's id for this phone's streaming certificate, once Sunshine pairing finished.</summary>
     public string? SunshineClientUuid { get; init; }
+
+    /// <summary>
+    /// Whether this phone may use the Remote tab (screens, sound, power). Paired phones start allowed;
+    /// the PC can switch it off without unpairing. Older devices.json files don't have it, so they read as allowed.
+    /// </summary>
+    public bool RemoteAllowed { get; init; } = true;
+
+    /// <summary>"Pixel 9 [3f9a1c2b]": the name plus the start of the id, for logs.</summary>
+    [JsonIgnore]
+    public string LogLabel => $"{Name} [{(Id.Length > 8 ? Id[..8] : Id)}]";
 }

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography.X509Certificates;
 using PocketPC.Core.Devices;
 using PocketPC.Core.Pairing;
+using PocketPC.Core.Remote;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
@@ -18,6 +19,7 @@ public sealed class CompanionServerTests : IAsyncLifetime
     private X509Certificate2 _serverCert = null!;
     private DeviceStore _devices = null!;
     private DeviceRevoker _revoker = null!;
+    private RemoteControl _remote = null!;
     private CompanionServer _server = null!;
 
     public async Task InitializeAsync()
@@ -37,13 +39,15 @@ public sealed class CompanionServerTests : IAsyncLifetime
             _devices,
             _pairing,
             new SunshinePairing(_sunshine, _devices, waitForRequest: TimeSpan.FromSeconds(1)),
-            _revoker);
+            _revoker,
+            _remote = new RemoteControl(_devices, new CommandLog(_dir.Paths.CommandLog)));
         await _server.StartAsync();
     }
 
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();
+        _remote.Dispose();
         _serverCert.Dispose();
         _dir.Dispose();
     }

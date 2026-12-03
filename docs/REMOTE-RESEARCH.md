@@ -4,9 +4,9 @@ PCRemote lets you control your PC's main settings from your phone, at home and a
 part is **privacy mode**: the screens go dark and the sound goes down, while everything on the PC keeps
 running (Claude using the computer, GameMind, downloads, renders).
 
-> **Status:** research done, waiting for your OK.
-> One part needs your PC: which of your monitors answer DDC/CI, and how each one behaves when its screen
-> is turned off. Run the [hardware check](#1-your-hardware-run-the-check-once) and paste the result into the chat.
+> **Status:** approved (Dec 2026), building. Your hardware check results are in
+> [section 1](#your-results-dec-2026). Step 1 (Remote API and the phone's Remote screen) is done; see the
+> [README](../README.md#remote-tab-pcremote-control-your-pcs-settings-from-the-phone).
 
 ## Summary
 
@@ -45,7 +45,19 @@ powershell -ExecutionPolicy Bypass -File .\check.ps1
 
 | Monitor | Cable | DDC/CI | Screen off works without moving windows? | Brightness 0 dark enough? | Privacy method |
 |---|---|---|---|---|---|
-| *pending: filled in from your check* | | | | | |
+| MSI MAG 242F (your only monitor) | HDMI, on the Radeon RX 580 | **No**: Windows gave no DDC/CI handle | can't test yet | can't test yet | **Capture-hidden black window** for now. It switches to screen off by itself if DDC/CI starts working. |
+
+### Your results (Dec 2026)
+
+| Area | What the check found | What it means |
+|---|---|---|
+| Monitor | One MSI MAG 242F over HDMI on the Radeon RX 580. Windows sees it but gives no DDC/CI handle, so the two monitor tests couldn't run. | Privacy mode uses the capture-hidden black window (section 3): screenshots, OBS and Claude still see the desktop, and the room sees black. The backlight stays on, and simulated input can't remove the window. To get real hardware dimming, first find out why DDC/CI isn't answering (see section 14). |
+| Sound | Sonar in **Streamer** mode. Voicemeeter's virtual devices and VB-Cable are installed. Real outputs: HUAWEI FreeBuds 5i (Bluetooth), the monitor's HDMI audio, S/PDIF. | Volume and the cap go on the **real** output you listen through (Sonar's virtual devices just pass the sound on). Sonar channels use the `streamer` routes (streaming and monitoring mixes). Voicemeeter has an official remote-control DLL, so its strips can be added if it's part of your chain. |
+| Network | Your Wi-Fi is set to **Public**. PocketPC isn't installed yet. No Tailscale. | The installer asks to switch your home Wi-Fi to Private: the companion's firewall rule only opens on Private networks. Tailscale gets a short guide in step 8. |
+| OBS | OBS 33 with obs-websocket on port 4455, password set | "Live" status works. The password is read from OBS's own settings file when needed, kept in memory only, and never sent to the phone. |
+| Sensors | AMD GPU (no NVIDIA tools) | GPU load and temperature come from the AMD driver. CPU temperature needs LibreHardwareMonitor or HWiNFO running. |
+| Lighting | SteelSeries GG (GameSense) and Logitech G HUB | "RGB off" can cover both: GameSense for SteelSeries, the Logitech LED SDK for Logitech. |
+| Night light | Windows setting found | Night light on/off works (undocumented setting, see section 12). |
 
 ## 2. Displays and DDC/CI
 
@@ -253,7 +265,11 @@ New for Remote:
 
 ## 12. What your hardware might not be able to do
 
-These are general limits. Your hardware check will confirm which ones apply to you.
+These are general limits. On your PC, from the check:
+- **Your monitor doesn't answer DDC/CI yet**, so privacy mode uses the capture-hidden black window, and the brightness
+  and contrast sliders say "not available" for it until DDC/CI works.
+
+In general:
 
 - **A monitor without DDC/CI**, or one behind a dock or KVM, gets the capture-hidden black window instead (section 3).
 - **A DisplayPort monitor that disconnects when turned off** gets "brightness 0 + contrast 0" instead of screen off.
@@ -271,7 +287,7 @@ These are general limits. Your hardware check will confirm which ones apply to y
 | Step | What | How it's tested |
 |---|---|---|
 | ✅ 0 | This report + hardware check | CI runs the check on Windows PowerShell 5.1 and 7 |
-| 1 | **Remote API** on the existing companion: `/v1/remote/*` endpoints, live status connection, command log, per-phone "Allow Remote control". **Remote tab** skeleton on the phone. | Automated: an unpaired phone is refused, a revoked phone is blocked on the next request and its live connection closes, every command is logged |
+| ✅ 1 | **Remote API** on the existing companion: `/v1/remote/*` endpoints, live status connection, command log, per-phone "Allow Remote control". **Remote tab** skeleton on the phone. | Automated: an unpaired phone is refused, a revoked phone is blocked on the next request and its live connection closes, every command is logged |
 | 2 | **Brightness, contrast, monitor on/off** (DDC/CI): find monitors, test their features, debounced sliders, "all monitors" | Automated with simulated monitors. Manual on your PC. |
 | 3 | **Privacy mode**: per-monitor method, saved snapshot and exact restore, steady signal, watchdog, capture-hidden fallback window. A "Test privacy mode" item in the tray. | Automated on CI Windows: the fallback window is invisible to screenshots, and restore logic is checked with simulated monitors. Manual: screens go dark, screenshots show the desktop, simulated input doesn't wake them, and turning it off restores everything. |
 | 4 | **Sound**: master volume, mute, cap, per-app volume, output switching, media keys, Sonar channels | Automated: cap logic against a fake device that "something" keeps turning up; Sonar against a fake Sonar server. Manual on your PC with Sonar running (CI has no sound hardware). |
@@ -283,14 +299,21 @@ These are general limits. Your hardware check will confirm which ones apply to y
 
 ## 14. What I need from you
 
-1. **Run the hardware check** (section 1) and paste the result. I'll fill in the monitor table and choose each monitor's
-   privacy method.
-2. **OK the plan**, especially these four points:
-   - native Remote tab instead of a PWA
-   - privacy mode by hardware (screen off, then dimming), with the capture-hidden black window only for monitors that
-     have no DDC/CI
-   - privacy mode **mutes** the room sound by default (instead of capping it)
-   - coming home does **not** turn privacy mode off automatically
+**Approved** (Dec 2026):
+- native Remote tab instead of a PWA
+- privacy mode by hardware (screen off, then dimming), with the capture-hidden black window only for monitors that have
+  no DDC/CI
+- privacy mode **mutes** the room sound by default (instead of capping it)
+- coming home does **not** turn privacy mode off automatically
+
+**Still useful, whenever you're at the PC** (nothing is blocked meanwhile):
+1. **Run the check again** (same two commands as in section 1; it's version 2 now). It reports Windows' error code
+   for the monitor, which tells whether DDC/CI is off in the monitor, blocked by the driver, or unsupported. It also
+   fixes the Sonar timeouts from the first run.
+2. **Look in the monitor's on-screen menu** for a **DDC/CI** option (often under Settings or System). If it's there,
+   turn it on.
+3. **Sound:** which output do you actually listen through (FreeBuds, monitor speakers, S/PDIF speakers)? Is
+   Voicemeeter part of your chain, or just installed?
 
 ## Sources
 

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PocketPC.Core.Devices;
 using PocketPC.Core.Pairing;
+using PocketPC.Core.Remote;
 using PocketPC.Core.Security;
 using PocketPC.Core.Sunshine;
 
@@ -31,6 +33,9 @@ public sealed class CompanionServerOptions
 
     /// <summary>Snapshot of what the phone should know about Sunshine.</summary>
     public required Func<SunshineInfo> Sunshine { get; init; }
+
+    /// <summary>How long a live Remote connection may stay silent before a keep-alive line is sent.</summary>
+    public TimeSpan LiveHeartbeat { get; init; } = LiveStream.DefaultHeartbeat;
 }
 
 /// <summary>
@@ -48,6 +53,7 @@ public sealed class CompanionServer : IAsyncDisposable
     private readonly PairingWindow _pairing;
     private readonly SunshinePairing _sunshinePairing;
     private readonly DeviceRevoker _revoker;
+    private readonly RemoteControl _remote;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _log;
     private readonly TimeProvider _time;
@@ -60,6 +66,7 @@ public sealed class CompanionServer : IAsyncDisposable
         PairingWindow pairing,
         SunshinePairing sunshinePairing,
         DeviceRevoker revoker,
+        RemoteControl remote,
         ILoggerFactory? loggerFactory = null,
         TimeProvider? time = null)
     {
@@ -68,6 +75,7 @@ public sealed class CompanionServer : IAsyncDisposable
         _pairing = pairing;
         _sunshinePairing = sunshinePairing;
         _revoker = revoker;
+        _remote = remote;
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _log = _loggerFactory.CreateLogger<CompanionServer>();
         _time = time ?? TimeProvider.System;
@@ -137,6 +145,8 @@ public sealed class CompanionServer : IAsyncDisposable
     {
         if (_app is not null)
         {
+            // Live Remote connections never end on their own; close them so shutdown doesn't wait for them.
+            _remote.State.CloseAll("shutting_down");
             await _app.StopAsync();
             await _app.DisposeAsync();
             _app = null;
@@ -156,6 +166,11 @@ public sealed class CompanionServer : IAsyncDisposable
             var paired = Authenticate(http);
             if (paired is null)
             {
+                if (http.Request.Path.StartsWithSegments("/v1/remote"))
+                {
+                    _remote.Commands.LogRefused("unpaired phone", RemoteAddress(http), DescribeRequest(http), "not_paired");
+                }
+
                 return Results.Json(new ErrorResponse("not_paired"), statusCode: StatusCodes.Status403Forbidden);
             }
 
@@ -190,6 +205,44 @@ public sealed class CompanionServer : IAsyncDisposable
             var d = (PairedDevice)http.Items[DeviceItemKey]!;
             await _revoker.RevokeAsync(d.Id, http.RequestAborted);
             return Results.NoContent();
+        });
+
+        MapRemoteEndpoints(device);
+    }
+
+    /// <summary>The Remote tab (docs/REMOTE-API.md). Needs a paired phone whose "Allow Remote control" is on.</summary>
+    private void MapRemoteEndpoints(RouteGroupBuilder device)
+    {
+        var remote = device.MapGroup("/remote").AddEndpointFilter(async (context, next) =>
+        {
+            var http = context.HttpContext;
+            var d = (PairedDevice)http.Items[DeviceItemKey]!;
+            if (!d.RemoteAllowed)
+            {
+                _remote.Commands.LogRefused(d.LogLabel, RemoteAddress(http), DescribeRequest(http), "remote_not_allowed");
+                return Results.Json(new ErrorResponse("remote_not_allowed"), statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            return await next(context);
+        });
+
+        remote.MapGet("/state", () =>
+            Results.Ok(new RemoteStateResponse(RemoteStateHub.ApiVersion, _remote.State.Snapshot())));
+
+        remote.MapPost("/command", async (RemoteCommandRequest request, HttpContext http) =>
+        {
+            var d = (PairedDevice)http.Items[DeviceItemKey]!;
+            var reply = await _remote.Commands.ExecuteAsync(d, RemoteAddress(http), request.Action, request.Args, http.RequestAborted);
+            return reply.IsOk
+                ? Results.Ok(new RemoteCommandResponse(true, reply.Result))
+                : Results.Json(new RemoteErrorResponse(reply.Error!, reply.Detail), statusCode: reply.Status);
+        });
+
+        remote.MapGet("/live", async (HttpContext http) =>
+        {
+            var d = (PairedDevice)http.Items[DeviceItemKey]!;
+            await LiveStream.RunAsync(http, _remote, d, RemoteAddress(http), _options.LiveHeartbeat);
+            return Results.Empty;
         });
     }
 
@@ -257,6 +310,9 @@ public sealed class CompanionServer : IAsyncDisposable
 
     private static string? RemoteAddress(HttpContext http) =>
         http.Connection.RemoteIpAddress is { } ip ? NetworkPolicy.ToComparableString(ip) : null;
+
+    /// <summary>"GET /v1/remote/live" for the command log (which strips control characters and caps the length).</summary>
+    private static string DescribeRequest(HttpContext http) => $"{http.Request.Method} {http.Request.Path}";
 
     private static string? CleanName(string? raw)
     {

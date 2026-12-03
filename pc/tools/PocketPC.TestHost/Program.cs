@@ -3,6 +3,7 @@ using PocketPC.Core;
 using PocketPC.Core.Devices;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
+using PocketPC.Core.Remote;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
@@ -10,6 +11,8 @@ using PocketPC.TestHost;
 
 // Usage: PocketPC.TestHost [--port 47880] [--uri-file path] [--host 127.0.0.1]
 // Prints "PAIRING_URI=pocketpc://pair?..." and keeps a pairing window open (re-opened after each pairing).
+// Remote API: besides the built-in actions it has "test.publish", which publishes its args as the "test"
+// section, so interop tests can watch a live update arrive. The real companion has no such action.
 
 var port = IntArg("--port") ?? CompanionSettings.DefaultPort;
 var uriFile = StringArg("--uri-file");
@@ -25,6 +28,15 @@ using var certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, 
 var settings = CompanionSettings.LoadOrCreate(paths.Settings);
 var devices = new DeviceStore(paths.Devices);
 
+var commandLog = new CommandLog(paths.CommandLog);
+commandLog.LineWritten += (_, line) => log.LogInformation("command: {Line}", line);
+using var remote = new RemoteControl(devices, commandLog, loggerFactory);
+remote.Commands.Register("test.publish", call =>
+{
+    remote.State.Publish("test", call.Args);
+    return Task.FromResult(RemoteReply.Ok(new { published = true }));
+});
+
 var sunshine = new SimulatedSunshine { SupportsPendingList = false, AutoCreatePendingRequests = true };
 var pairing = new PairingWindow();
 var server = new CompanionServer(
@@ -35,11 +47,13 @@ var server = new CompanionServer(
         PcName = () => "TestHost " + Environment.MachineName,
         Port = port,
         Sunshine = () => new SunshineInfo(true, SunshineInstallation.DefaultBasePort, null),
+        LiveHeartbeat = TimeSpan.FromSeconds(2),
     },
     devices,
     pairing,
     new SunshinePairing(sunshine, devices, loggerFactory.CreateLogger<SunshinePairing>()),
     new DeviceRevoker(devices, sunshine, loggerFactory.CreateLogger<DeviceRevoker>()),
+    remote,
     loggerFactory);
 
 await server.StartAsync();

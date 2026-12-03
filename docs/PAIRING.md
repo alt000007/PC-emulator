@@ -64,8 +64,10 @@ The phone's "forget this PC" calls `POST /v1/unpair`, which does the same thing.
 | GET | `/v1/status` | paired | who am I to this PC |
 | POST | `/v1/sunshine/pair` | paired | enter a Moonlight PIN in Sunshine |
 | POST | `/v1/unpair` | paired | remove this phone |
+| GET/POST | `/v1/remote/*` | paired + "Allow Remote control" | the Remote tab: see [REMOTE-API.md](REMOTE-API.md) |
 
 Error bodies are `{"error": "<code>"}`. The codes are:
 - **Pairing:** `wrong_code` (401), `too_many_attempts` (429), `pairing_expired` (410), `pairing_closed` (409).
 - **Device API:** `not_paired` (403).
+- **Remote tab:** `remote_not_allowed` (403) and the command errors in [REMOTE-API.md](REMOTE-API.md#errors).
 - **Sunshine step:** `invalid_pin`, `no_pairing_request`, `sunshine_login_needed`, `sunshine_unavailable`, `sunshine_rejected`.

@@ -17,12 +17,15 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Client for the PocketPC companion API on the PC (see docs/PAIRING.md).
+ * Client for the PocketPC companion API on the PC (see docs/PAIRING.md and docs/REMOTE-API.md).
  * Every request uses mutual TLS: the PC is pinned by fingerprint, the phone presents its identity.
  * Calls block; run them off the UI thread.
  */
 public final class CompanionClient {
     public static final int DEFAULT_PORT = 47880;
+
+    /** The PC sends a keep-alive line every 20 s on a quiet live connection; give up after missing a few. */
+    public static final int LIVE_READ_TIMEOUT_MS = 65000;
 
     private final ClientIdentity identity;
     private final String host;
@@ -152,12 +155,65 @@ public final class CompanionClient {
         request("POST", "/v1/unpair", null);
     }
 
+    // ---- Remote tab (docs/REMOTE-API.md) ----
+
+    /**
+     * Everything the Remote tab can show right now.
+     *
+     * @throws CompanionException {@code remote_not_allowed} when the PC switched Remote off for this phone;
+     *                            {@link CompanionException#isRemoteUnsupported()} when the PC's PocketPC is too old
+     */
+    public RemoteState remoteState() throws IOException, CompanionException {
+        JSONObject json = request("GET", "/v1/remote/state", null);
+        JSONObject sections = json.optJSONObject("sections");
+        return new RemoteState(json.optInt("remoteApi", 0), sections != null ? sections : new JSONObject());
+    }
+
+    /**
+     * Runs one Remote command on the PC (the PC logs every command).
+     *
+     * @param args the command's arguments, or null for none
+     * @return the command's result, or null if it has none
+     * @throws CompanionException e.g. {@code unknown_action}, {@code invalid_args} (see {@link CompanionException#detail}),
+     *                            {@code rate_limited}, {@code remote_not_allowed}, {@code not_paired}
+     */
+    public JSONObject remoteCommand(String action, JSONObject args) throws IOException, CompanionException {
+        JSONObject body = new JSONObject()
+                .put("action", action)
+                .put("args", args == null ? new JSONObject() : args);
+        return request("POST", "/v1/remote/command", body).optJSONObject("result");
+    }
+
+    /**
+     * Opens the live connection: a {@link LiveEvent#SNAPSHOT} first, then one {@link LiveEvent#STATE} per change.
+     * Close it when the Remote tab leaves the screen.
+     */
+    public LiveStream openLive() throws IOException, CompanionException {
+        HttpsURLConnection conn = open("GET", "/v1/remote/live");
+        conn.setReadTimeout(LIVE_READ_TIMEOUT_MS);
+        conn.setRequestProperty("Accept", "text/event-stream");
+        boolean handedOver = false;
+        try {
+            int status = conn.getResponseCode();
+            if (status != 200) {
+                throw errorFrom(status, readAll(conn.getErrorStream()));
+            }
+            LiveStream stream = new LiveStream(conn, conn.getInputStream());
+            handedOver = true;
+            return stream;
+        } finally {
+            if (!handedOver) {
+                conn.disconnect();
+            }
+        }
+    }
+
     private void setPin(String fingerprint) {
         pinnedFingerprint = fingerprint;
         socketFactory = PinnedTls.socketFactory(identity, fingerprint, fp -> observedFingerprint = fp);
     }
 
-    private JSONObject request(String method, String path, JSONObject body) throws IOException, CompanionException {
+    private HttpsURLConnection open(String method, String path) throws IOException {
         HttpsURLConnection conn;
         try {
             // URI adds the [] around IPv6 literals.
@@ -173,6 +229,11 @@ public final class CompanionClient {
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
         conn.setUseCaches(false);
+        return conn;
+    }
+
+    private JSONObject request(String method, String path, JSONObject body) throws IOException, CompanionException {
+        HttpsURLConnection conn = open(method, path);
         try {
             if (body != null || "POST".equals(method)) {
                 byte[] bytes = (body == null ? "{}" : body.toString()).getBytes(StandardCharsets.UTF_8);
@@ -189,19 +250,28 @@ public final class CompanionClient {
             if (status >= 200 && status < 300) {
                 return text.isEmpty() ? new JSONObject() : new JSONObject(text);
             }
-
-            String error = "http_" + status;
-            try {
-                error = new JSONObject(text).optString("error", error);
-            } catch (JSONException ignored) {
-                // Not a PocketPC error body; keep the HTTP status.
-            }
-            throw new CompanionException(status, error);
+            throw errorFrom(status, text);
         } catch (JSONException e) {
             throw new IOException("Unexpected reply from the PC", e);
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** Turns an error answer into a CompanionException with the PC's error code (or http_NNN if it sent none). */
+    private static CompanionException errorFrom(int status, String text) {
+        String error = "http_" + status;
+        String detail = null;
+        try {
+            JSONObject json = new JSONObject(text);
+            error = json.optString("error", error);
+            if (json.has("detail") && !json.isNull("detail")) {
+                detail = json.optString("detail");
+            }
+        } catch (JSONException ignored) {
+            // Not a PocketPC error body; keep the HTTP status.
+        }
+        return new CompanionException(status, error, detail);
     }
 
     private static String readAll(InputStream in) throws IOException {

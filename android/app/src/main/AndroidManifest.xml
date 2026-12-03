@@ -204,6 +204,15 @@
                 <data android:scheme="pocketpc" android:host="pair" />
             </intent-filter>
         </activity>
+        <!-- PocketPC: Remote tab (screens, sound, power of the paired PC) -->
+        <activity
+            android:name="com.pocketpc.app.RemoteActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:label="@string/pocketpc_remote_title"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
         <!-- QR scanner: follow the phone's rotation instead of forcing landscape -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

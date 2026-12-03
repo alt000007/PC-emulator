@@ -27,18 +27,34 @@ Use your Windows PC and play PC games on your Android phone:
 
 ## Remote tab (PCRemote): control your PC's settings from the phone
 
-A **Remote** tab is coming to both PocketPC apps. It will control screen brightness and monitor power, sound
+A **Remote** tab is being added to both PocketPC apps. It will control screen brightness and monitor power, sound
 (including Sonar), keep-awake and power actions, presets and a status panel, at home and through Tailscale.
 Its key feature is **privacy mode**: it darkens your screens through the monitors' own hardware controls (DDC/CI)
 and lowers the sound. The PC keeps working and stays unlocked, and screen capture still sees the desktop.
 
 | Step | State |
 |---|---|
-| 0. Research report + hardware check | ✅ [docs/REMOTE-RESEARCH.md](docs/REMOTE-RESEARCH.md), waiting for your OK |
-| 1. Remote API + Remote tab skeleton | next |
-| 2–9. Display, privacy mode, sound, power, presets, status, remote access, polish | – |
+| 0. Research report + hardware check | ✅ [docs/REMOTE-RESEARCH.md](docs/REMOTE-RESEARCH.md), approved, with your results |
+| 1. Remote API + Remote screen | ✅ this version ([protocol](docs/REMOTE-API.md)) |
+| 2. Brightness, contrast, monitor on/off (DDC/CI) | next |
+| 3–9. Privacy mode, sound, power, presets, status, remote access, polish | – |
 
-**Hardware check (once, on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves:
+### What works now (Remote)
+- **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
+  - which PC it controls, with **Change** if you paired more than one
+  - whether it's connected on your home network or through Tailscale
+  - **Test connection**, which shows how fast the PC answers
+  - the coming sections (screens, privacy mode, sound, power, status)
+- **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
+  Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
+- **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
+  for each phone. Turning it off blocks only the Remote screen: streaming keeps working. The phone's open Remote
+  screen is disconnected right away.
+- **Command log:** every command, and every refused attempt, is written to `%LOCALAPPDATA%\PocketPC\commands.log`.
+  Open it from the tray menu or the window (**Command log…**).
+
+**Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
+You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
 ```powershell
 irm https://raw.githubusercontent.com/alt000007/PC-emulator/claude/pcremote-phone-control-wjuluo/scripts/check-remote-hardware.ps1 -OutFile check.ps1
 powershell -ExecutionPolicy Bypass -File .\check.ps1
@@ -91,14 +107,29 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 8. **CI APKs are signed with a committed, non-secret key** (`android/app/debug-shared.keystore`). That lets each new build install over the previous one. It must never be used for a store release.
 9. **PC app:** .NET 10 (LTS) WinForms, published as a single self-contained `PocketPC.exe` (about 64 MB), so you don't need to install .NET. Settings and logs are in `%LOCALAPPDATA%\PocketPC`.
 10. **Remote access will use Tailscale** (your answer: "do what you think is best").
+11. **Remote's live connection uses Server-Sent Events**, not WebSockets. Updates only flow from the PC to the phone
+    (commands are normal requests), so plain HTTPS is enough. It runs on the same mutual-TLS connection and needs no
+    extra library on the phone.
+12. **"Allow Remote control" starts on** for every paired phone, including phones paired before this version. You can
+    turn it off per phone in the PocketPC window.
+13. **Command limits per phone:** 40 at once, then 20 per second. Sliders send far fewer. If a phone floods the PC,
+    the refusals are logged once per 10 seconds, so the log stays readable.
+14. **Command log:** 1 MB per file, 5 files kept (about 10,000 commands). It also records the live connection
+    opening and closing, and changes to "Allow Remote control".
+15. **The Remote button sits in the phone app's top bar**, next to Settings and Help. That keeps Moonlight's own
+    screens unchanged: no new tab bar, just one button.
 
 ## Tests
 
 | Requirement | How it's checked |
 |---|---|
-| Pairing | Automated: 81 C# tests (`pc/tests`, run on Windows in CI) plus Java tests. **Interop:** CI pairs the Java phone client with the real C# companion over mutual TLS (QR and typed code, wrong code, impostor PC, unknown phone). |
+| Pairing | Automated: C# tests (`pc/tests`, run on Windows in CI) plus Java tests. **Interop:** CI pairs the Java phone client with the real C# companion over mutual TLS (QR and typed code, wrong code, impostor PC, unknown phone). |
 | Revoking blocks immediately | Automated: the very next request on the same connection gets `403`, and the Sunshine client is disabled and unpaired. |
 | Launching a game and streaming at stable FPS on home Wi-Fi | **Manual**, needs your PC and phone: pair, tap Desktop, turn on Moonlight's performance overlay. Auto quality comes in step 2. |
+| Remote: unpaired phones are refused | Automated (C# and Java ↔ C# interop): state, commands and the live connection all answer `403 not_paired`, and the attempt is logged. |
+| Remote: revoked phones are blocked | Automated: the live connection gets `bye: revoked` and closes, and the next request gets `403`. "Allow Remote control" off does the same for the Remote screen only; streaming still works. |
+| Remote: every command is logged | Automated: successful, unknown, invalid, failed and refused commands each produce one log line. Also tested: rotation (5 × 1 MB), the rate limit, and that lines can't be forged with newlines. |
+| Remote screen on the phone | **Manual:** open Remote, check "Connected on your home network", tap **Test connection**, then look at **Command log…** on the PC. |
 
 ## Development
 
@@ -121,14 +152,14 @@ cd android && ./gradlew assembleNonRootDebug
 
 ### Layout
 ```
-pc/src/PocketPC.Core         pairing, phone API (Kestrel, mutual TLS), devices, Sunshine API client
+pc/src/PocketPC.Core         pairing, phone API (Kestrel, mutual TLS), devices, Sunshine API client, Remote (commands, live state, command log)
 pc/src/PocketPC.Companion    Windows tray app (WinForms)
 pc/tools/PocketPC.TestHost   headless companion for CI/dev
 pc/tests                     xUnit tests
 android/                     phone app (Moonlight fork) + pocketpc-core (pairing protocol)
 scripts/install-pc.ps1       PC installer
 scripts/check-remote-hardware.ps1  hardware check for the Remote tab (monitors/DDC/CI, sound, Sonar, Tailscale, OBS)
-docs/                        research reports (streaming, Remote tab), pairing protocol
+docs/                        research reports (streaming, Remote tab), pairing and Remote protocols
 ```
 
 ## License and credits
