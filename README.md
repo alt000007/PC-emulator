@@ -43,8 +43,8 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
 | 5. Power and system (keep awake, lock/sleep/restart/shutdown, night light, Do Not Disturb) | ✅ |
 | 6. Presets (Away, Night, Normal), schedules, auto-Away | ✅ |
 | 7. Status (CPU, RAM, GPU, temperatures, OBS live, StreamPilot, Peek) | ✅ |
-| 8. Remote access away from home (Tailscale) | ✅ this version |
-| 9. Polish (measured idle CPU/RAM, RGB off) | next |
+| 8. Remote access away from home (Tailscale) | ✅ |
+| 9. Polish (measured idle CPU/RAM, RGB off, a checklist for your PC) | ✅ this version |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -206,6 +206,26 @@ What the phone shows:
   make sure it's a **Private** network (PocketPC's firewall rule only opens on private networks; Tailscale normally sets
   this itself).
 - To see what the PC finds, run `PocketPC.exe --test-access` and open `%TEMP%\pocketpc-access.json`.
+
+### How much CPU and memory PocketPC uses
+Measured by CI on GitHub's 4-core Windows machine (Windows Server 2025, the same core as Windows 11 24H2), with
+`PocketPC.exe --measure 45`: the whole companion (tray icon, server and every Remote feature), 45 s per phase.
+
+| Phase | CPU (one core = 100 %) | CPU (Task Manager, whole PC) | Private memory |
+|---|---|---|---|
+| Idle, just after start-up | 0.24 % | 0.06 % | 81 MB |
+| A phone has the Remote screen open (status every 2 s) | 1.1 % | 0.28 % | 89 MB |
+| Phone gone, OBS grace period (30 s) | 0.10 % | 0.03 % | 88 MB |
+| Idle again | **0.07 %** | **0.02 %** | **87 MB** |
+
+- **Idle means nothing polls.** Monitors, sound, network and display changes come as Windows events, and a schedule
+  just waits for its time. Status, Sonar and OBS are only read while a phone watches. Privacy mode's 30 s monitor
+  check and RGB off's 5 s reminder only run while privacy mode is on. The main window refreshes Sunshine's state only
+  while it's open.
+- **Memory:** private memory is what PocketPC itself holds (the .NET runtime, WinForms and the encrypted web server).
+  Task Manager's **Memory** column shows about that much or less (only what's in RAM right now). The working set,
+  which also counts shared system libraries, was 110–220 MB, and Windows trims it while PocketPC is idle.
+- Run `PocketPC.exe --measure` on your own PC to compare (about 5 minutes; close PocketPC first).
 
 ### Try it on your PC
 Everything below has been checked automatically, but only your PC has your monitor, Sonar, OBS, lighting and
@@ -470,6 +490,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Power: confirm, countdown, cancel | Automated (C#, simulated Windows power): an action without confirmation is refused; it runs only when the countdown ends; cancel from the phone and from the PC; one at a time; the countdown range; Windows refusing is reported; keep awake with a timer, after a restart, and a timer that ran out while PocketPC was closed; night light and Do Not Disturb read back after changing, "not applied" and "not supported". **CI on Windows:** keep awake appears in `powercfg /requests` and goes away when switched off. **Manual:** tap **Lock** and cancel on the phone, tap it again and cancel at the PC, then let one run; switch night light and Do Not Disturb and check Windows' Settings. |
 | Away from home (Tailscale) | Automated (C#): reading Tailscale's answer (state, address, name, key expiry; account names and other devices never published), every Tailscale state, odd output; Tailscale is asked when a phone opens the Remote screen, once after a burst of network changes while one watches and never while none does; **Check again** is logged; a failure reads "unknown". **Java:** home addresses stay ahead of Tailscale (also fixing lists saved by older versions), mobile data tries Tailscale first, learning addresses from the PC (home-network and Tailscale IPv4 only, at most 8). **CI on Windows:** `--test-access` must report a Tailscale state (`not_installed` on GitHub's machines). **Manual:** set up Tailscale on both, open Remote at home and tap **Test through Tailscale**; then switch the phone's Wi-Fi off: the top line should say **Connected through Tailscale** and every control should work; the command log shows the 100.x address. Back on Wi-Fi at home it should say **Connected on your home network** again. |
 | Status | Automated (C#, simulated readings): nothing is measured while no phone watches; every 2 s while one does (one sampler for two phones); no stale numbers after; a failing reading; OBS connected while watching and let go 30 s after the last phone leaves; Peek off by default with no phone command to switch it on; switched at the PC, logged and remembered; the picture's size, the one-per-second limit, a failed capture, and that the picture never reaches the log. **OBS (C#, a fake obs-websocket 5 server):** the password handshake, OBS without a password, a wrong password (`auth_failed`), the WebSocket server off, OBS not running or quitting, live and recording events, reading OBS's settings file. **CI on Windows:** `--test-status` must read CPU load and memory; GPU and Peek are reported. **Manual:** open Remote while a game runs and compare with Task Manager; start LibreHardwareMonitor or HWiNFO for the CPU temperature; start streaming or recording in OBS and check **Live** and the warning in privacy mode; allow Peek in the tray and tap **Peek at the screens** (then check the command log). |
+| Idle CPU and memory | **CI on Windows, every change:** `--measure 45` runs the whole companion and must finish without errors; a warning is shown if idle CPU goes above 1 % of one core. Latest numbers in [How much CPU and memory PocketPC uses](#how-much-cpu-and-memory-pocketpc-uses). **Manual:** `PocketPC.exe --measure` on your PC. |
 | Privacy mode: RGB off | Automated (C#): every installed lighting app is switched off and kept off (again every 5 s, nothing after letting go); one app failing never stops the others; GG starting later is picked up and the phone told; both handed back, even one that failed halfway; off by default, on with privacy mode, survives a restart, the option applies at once while on and is refused on a PC without lighting support. **SteelSeries (C#, a fake GameSense server):** registration with solid black handlers for keyboards, mice, headsets and zoned devices; the keep-alive only sends events; letting go stops and removes PocketPC from GG; GG not running, on an old port, restarted, or refusing one kind of device; only loopback addresses. **CI on Windows:** `--test-lights` runs (no lighting apps there). **Manual:** close PocketPC, run `PocketPC.exe --test-lights` and watch the keyboard, mouse and headset go dark for 10 s and come back; then switch **Switch the RGB lighting off too** on and use privacy mode. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 

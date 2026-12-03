@@ -300,7 +300,7 @@ In general:
 | ✅ 6 | **Presets and schedules**, auto-Away | Automated: preset apply/restore, schedule timing (days, missed while asleep, clock and daylight saving changes). Auto-Away manual (needs a phone leaving home). |
 | ✅ 7 | **Status panel**: CPU/RAM/GPU/temperatures, OBS live, StreamPilot, Peek | Automated: sampling stops when no phone watches, Peek off by default and only switched on at the PC, every Peek logged; OBS against a fake obs-websocket server. CI on Windows: real CPU/RAM/GPU counters and a test Peek. Temperatures and OBS manual on your PC. |
 | ✅ 8 | **Remote access**: Tailscale guide, "reachable away from home" indicator, the phone learns the PC's Tailscale address, home addresses first at home | Automated: Tailscale's answer, when it's asked, address learning and order (C# and Java). CI on Windows: `--test-access`. Manual: phone on mobile data. |
-| 9 | **Polish**: README, measured idle CPU/RAM, UI | — |
+| ✅ 9 | **Polish**: measured idle CPU/RAM (`--measure`, CI), RGB off in privacy mode (SteelSeries GG, Logitech G HUB), no polling while the main window is closed, README checklist for your PC | CI on Windows: `--measure` (idle 0.07 % of one core, 87 MB private) and `--test-lights`. Automated: RGB off (C#, a fake GameSense server). Manual: `--test-lights` on your PC. |
 
 ## 14. What I need from you
 
