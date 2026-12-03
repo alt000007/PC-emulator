@@ -363,13 +363,17 @@ public sealed class PrivacyTests : IDisposable
         await OnAsync();
 
         _backend.PressExitHotkey();
-        for (var i = 0; i < 200 && _privacy.IsOn; i++)
+
+        // The hotkey is handled in the background: privacy mode turns off, then the log line is written.
+        const string line = "PC (hotkey) | - | privacy.off | ok";
+        bool Logged() => File.Exists(_dir.Paths.CommandLog) && File.ReadAllText(_dir.Paths.CommandLog).Contains(line, StringComparison.Ordinal);
+        for (var i = 0; i < 500 && (_privacy.IsOn || !Logged()); i++)
         {
             await Task.Delay(10);
         }
 
         Assert.False(_privacy.IsOn);
-        Assert.Contains("PC (hotkey) | - | privacy.off | ok", File.ReadAllText(_dir.Paths.CommandLog));
+        Assert.Contains(line, File.ReadAllText(_dir.Paths.CommandLog));
     }
 
     [Fact]
