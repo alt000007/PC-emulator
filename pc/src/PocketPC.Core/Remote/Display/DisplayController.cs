@@ -13,7 +13,13 @@ public enum DisplayResult
 
     /// <summary>The monitor answers DDC/CI but doesn't offer this setting.</summary>
     NotSupported,
+
+    /// <summary>Privacy mode is on; screen settings wait until it's off (so it can restore them exactly).</summary>
+    Locked,
 }
+
+/// <summary>Raw VCP values of one monitor (the monitor's own scale), as read or last written.</summary>
+public readonly record struct MonitorLevels(uint? Brightness, uint? Contrast, bool? On);
 
 /// <summary>
 /// Screens in the Remote tab: brightness, contrast and on/off for each monitor, through the monitor's own
@@ -22,6 +28,10 @@ public enum DisplayResult
 /// DDC/CI is slow (each write needs ~50 ms of quiet afterwards), so writes are queued per monitor and coalesced:
 /// while a slider is being dragged, only the latest value is written next. Values are shown to the phone at once
 /// (optimistically); a write the monitor refuses is reported in the section's <c>error</c>.
+/// </para>
+/// <para>
+/// Values are kept in the monitor's own scale, so privacy mode can put back exactly what was there.
+/// While privacy mode holds the <see cref="Lock"/>, phone commands are refused with <c>privacy_on</c>.
 /// </para>
 /// </summary>
 public sealed class DisplayController : IDisposable
@@ -38,11 +48,15 @@ public sealed class DisplayController : IDisposable
     private readonly ILogger _logger;
     private readonly TimeSpan _writeGap;
     private readonly object _lock = new();
+
+    // Builds and publishes in one go, so a section built earlier can never be published after a newer one.
+    private readonly object _publishLock = new();
     private readonly SemaphoreSlim _scanGate = new(1, 1);
     private readonly Dictionary<string, MonitorWriter> _writers = new(StringComparer.Ordinal);
     private readonly Timer _rescanTimer;
     private List<MonitorState> _monitors = [];
     private bool _scanning;
+    private string? _lockedBy;
     private bool _disposed;
 
     public DisplayController(IDisplayBackend backend, RemoteControl remote, ILogger? logger = null, TimeSpan? writeGap = null)
@@ -66,6 +80,9 @@ public sealed class DisplayController : IDisposable
         Publish();
     }
 
+    /// <summary>Raised after every completed scan (start, display change, refresh, power on).</summary>
+    public event EventHandler? Rescanned;
+
     /// <summary>What the last scan found (privacy mode uses this to pick each monitor's method).</summary>
     public IReadOnlyList<MonitorScan> Monitors
     {
@@ -78,13 +95,34 @@ public sealed class DisplayController : IDisposable
         }
     }
 
+    /// <summary>Who holds the lock (e.g. "privacy"), or null.</summary>
+    public string? LockedBy
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _lockedBy;
+            }
+        }
+    }
+
     /// <summary>Current brightness/contrast in percent (null when unknown or unsupported) and on/off.</summary>
     public (int? Brightness, int? Contrast, bool? On) CurrentValues(string monitorId)
     {
         lock (_lock)
         {
             var m = _monitors.FirstOrDefault(x => x.Scan.Id == monitorId);
-            return m is null ? (null, null, null) : (m.Brightness, m.Contrast, m.On);
+            return m is null ? (null, null, null) : (m.BrightnessPercent, m.ContrastPercent, m.On);
+        }
+    }
+
+    /// <summary>Last known raw values (from the last scan and the writes since), without asking the monitor.</summary>
+    public MonitorLevels KnownLevels(string monitorId)
+    {
+        lock (_lock)
+        {
+            return _monitors.FirstOrDefault(x => x.Scan.Id == monitorId)?.Levels ?? default;
         }
     }
 
@@ -98,6 +136,7 @@ public sealed class DisplayController : IDisposable
             return;
         }
 
+        var scanned = false;
         await _scanGate.WaitAsync();
         try
         {
@@ -126,6 +165,7 @@ public sealed class DisplayController : IDisposable
                     .ToList();
             }
 
+            scanned = true;
             _logger.LogInformation("Monitors: {Monitors}", scans.Count == 0
                 ? "none found"
                 : string.Join("; ", scans.Select(s => $"{s.Name} ({s.Connection ?? "?"}): " + (s.Ddc
@@ -142,9 +182,14 @@ public sealed class DisplayController : IDisposable
             Publish();
             _scanGate.Release();
         }
+
+        if (scanned)
+        {
+            Rescanned?.Invoke(this, EventArgs.Empty);
+        }
     }
 
-    /// <summary>Sets brightness or contrast (0–100 %) on one monitor or <see cref="AllMonitors"/>.</summary>
+    /// <summary>Sets brightness or contrast (0–100 %) on one monitor or <see cref="AllMonitors"/> (phone sliders).</summary>
     public DisplayResult SetLevel(string monitor, byte code, int percent)
     {
         percent = Math.Clamp(percent, 0, 100);
@@ -152,6 +197,11 @@ public sealed class DisplayController : IDisposable
         DisplayResult result;
         lock (_lock)
         {
+            if (_lockedBy is not null)
+            {
+                return DisplayResult.Locked;
+            }
+
             var targets = Targets(monitor);
             if (targets is null)
             {
@@ -163,16 +213,9 @@ public sealed class DisplayController : IDisposable
             result = capable.Count > 0 ? DisplayResult.Ok : ddc.Count == 0 ? DisplayResult.NoDdc : DisplayResult.NotSupported;
             foreach (var m in capable)
             {
-                var max = Reading(m.Scan, code)!.Value.Maximum;
-                writes.Add((m.Scan.Id, (uint)Math.Round(percent * max / 100.0)));
-                if (code == MccsCapabilities.Brightness)
-                {
-                    m.Brightness = percent;
-                }
-                else if (code == MccsCapabilities.Contrast)
-                {
-                    m.Contrast = percent;
-                }
+                var raw = (uint)Math.Round(percent * Reading(m.Scan, code)!.Value.Maximum / 100.0);
+                m.Track(code, raw);
+                writes.Add((m.Scan.Id, raw));
             }
         }
 
@@ -189,13 +232,18 @@ public sealed class DisplayController : IDisposable
         return result;
     }
 
-    /// <summary>Turns screens on or off over DDC/CI (D6). Windows keeps running and still sees the monitor.</summary>
+    /// <summary>Turns screens on or off over DDC/CI (D6) (phone switch). Windows keeps running and still sees the monitor.</summary>
     public DisplayResult SetPower(string monitor, bool on)
     {
         var writes = new List<(string Id, uint Value)>();
         DisplayResult result;
         lock (_lock)
         {
+            if (_lockedBy is not null)
+            {
+                return DisplayResult.Locked;
+            }
+
             var targets = Targets(monitor);
             if (targets is null)
             {
@@ -207,8 +255,9 @@ public sealed class DisplayController : IDisposable
             result = capable.Count > 0 ? DisplayResult.Ok : ddc.Count == 0 ? DisplayResult.NoDdc : DisplayResult.NotSupported;
             foreach (var m in capable)
             {
-                writes.Add((m.Scan.Id, on ? MccsCapabilities.PowerOn : m.Scan.PowerOffValue!.Value));
-                m.On = on;
+                var value = on ? MccsCapabilities.PowerOn : m.Scan.PowerOffValue!.Value;
+                m.Track(MccsCapabilities.PowerMode, value);
+                writes.Add((m.Scan.Id, value));
             }
         }
 
@@ -222,25 +271,107 @@ public sealed class DisplayController : IDisposable
             Publish();
             if (on)
             {
-                // A monitor that was off may come back with new handles (and its own idea of brightness).
-                _rescanTimer.Change(RescanAfterPowerOn, Timeout.InfiniteTimeSpan);
+                ScheduleRescanAfterPowerOn();
             }
         }
 
         return result;
     }
 
-    public void Dispose()
+    /// <summary>
+    /// Writes a raw VCP value to one monitor, even while locked and even if the last scan got no DDC/CI answer
+    /// (a monitor in standby often doesn't answer, but still accepts "turn on"). For privacy mode and presets.
+    /// </summary>
+    public bool Apply(string monitorId, byte code, uint raw)
     {
-        _disposed = true;
-        _backend.DisplaysChanged -= OnDisplaysChanged;
-        _rescanTimer.Dispose();
+        lock (_lock)
+        {
+            var m = _monitors.FirstOrDefault(x => x.Scan.Id == monitorId);
+            if (m is null)
+            {
+                return false;
+            }
+
+            m.Track(code, raw);
+        }
+
+        Writer(monitorId).Enqueue(code, raw);
+        Publish();
+        if (code == MccsCapabilities.PowerMode && raw == MccsCapabilities.PowerOn)
+        {
+            ScheduleRescanAfterPowerOn();
+        }
+
+        return true;
     }
 
-    /// <summary>Waits until every queued write was sent (tests).</summary>
-    internal async Task FlushAsync()
+    /// <summary>
+    /// The monitor's values right now, in its own scale: read from the monitor once pending writes are done,
+    /// falling back to the last known value for anything it doesn't answer. Slow (DDC/CI); call off the UI thread.
+    /// </summary>
+    public async Task<MonitorLevels> ReadLevelsAsync(string monitorId)
     {
-        for (var i = 0; i < 500; i++)
+        MonitorLevels known;
+        bool ddc;
+        lock (_lock)
+        {
+            var m = _monitors.FirstOrDefault(x => x.Scan.Id == monitorId);
+            if (m is null)
+            {
+                return default;
+            }
+
+            known = m.Levels;
+            ddc = m.Scan.Ddc;
+        }
+
+        if (!ddc)
+        {
+            return known;
+        }
+
+        await FlushAsync();
+        return await Task.Run(() =>
+        {
+            var brightness = known.Brightness is null ? null : _backend.GetVcp(monitorId, MccsCapabilities.Brightness)?.Current;
+            var contrast = known.Contrast is null ? null : _backend.GetVcp(monitorId, MccsCapabilities.Contrast)?.Current;
+            var power = _backend.GetVcp(monitorId, MccsCapabilities.PowerMode)?.Current;
+            return new MonitorLevels(
+                brightness ?? known.Brightness,
+                contrast ?? known.Contrast,
+                power is { } p ? p == MccsCapabilities.PowerOn : known.On);
+        });
+    }
+
+    /// <summary>Reads one value straight from the monitor (privacy mode's watchdog). Null when it doesn't answer.</summary>
+    public Task<uint?> ReadAsync(string monitorId, byte code) =>
+        Task.Run(() => _backend.GetVcp(monitorId, code)?.Current);
+
+    /// <summary>Refuses phone changes (<c>privacy_on</c>) until <see cref="Unlock"/>. Shown to the phone as <c>locked</c>.</summary>
+    public void Lock(string owner)
+    {
+        lock (_lock)
+        {
+            _lockedBy = owner;
+        }
+
+        Publish();
+    }
+
+    public void Unlock()
+    {
+        lock (_lock)
+        {
+            _lockedBy = null;
+        }
+
+        Publish();
+    }
+
+    /// <summary>Waits until every queued write was sent.</summary>
+    public async Task FlushAsync()
+    {
+        for (var i = 0; i < 1000; i++)
         {
             bool busy;
             lock (_lock)
@@ -259,6 +390,13 @@ public sealed class DisplayController : IDisposable
         throw new TimeoutException("Monitor writes did not finish");
     }
 
+    public void Dispose()
+    {
+        _disposed = true;
+        _backend.DisplaysChanged -= OnDisplaysChanged;
+        _rescanTimer.Dispose();
+    }
+
     private static VcpReading? Reading(MonitorScan scan, byte code) =>
         code == MccsCapabilities.Brightness ? scan.Brightness : code == MccsCapabilities.Contrast ? scan.Contrast : null;
 
@@ -267,6 +405,7 @@ public sealed class DisplayController : IDisposable
         DisplayResult.Ok => RemoteReply.Ok(),
         DisplayResult.UnknownMonitor => RemoteReply.Fail("unknown_monitor", 404),
         DisplayResult.NoDdc => RemoteReply.Fail("no_ddc", 409),
+        DisplayResult.Locked => RemoteReply.Fail("privacy_on", 409),
         _ => RemoteReply.Fail("not_supported", 409),
     };
 
@@ -286,6 +425,15 @@ public sealed class DisplayController : IDisposable
 
         var one = _monitors.FirstOrDefault(m => m.Scan.Id == monitor);
         return one is null ? null : [one];
+    }
+
+    private void ScheduleRescanAfterPowerOn()
+    {
+        // A monitor that was off may come back with new handles (and its own idea of brightness).
+        if (!_disposed)
+        {
+            _rescanTimer.Change(RescanAfterPowerOn, Timeout.InfiniteTimeSpan);
+        }
     }
 
     private MonitorWriter Writer(string id)
@@ -340,46 +488,72 @@ public sealed class DisplayController : IDisposable
 
     private void Publish()
     {
-        object section;
-        lock (_lock)
+        lock (_publishLock)
         {
-            section = new
+            object section;
+            lock (_lock)
             {
-                scanning = _scanning,
-                monitors = _monitors.Select(m => new
+                section = new
                 {
-                    id = m.Scan.Id,
-                    name = m.Scan.Name,
-                    primary = m.Scan.Primary,
-                    connection = m.Scan.Connection,
-                    ddc = m.Scan.Ddc,
-                    noDdcReason = m.Scan.NoDdcReason,
-                    brightness = m.Brightness,
-                    contrast = m.Contrast,
-                    canTurnOff = m.Scan.PowerOffValue is not null,
-                    on = m.On,
-                    error = m.Error,
-                }).ToList(),
-            };
-        }
+                    scanning = _scanning,
+                    locked = _lockedBy,
+                    monitors = _monitors.Select(m => new
+                    {
+                        id = m.Scan.Id,
+                        name = m.Scan.Name,
+                        primary = m.Scan.Primary,
+                        connection = m.Scan.Connection,
+                        ddc = m.Scan.Ddc,
+                        noDdcReason = m.Scan.NoDdcReason,
+                        brightness = m.BrightnessPercent,
+                        contrast = m.ContrastPercent,
+                        canTurnOff = m.Scan.PowerOffValue is not null,
+                        on = m.On,
+                        error = m.Error,
+                    }).ToList(),
+                };
+            }
 
-        _state.Publish(Section, section);
+            _state.Publish(Section, section);
+        }
     }
 
     private sealed class MonitorState(MonitorScan scan)
     {
         public MonitorScan Scan { get; } = scan;
 
-        public int? Brightness { get; set; } = Percent(scan.Brightness);
+        public uint? Brightness { get; private set; } = scan.Brightness?.Current;
 
-        public int? Contrast { get; set; } = Percent(scan.Contrast);
+        public uint? Contrast { get; private set; } = scan.Contrast?.Current;
 
-        public bool? On { get; set; } = scan.PoweredOn;
+        public bool? On { get; private set; } = scan.PoweredOn;
 
         public string? Error { get; set; }
 
-        private static int? Percent(VcpReading? reading) =>
-            reading is { Maximum: > 0 } r ? (int)Math.Round(Math.Min(r.Current, r.Maximum) * 100.0 / r.Maximum) : null;
+        public int? BrightnessPercent => Percent(Brightness, Scan.Brightness);
+
+        public int? ContrastPercent => Percent(Contrast, Scan.Contrast);
+
+        public MonitorLevels Levels => new(Brightness, Contrast, On);
+
+        public void Track(byte code, uint raw)
+        {
+            if (code == MccsCapabilities.Brightness && Scan.Brightness is not null)
+            {
+                Brightness = raw;
+            }
+            else if (code == MccsCapabilities.Contrast && Scan.Contrast is not null)
+            {
+                Contrast = raw;
+            }
+            else if (code == MccsCapabilities.PowerMode)
+            {
+                On = raw == MccsCapabilities.PowerOn;
+            }
+        }
+
+        private static int? Percent(uint? raw, VcpReading? reading) =>
+            raw is { } r && reading is { Maximum: > 0 } scale ? (int)Math.Round(Math.Min(r, scale.Maximum) * 100.0 / scale.Maximum) : null;
     }
 
     /// <summary>One queue per monitor: the latest value per setting wins, power changes go first.</summary>

@@ -214,6 +214,10 @@ public sealed partial class RemoteCommandRouter
     public void LogEvent(PairedDevice device, string? address, string what, string result) =>
         _log.Write(new CommandLogEntry(_time.GetLocalNow(), device.LogLabel, address, what, null, result));
 
+    /// <summary>Logs an action taken on the PC itself (tray menu, hotkey, automatic), e.g. source "tray".</summary>
+    public void LogLocal(string source, string what, string result) =>
+        _log.Write(new CommandLogEntry(_time.GetLocalNow(), $"PC ({source})", null, what, null, result));
+
     private static JsonElement EmptyObject()
     {
         using var document = JsonDocument.Parse("{}");

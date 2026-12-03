@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 
 namespace PocketPC.Companion;
 
@@ -8,6 +9,8 @@ internal sealed class TrayContext : ApplicationContext
     private readonly CompanionHost _host;
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _startWithWindows;
+    private readonly ToolStripMenuItem _privacy;
+    private readonly ToolStripMenuItem _privacyTest;
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showWait;
     private readonly SynchronizationContext _ui;
@@ -23,9 +26,15 @@ internal sealed class TrayContext : ApplicationContext
             Checked = AutoStart.IsEnabled,
         };
 
+        _privacy = new ToolStripMenuItem("Privacy mode", null, (_, _) => TogglePrivacy());
+        _privacyTest = new ToolStripMenuItem($"Test privacy mode ({PrivacyTestSeconds} s)", null, (_, _) => TestPrivacy());
+
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open PocketPC", null, (_, _) => ShowMain());
         menu.Items.Add("Pair new phone…", null, (_, _) => ShowMain().StartPairing());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_privacy);
+        menu.Items.Add(_privacyTest);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Sunshine web page", null, (_, _) => OpenUrl(_host.Sunshine.WebUi.ToString()));
         menu.Items.Add(_startWithWindows);
@@ -33,7 +42,12 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Open log folder", null, (_, _) => OpenUrl(_host.Paths.Root));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit PocketPC", null, (_, _) => Quit());
-        menu.Opening += (_, _) => _startWithWindows.Checked = AutoStart.IsEnabled;
+        menu.Opening += (_, _) =>
+        {
+            _startWithWindows.Checked = AutoStart.IsEnabled;
+            _privacy.Checked = _host.Privacy.IsOn;
+            _privacyTest.Enabled = !_host.Privacy.IsOn;
+        };
 
         _tray = new NotifyIcon
         {
@@ -55,6 +69,8 @@ internal sealed class TrayContext : ApplicationContext
             ShowMain();
         }
     }
+
+    private const int PrivacyTestSeconds = 15;
 
     public static void OpenUrl(string target) =>
         Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
@@ -113,8 +129,36 @@ internal sealed class TrayContext : ApplicationContext
         _main?.RefreshAutoStart();
     }
 
+    /// <summary>Privacy mode from the tray. While it's on the screens are dark or covered, so this is mostly for turning it on.</summary>
+    private void TogglePrivacy()
+    {
+        var on = !_host.Privacy.IsOn;
+        RunInBackground(() => _host.Privacy.SetFromPcAsync(on, "tray"));
+    }
+
+    /// <summary>Hides the screens for a few seconds, then restores them: shows what privacy mode does on these monitors.</summary>
+    private void TestPrivacy()
+    {
+        _tray.ShowBalloonTip(4000, "PocketPC", $"Privacy mode test: the screens come back in {PrivacyTestSeconds} seconds (or press {_host.Privacy.ExitHotkey}).", ToolTipIcon.Info);
+        RunInBackground(() => _host.Privacy.TestAsync(TimeSpan.FromSeconds(PrivacyTestSeconds)));
+    }
+
+    private void RunInBackground(Func<Task> action) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception e)
+        {
+            _host.Log.LogError(e, "Privacy mode from the tray failed");
+            _ui.Post(_ => _tray.ShowBalloonTip(4000, "PocketPC", "Privacy mode failed: " + e.Message, ToolTipIcon.Warning), null);
+        }
+    });
+
     private void Quit()
     {
+        _host.EndPrivacyForQuit();
         _main?.AllowClose();
         _main?.Close();
         ExitThread();

@@ -82,7 +82,9 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
 
                     if (handle != IntPtr.Zero)
                     {
-                        if (scan.Ddc && !handles.ContainsKey(id))
+                        // Kept even without a DDC/CI answer: a monitor in standby often doesn't answer reads but
+                        // still accepts "turn on", which privacy mode needs to restore it.
+                        if (!handles.ContainsKey(id))
                         {
                             handles[id] = handle;
                         }
@@ -121,6 +123,14 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
         lock (_lock)
         {
             return _handles.TryGetValue(monitorId, out var handle) && SetVCPFeature(handle, code, value);
+        }
+    }
+
+    public VcpReading? GetVcp(string monitorId, byte code)
+    {
+        lock (_lock)
+        {
+            return _handles.TryGetValue(monitorId, out var handle) ? Vcp(handle, code) : null;
         }
     }
 

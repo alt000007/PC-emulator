@@ -7,6 +7,7 @@ using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Display;
+using PocketPC.Core.Remote.Privacy;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
@@ -18,6 +19,7 @@ internal sealed class CompanionHost : IAsyncDisposable
 {
     private readonly X509Certificate2 _certificate;
     private readonly WindowsDisplayBackend _displayBackend;
+    private readonly WindowsPrivacyBackend _privacyBackend;
 
     public CompanionHost(CompanionPaths paths)
     {
@@ -36,6 +38,8 @@ internal sealed class CompanionHost : IAsyncDisposable
         Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory);
         _displayBackend = new WindowsDisplayBackend(LoggerFactory.CreateLogger<WindowsDisplayBackend>());
         Display = new DisplayController(_displayBackend, Remote, LoggerFactory.CreateLogger<DisplayController>());
+        _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
+        Privacy = new PrivacyController(Display, _privacyBackend, Remote, paths.Privacy, LoggerFactory.CreateLogger<PrivacyController>());
         _certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, protector, Environment.MachineName);
 
         Server = new CompanionServer(
@@ -79,13 +83,17 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>Screens: brightness, contrast, on/off over DDC/CI.</summary>
     public DisplayController Display { get; }
 
+    /// <summary>Privacy mode: screens hidden from the room, PC still working and visible to screen capture.</summary>
+    public PrivacyController Privacy { get; }
+
     public CompanionServer Server { get; }
 
     public async Task StartAsync()
     {
         await Server.StartAsync();
 
-        // Talking to monitors takes a few seconds; the tray icon shouldn't wait for it.
+        // Talking to monitors takes a few seconds; the tray icon shouldn't wait for it. If privacy mode was on when
+        // PocketPC stopped, the first scan re-applies it.
         _ = Task.Run(Display.StartAsync);
     }
 
@@ -116,9 +124,30 @@ internal sealed class CompanionHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Quitting from the tray means you're at the PC: privacy mode is turned off first. (A Windows restart or a crash
+    /// doesn't come through here, so privacy mode stays on then.)
+    /// </summary>
+    public void EndPrivacyForQuit()
+    {
+        try
+        {
+            if (Privacy.IsOn)
+            {
+                Privacy.SetFromPcAsync(false, "quit").Wait(TimeSpan.FromSeconds(10));
+            }
+        }
+        catch (Exception e)
+        {
+            Log.LogError(e, "Couldn't turn privacy mode off before quitting");
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync();
+        Privacy.Dispose();
+        _privacyBackend.Dispose();
         Display.Dispose();
         _displayBackend.Dispose();
         Remote.Dispose();

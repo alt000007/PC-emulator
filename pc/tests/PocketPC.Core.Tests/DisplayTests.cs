@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using PocketPC.Core.Devices;
 using PocketPC.Core.Remote;
@@ -242,46 +241,5 @@ public sealed class DisplayControllerTests : IDisposable
         Assert.True((await Run("display.refresh", new { })).IsOk);
         Assert.Empty(Section().GetProperty("monitors").EnumerateArray());
         Assert.Equal(2, _backend.Scans);
-    }
-
-    private sealed class FakeDisplays : IDisplayBackend
-    {
-        private readonly ConcurrentQueue<(string Id, byte Code, uint Value)> _writes = new();
-
-        public event EventHandler? DisplaysChanged;
-
-        public List<MonitorScan> Monitors { get; } = [];
-
-        public List<(string Id, byte Code, uint Value)> Writes => [.. _writes];
-
-        public TimeSpan WriteDelay { get; set; }
-
-        public bool Refuse { get; set; }
-
-        public int Scans { get; private set; }
-
-        public IReadOnlyList<MonitorScan> Scan()
-        {
-            Scans++;
-            return [.. Monitors];
-        }
-
-        public bool SetVcp(string monitorId, byte code, uint value)
-        {
-            if (WriteDelay > TimeSpan.Zero)
-            {
-                Thread.Sleep(WriteDelay);
-            }
-
-            if (Refuse)
-            {
-                return false;
-            }
-
-            _writes.Enqueue((monitorId, code, value));
-            return true;
-        }
-
-        public void RaiseChanged() => DisplaysChanged?.Invoke(this, EventArgs.Empty);
     }
 }

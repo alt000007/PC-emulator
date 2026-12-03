@@ -43,6 +43,30 @@ jobs:
           if ($s.DISPLAYCONFIG_PATH_INFO -ne 72 -or $s.DISPLAYCONFIG_MODE_INFO -ne 64 -or $s.DISPLAYCONFIG_SOURCE_DEVICE_NAME -ne 84 -or
               $s.DISPLAYCONFIG_TARGET_DEVICE_NAME -ne 420 -or $s.PHYSICAL_MONITOR -ne 264) { Write-Error 'Struct sizes differ from the Windows SDK'; exit 1 }
 
+      # Privacy mode's fallback for monitors without DDC/CI: a black window that screen capture must not see.
+      # Puts a magenta window on screen, covers it, and checks capture still shows magenta, plus the cover's
+      # window properties (click-through, never focused, on top) and the "keep the display on" power request.
+      - name: Privacy cover check (invisible to screen capture)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'cover.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-cover', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Cover test crashed'; exit 1 }
+          if (-not $r.coverSupported) { Write-Error 'This Windows should support capture-hidden windows'; exit 1 }
+          if (@($r.failed).Count -gt 0) { Write-Error 'The cover window could not be shown'; exit 1 }
+          $c = @($r.covers)[0]
+          if (-not ($c.visible -and $c.excludedFromCapture -and $c.clickThrough -and $c.neverActivated -and $c.topmost -and $c.alpha -eq 254)) {
+            Write-Error 'Cover window properties are wrong'; exit 1
+          }
+          if ($r.captureWorks) {
+            if (-not $r.hiddenFromCapture) { Write-Error 'Screen capture saw the cover'; exit 1 }
+          } else {
+            Write-Warning "Screen capture doesn't work on this runner; the pixel check was skipped"
+          }
+          if ($r.powerRequests -match 'DISPLAY:' -and -not $r.powerRequestSeen) { Write-Error 'The power request is missing from powercfg /requests'; exit 1 }
+
       - name: Add installer and hardware-check scripts
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/

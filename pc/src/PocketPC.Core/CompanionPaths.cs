@@ -22,4 +22,7 @@ public sealed class CompanionPaths(string root)
 
     /// <summary>Every Remote command a phone sent (time, phone, action, result). Rotated, 5 × 1 MB.</summary>
     public string CommandLog => Path.Combine(Root, "commands.log");
+
+    /// <summary>Privacy mode: per-monitor method choices and, while it's on, the values to restore.</summary>
+    public string Privacy => Path.Combine(Root, "privacy.json");
 }

@@ -56,4 +56,7 @@ public interface IDisplayBackend
 
     /// <summary>Writes one VCP value. False when the monitor didn't accept it (gone, asleep, no DDC/CI).</summary>
     bool SetVcp(string monitorId, byte code, uint value);
+
+    /// <summary>Reads one VCP value now (slow; a few retries). Null when the monitor doesn't answer.</summary>
+    VcpReading? GetVcp(string monitorId, byte code);
 }

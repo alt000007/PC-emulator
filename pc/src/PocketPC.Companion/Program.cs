@@ -17,6 +17,16 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-cover [file]": shows a privacy cover over a test window for a moment and reports whether
+        // screen capture still sees the window underneath (it must), as JSON. CI runs it on Windows.
+        var testCover = Array.IndexOf(args, "--test-cover");
+        if (testCover >= 0)
+        {
+            ApplicationConfiguration.Initialize();
+            Diagnostics.TestCover(testCover + 1 < args.Length ? args[testCover + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -94,6 +104,126 @@ internal static class Diagnostics
             report = new { structSizes = WindowsDisplayBackend.StructSizes(), error = e.ToString() };
         }
 
-        File.WriteAllText(file, JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
+        Write(file, report);
     }
+
+    /// <summary>
+    /// Puts a magenta window on screen, covers it with a privacy cover and samples the screen through GDI capture
+    /// (the same path many screenshot tools use). Capture must still show magenta: the cover is invisible to it.
+    /// Also checks the cover's window properties and that the power request shows up in <c>powercfg /requests</c>.
+    /// </summary>
+    public static void TestCover(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-cover-test.json");
+        object report;
+        try
+        {
+            using var backend = new WindowsPrivacyBackend();
+            var screen = Screen.PrimaryScreen!.Bounds;
+            var area = new Rectangle(screen.Left + 100, screen.Top + 100, 400, 300);
+            using var underneath = new Form
+            {
+                FormBorderStyle = FormBorderStyle.None,
+                BackColor = Color.Magenta,
+                StartPosition = FormStartPosition.Manual,
+                Bounds = area,
+                TopMost = true,
+                ShowInTaskbar = false,
+            };
+            underneath.Show();
+            Pump(400);
+            var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
+            var before = Sample(center);
+
+            var failed = backend.ShowCovers([new Core.Remote.Privacy.CoverArea("test", area.Left, area.Top, area.Width, area.Height)]);
+            Pump(600);
+            var during = Sample(center);
+            var covers = backend.DescribeCovers();
+
+            backend.SetActive(true);
+            var requests = PowerRequests();
+            var hotkey = backend.HotkeyRegistered;
+            backend.SetActive(false);
+            backend.HideCovers();
+
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                coverSupported = backend.CoverSupported,
+                failed,
+                covers,
+                captureWorks = before == "#FF00FF",
+                captureBefore = before,
+                captureWithCover = during,
+                hiddenFromCapture = during == before,
+                hotkeyRegistered = hotkey,
+                powerRequestSeen = requests?.Contains("PocketPC privacy mode", StringComparison.Ordinal),
+                powerRequests = requests,
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    private static void Pump(int milliseconds)
+    {
+        var until = Environment.TickCount64 + milliseconds;
+        while (Environment.TickCount64 < until)
+        {
+            Application.DoEvents();
+            Thread.Sleep(20);
+        }
+    }
+
+    private static string? Sample(Point point)
+    {
+        try
+        {
+            using var bitmap = new Bitmap(1, 1);
+            using (var g = Graphics.FromImage(bitmap))
+            {
+                g.CopyFromScreen(point, Point.Empty, new Size(1, 1));
+            }
+
+            var c = bitmap.GetPixel(0, 0);
+            return $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        }
+        catch (Exception e)
+        {
+            return "error: " + e.Message;
+        }
+    }
+
+    /// <summary><c>powercfg /requests</c> output (needs an administrator; null when it can't run).</summary>
+    private static string? PowerRequests()
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powercfg", "/requests")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (process is null)
+            {
+                return null;
+            }
+
+            var output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit(10000);
+            return output;
+        }
+        catch (Exception e)
+        {
+            return "error: " + e.Message;
+        }
+    }
+
+    private static void Write(string file, object report) =>
+        File.WriteAllText(file, JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
 }
