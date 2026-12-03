@@ -42,7 +42,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1'
+$ScriptVersion = '2'
 
 if ($env:OS -ne 'Windows_NT') { throw 'This script runs on Windows only.' }
 
@@ -74,6 +74,8 @@ namespace PocketPCCheck
         public bool Primary;
         public int PhysicalIndex;
         public IntPtr PhysicalHandle;
+        public uint DdcCount;
+        public int DdcError;
     }
 
     public class VcpReading
@@ -196,18 +198,32 @@ namespace PocketPCCheck
                 if (!GetMonitorInfoW(h, ref info)) continue;
 
                 PHYSICAL_MONITOR[] physical = new PHYSICAL_MONITOR[0];
+                uint ddcCount = 0;
+                int ddcError = 0;
                 if (openDdc)
                 {
                     uint n;
                     try
                     {
-                        if (GetNumberOfPhysicalMonitorsFromHMONITOR(h, out n) && n > 0 && n < 16)
+                        if (!GetNumberOfPhysicalMonitorsFromHMONITOR(h, out n))
                         {
-                            physical = new PHYSICAL_MONITOR[n];
-                            if (!GetPhysicalMonitorsFromHMONITOR(h, n, physical)) physical = new PHYSICAL_MONITOR[0];
+                            ddcError = Marshal.GetLastWin32Error();
+                        }
+                        else
+                        {
+                            ddcCount = n;
+                            if (n > 0 && n < 16)
+                            {
+                                physical = new PHYSICAL_MONITOR[n];
+                                if (!GetPhysicalMonitorsFromHMONITOR(h, n, physical))
+                                {
+                                    ddcError = Marshal.GetLastWin32Error();
+                                    physical = new PHYSICAL_MONITOR[0];
+                                }
+                            }
                         }
                     }
-                    catch (Exception) { physical = new PHYSICAL_MONITOR[0]; }
+                    catch (Exception) { physical = new PHYSICAL_MONITOR[0]; ddcError = -1; }
                 }
 
                 int count = Math.Max(1, physical.Length);
@@ -223,6 +239,8 @@ namespace PocketPCCheck
                     m.Primary = (info.dwFlags & 1) != 0;
                     m.PhysicalIndex = i;
                     m.PhysicalHandle = i < physical.Length ? physical[i].hPhysicalMonitor : IntPtr.Zero;
+                    m.DdcCount = ddcCount;
+                    m.DdcError = ddcError;
 
                     var dd = new DISPLAY_DEVICE();
                     dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
@@ -656,6 +674,7 @@ namespace PocketPCCheck
                 request.Timeout = timeoutMs;
                 request.ReadWriteTimeout = timeoutMs;
                 request.Proxy = null;
+                request.KeepAlive = false; // Sonar's server hangs on a reused connection
                 request.ServerCertificateValidationCallback =
                     delegate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) { return uri.IsLoopback; };
                 using (var response = (HttpWebResponse)request.GetResponse())
@@ -901,7 +920,12 @@ try {
                 $m.Left, $m.Top, $(if ($m.Primary) { ', main display' } else { '' })) 'White'
 
             if ($m.PhysicalHandle -eq [IntPtr]::Zero) {
-                Add-Line '    DDC/CI: no handle from Windows (built-in screen, virtual display, or the driver does not offer DDC/CI)' 'Yellow'
+                $why = if ($m.DdcError -ne 0) {
+                    $message = try { (New-Object System.ComponentModel.Win32Exception($m.DdcError)).Message } catch { '' }
+                    'Windows error 0x{0:X8} {1}' -f $m.DdcError, $message
+                } else { "Windows reports $($m.DdcCount) DDC/CI-capable monitor(s) behind this display" }
+                Add-Line "    DDC/CI: no handle from Windows ($why)" 'Yellow'
+                Add-Line '            Usually: built-in screen, virtual display, or the graphics driver does not offer DDC/CI on this output.' 'Yellow'
             } else {
                 $caps = [PocketPCCheck.Displays]::GetCapabilities($m.PhysicalHandle)
                 $record.Caps = $caps
@@ -1184,7 +1208,7 @@ Invoke-Safely 'Sonar check' {
     Add-Line ("GameSense (RGB lighting API): {0}" -f $(if ($props.PSObject.Properties['address'] -and $props.address) { 'available' } else { 'not listed' }))
     if (-not ($props.PSObject.Properties['ggEncryptedAddress'] -and $props.ggEncryptedAddress)) { Add-Line 'GG address not listed in coreProps.json.'; return }
 
-    $sub = [PocketPCCheck.LocalHttp]::Get("https://$($props.ggEncryptedAddress)/subApps", 4000)
+    $sub = [PocketPCCheck.LocalHttp]::Get("https://$($props.ggEncryptedAddress)/subApps", 8000)
     if (-not $sub.Ok) { Add-Line "GG local API: no answer ($($sub.Error))" 'Yellow'; return }
     $subApps = ($sub.Body | ConvertFrom-Json).subApps
     if (-not $subApps.PSObject.Properties['sonar']) { Add-Line 'Sonar is not part of this GG install.'; return }
@@ -1195,13 +1219,13 @@ Invoke-Safely 'Sonar check' {
     $web = $web.TrimEnd('/')
 
     # Read-only calls. Routes come from community reverse-engineering; GG updates can change them.
-    $mode = [PocketPCCheck.LocalHttp]::Get("$web/mode/", 4000)
+    $mode = [PocketPCCheck.LocalHttp]::Get("$web/mode/", 8000)
     Add-Line ("Sonar API: {0}; mode: {1}" -f $(if ($mode.Ok) { 'reachable' } else { "no answer ($($mode.Status) $($mode.Error))" }),
         $(if ($mode.Ok) { $mode.Body -replace '[\s"]', '' } else { '?' }))
     if (-not $mode.Ok) { return }
     $modeName = if ($mode.Body -match 'stream') { 'streamer' } else { 'classic' }
 
-    $volumes = [PocketPCCheck.LocalHttp]::Get("$web/volumeSettings/$modeName", 4000)
+    $volumes = [PocketPCCheck.LocalHttp]::Get("$web/volumeSettings/$modeName", 8000)
     if ($volumes.Ok) {
         $found = New-Object System.Collections.Generic.List[string]
         Get-JsonLeaves ($volumes.Body | ConvertFrom-Json) '' '^(volume|muted|isMuted)$' $found
@@ -1211,15 +1235,15 @@ Invoke-Safely 'Sonar check' {
         Add-Line ("Channel volumes: no answer ({0} {1})" -f $volumes.Status, $volumes.Error) 'Yellow'
     }
 
-    $chatMix = [PocketPCCheck.LocalHttp]::Get("$web/v1/chatMix", 4000)
-    if (-not $chatMix.Ok) { $chatMix = [PocketPCCheck.LocalHttp]::Get("$web/chatMix", 4000) }
+    $chatMix = [PocketPCCheck.LocalHttp]::Get("$web/v1/chatMix", 8000)
+    if (-not $chatMix.Ok) { $chatMix = [PocketPCCheck.LocalHttp]::Get("$web/chatMix", 8000) }
     Add-Line ("Chat mix: {0}" -f $(if ($chatMix.Ok) { Limit-Text $chatMix.Body 120 } else { "no answer ($($chatMix.Status))" }))
 
     $redirectRoute = if ($modeName -eq 'streamer') { 'streamRedirections' } else { 'classicRedirections' }
-    $redirects = [PocketPCCheck.LocalHttp]::Get("$web/$redirectRoute", 4000)
+    $redirects = [PocketPCCheck.LocalHttp]::Get("$web/$redirectRoute", 8000)
     Add-Line ("Output routing ({0}): {1}" -f $redirectRoute, $(if ($redirects.Ok) { Limit-Text $redirects.Body 700 } else { "no answer ($($redirects.Status))" }))
 
-    $devices = [PocketPCCheck.LocalHttp]::Get("$web/audioDevices", 4000)
+    $devices = [PocketPCCheck.LocalHttp]::Get("$web/audioDevices", 8000)
     if ($devices.Ok) {
         $names = New-Object System.Collections.Generic.List[string]
         Get-JsonLeaves ($devices.Body | ConvertFrom-Json) '' '^(friendlyName|name|dataFlow)$' $names 30
@@ -1228,6 +1252,22 @@ Invoke-Safely 'Sonar check' {
     } else {
         Add-Line ("Sonar device list: no answer ({0})" -f $devices.Status)
     }
+}
+
+# ------------------------------------------------------------------------------------------------
+Add-Section 'Other audio software'
+Invoke-Safely 'Voicemeeter check' {
+    $processNames = @(Get-Process -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessName -Unique)
+    $editions = @{ 'voicemeeter' = 'Voicemeeter'; 'voicemeeterpro' = 'Voicemeeter Banana'; 'voicemeeter8' = 'Voicemeeter Potato'; 'voicemeeter8x64' = 'Voicemeeter Potato' }
+    $running = @($processNames | Where-Object { $editions.ContainsKey($_.ToLowerInvariant()) } | ForEach-Object { $editions[$_.ToLowerInvariant()] } | Select-Object -Unique)
+    $vmDir = Join-Path ${env:ProgramFiles(x86)} 'VB\Voicemeeter'
+    $remoteDll = Test-Path (Join-Path $vmDir 'VoicemeeterRemote64.dll')
+    Add-Line ("Voicemeeter: running {0}; installed {1}; remote-control API {2}" -f
+        $(if ($running.Count) { $running -join ', ' } else { 'no' }),
+        $(if (Test-Path $vmDir) { 'yes' } else { 'no' }),
+        $(if ($remoteDll) { 'available' } else { 'not found' }))
+    $cable = @($script:outputs | Where-Object { $_.Name -match 'CABLE' })
+    Add-Line ("VB-Audio Virtual Cable outputs: {0}" -f $cable.Count)
 }
 
 # ------------------------------------------------------------------------------------------------
