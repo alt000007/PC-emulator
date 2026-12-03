@@ -336,8 +336,10 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
     driver, which PocketPC won't install. PocketPC looks for either tool every 30 s while a phone watches.
 50. **GPU numbers come from Windows**: load and video memory from the same counters as Task Manager, temperature from
     the graphics driver through Windows. No vendor tools are needed; a value the driver doesn't report shows as n/a.
-51. **OBS's password is read from OBS's settings file each time PocketPC connects**, used for the handshake and
-    dropped. PocketPC never saves it or sends it to the phone. If you change it in OBS, nothing needs changing here.
+51. **OBS's password is read from OBS's own settings each time PocketPC connects** (`%APPDATA%\obs-studio\user.ini`
+    on OBS 31 and later, like your OBS 33; `global.ini` or obs-websocket's older `config.json` before), used for the
+    handshake and dropped. PocketPC never saves it or sends it to the phone. If you change it in OBS, nothing needs
+    changing here.
 52. **Status runs only while a phone watches**, every 2 seconds. OBS stays connected for 30 s after the last phone
     leaves, so a quick look again doesn't reconnect.
 53. **Peek is off by default and only the PC can switch it on**, so a lost or stolen phone can't look at your screen.
@@ -349,7 +351,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 55. **Privacy mode warns while OBS is live or recording** instead of hiding the desktop from capture: keeping capture
     working is the point of privacy mode, so the warning only makes sure you know.
 56. **`PocketPC.exe --test-status [file]`** writes two readings, the GPU counters' and sensors' problems, OBS's
-    WebSocket settings (port, on/off, whether there's a password, never the password) and a test Peek's size to
+    WebSocket settings (which file, port, on/off, whether there's a password, never the password) and a test Peek's size to
     `%TEMP%\pocketpc-status.json`.
 
 ## Tests

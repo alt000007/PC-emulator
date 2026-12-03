@@ -295,7 +295,7 @@ internal static class Diagnostics
             var first = sampler.Sample();
             Thread.Sleep(2000);
             var second = sampler.Sample();
-            var obs = Core.Remote.Status.ObsClient.ReadSettings(CompanionHost.ObsSettingsPath);
+            var obs = Core.Remote.Status.ObsClient.ReadSettings(CompanionHost.ObsConfigDirectory);
             var peek = new WindowsPeekSource().Capture(Core.Remote.Status.StatusController.DefaultPeekWidth);
             report = new
             {
@@ -304,6 +304,7 @@ internal static class Diagnostics
                 second,
                 gpuError = sampler.GpuError,
                 obsSettingsFound = obs is not null,
+                obsSettingsFile = obs?.Source,
                 obsEnabled = obs?.Enabled,
                 obsPort = obs?.Port,
                 obsHasPassword = obs?.Password is not null,

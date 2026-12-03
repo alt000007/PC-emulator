@@ -319,27 +319,71 @@ public sealed class ObsClientTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Reads_OBS_settings_file()
+    public void Reads_OBS_settings_from_user_ini_then_global_ini()
     {
-        var path = Path.Combine(_dir.Path, "config.json");
-        Assert.Null(ObsClient.ReadSettings(path));
+        var obs = _dir.Path;
+        Assert.Null(ObsClient.ReadSettings(obs));
+
+        // OBS 33 (user.ini), as OBS writes it: a UTF-8 BOM, other sections around it.
+        File.WriteAllText(Path.Combine(obs, "user.ini"), """
+            [General]
+            Pre31Migrated=true
+
+            [OBSWebSocket]
+            FirstLoad=false
+            ServerEnabled=true
+            ServerPort=4455
+            AlertsEnabled=false
+            AuthRequired=true
+            ServerPassword=Xy7kQ2mNpL0aBcDe
+
+            [Video]
+            Renderer=Direct3D 11
+            """, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        File.WriteAllText(Path.Combine(obs, "global.ini"), "[OBSWebSocket]\nServerEnabled=true\nServerPort=1111\n");
+        Assert.Equal(new ObsSettings(true, 4455, "Xy7kQ2mNpL0aBcDe", "user.ini"), ObsClient.ReadSettings(obs));
+
+        // Without the section in user.ini (OBS before 31): global.ini.
+        File.WriteAllText(Path.Combine(obs, "user.ini"), "[General]\nPre31Migrated=false\n");
+        File.WriteAllText(Path.Combine(obs, "global.ini"), "[OBSWebSocket]\r\nServerEnabled=true\r\nServerPort=4466\r\nAuthRequired=false\r\nServerPassword=unused\r\n");
+        Assert.Equal(new ObsSettings(true, 4466, null, "global.ini"), ObsClient.ReadSettings(obs));
+
+        // obs-websocket's defaults for keys it hasn't written: server off, port 4455, password required.
+        File.WriteAllText(Path.Combine(obs, "global.ini"), "[OBSWebSocket]\nFirstLoad=false\n");
+        Assert.Equal(new ObsSettings(false, 4455, null, "global.ini"), ObsClient.ReadSettings(obs));
+
+        File.WriteAllText(Path.Combine(obs, "global.ini"), "[OBSWebSocket]\nServerEnabled=true\nServerPort=99999\nServerPassword=a=b\n");
+        Assert.Equal(new ObsSettings(true, 4455, "a=b", "global.ini"), ObsClient.ReadSettings(obs));
+    }
+
+    [Fact]
+    public void Reads_the_older_obs_websocket_config_json()
+    {
+        var obs = _dir.Path;
+        var folder = Path.Combine(obs, "plugin_config", "obs-websocket");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, "config.json");
+        File.WriteAllText(Path.Combine(obs, "global.ini"), "[General]\nMaxLogs=10\n"); // no WebSocket section
 
         File.WriteAllText(path, """
             {"alerts_enabled":false,"auth_required":true,"first_load":false,"server_enabled":true,"server_password":"abc123","server_port":4466}
             """);
-        Assert.Equal(new ObsSettings(true, 4466, "abc123"), ObsClient.ReadSettings(path));
+        Assert.Equal(new ObsSettings(true, 4466, "abc123", "config.json"), ObsClient.ReadSettings(obs));
 
         File.WriteAllText(path, """{"auth_required":false,"server_enabled":true,"server_password":"abc123","server_port":4455}""");
-        Assert.Equal(new ObsSettings(true, 4455, null), ObsClient.ReadSettings(path));
+        Assert.Equal(new ObsSettings(true, 4455, null, "config.json"), ObsClient.ReadSettings(obs));
 
         File.WriteAllText(path, """{"server_enabled":false,"server_password":""}""");
-        Assert.Equal(new ObsSettings(false, 4455, null), ObsClient.ReadSettings(path));
+        Assert.Equal(new ObsSettings(false, 4455, null, "config.json"), ObsClient.ReadSettings(obs));
 
         File.WriteAllText(path, """{"server_port":99999,"server_password":"x"}""");
-        Assert.Equal(new ObsSettings(true, 4455, "x"), ObsClient.ReadSettings(path));
+        Assert.Equal(new ObsSettings(true, 4455, "x", "config.json"), ObsClient.ReadSettings(obs));
 
         File.WriteAllText(path, "{ broken");
-        Assert.Null(ObsClient.ReadSettings(path));
+        Assert.Null(ObsClient.ReadSettings(obs));
+
+        File.WriteAllText(path, "[1, 2]");
+        Assert.Null(ObsClient.ReadSettings(obs));
     }
 
     [Fact]

@@ -59,7 +59,7 @@ internal sealed class CompanionHost : IAsyncDisposable
         Power = new PowerController(_powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>());
         Presets = new PresetController(Remote, paths.Presets, LoggerFactory.CreateLogger<PresetController>());
         _statusSampler = new WindowsStatusSampler(LoggerFactory.CreateLogger<WindowsStatusSampler>());
-        _obs = new ObsClient(() => ObsClient.ReadSettings(ObsSettingsPath), logger: LoggerFactory.CreateLogger<ObsClient>());
+        _obs = new ObsClient(() => ObsClient.ReadSettings(ObsConfigDirectory), logger: LoggerFactory.CreateLogger<ObsClient>());
         Status = new StatusController(
             _statusSampler, _obs, new WindowsPeekSource(LoggerFactory.CreateLogger<WindowsPeekSource>()), Remote, paths.Status,
             LoggerFactory.CreateLogger<StatusController>());
@@ -125,9 +125,9 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>Status panel: load, temperatures, OBS, Peek. Gathered only while a phone watches.</summary>
     public StatusController Status { get; }
 
-    /// <summary>OBS's own obs-websocket settings (port, password): read when connecting, never copied.</summary>
-    public static string ObsSettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio", "plugin_config", "obs-websocket", "config.json");
+    /// <summary>OBS's settings folder, where obs-websocket's port and password are: read when connecting, never copied.</summary>
+    public static string ObsConfigDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio");
 
     public CompanionServer Server { get; }
 

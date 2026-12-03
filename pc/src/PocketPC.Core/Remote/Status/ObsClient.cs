@@ -20,7 +20,8 @@ public sealed record ObsState(string State, bool Streaming, bool Recording)
 }
 
 /// <summary>OBS's WebSocket server settings, as OBS saved them.</summary>
-public sealed record ObsSettings(bool Enabled, int Port, string? Password);
+/// <param name="Source">The file they came from (<c>user.ini</c>, <c>global.ini</c> or <c>config.json</c>).</param>
+public sealed record ObsSettings(bool Enabled, int Port, string? Password, string? Source = null);
 
 /// <summary>Live / recording state from OBS, kept up to date while a phone watches.</summary>
 public interface IObs : IDisposable
@@ -38,8 +39,9 @@ public interface IObs : IDisposable
 
 /// <summary>
 /// obs-websocket 5 (built into OBS since 28) on 127.0.0.1. Subscribes to output events only, so OBS tells PocketPC
-/// when streaming or recording starts or stops: nothing is polled. The password is read from OBS's own settings file
-/// each time it connects and only kept for the handshake; PocketPC never stores it and never sends it to the phone.
+/// when streaming or recording starts or stops: nothing is polled. The password is read from OBS's own settings
+/// (see <see cref="ReadSettings"/>) each time it connects and only kept for the handshake; PocketPC never stores it
+/// and never sends it to the phone.
 /// Runs only between <see cref="Start"/> and <see cref="Stop"/> (while a phone has the Remote tab open).
 /// </summary>
 public sealed class ObsClient : IObs
@@ -130,10 +132,66 @@ public sealed class ObsClient : IObs
     public void Dispose() => Stop();
 
     /// <summary>
-    /// Reads OBS's obs-websocket settings (<c>%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json</c>).
-    /// Null when the file doesn't exist or can't be read.
+    /// Reads obs-websocket's settings from OBS's settings folder (<c>%APPDATA%\obs-studio</c>), where OBS keeps them:
+    /// the <c>[OBSWebSocket]</c> section of <c>user.ini</c> (OBS 31 and later) or <c>global.ini</c> (obs-websocket 5.3
+    /// and later), else the older <c>plugin_config\obs-websocket\config.json</c>. Null when none has them (OBS isn't
+    /// installed, or its WebSocket settings were never opened).
     /// </summary>
-    public static ObsSettings? ReadSettings(string path)
+    public static ObsSettings? ReadSettings(string obsConfigDirectory) =>
+        ReadIni(Path.Combine(obsConfigDirectory, "user.ini"))
+        ?? ReadIni(Path.Combine(obsConfigDirectory, "global.ini"))
+        ?? ReadJson(Path.Combine(obsConfigDirectory, "plugin_config", "obs-websocket", "config.json"));
+
+    /// <summary>
+    /// OBS's ini format: <c>[Section]</c> lines and <c>Key=Value</c> lines. A key that isn't there has obs-websocket's
+    /// default: server off, port 4455, password required.
+    /// </summary>
+    private static ObsSettings? ReadIni(string path)
+    {
+        Dictionary<string, string> values;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var inSection = false;
+            foreach (var raw in File.ReadLines(path))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    inSection = line[1..^1].Trim() == "OBSWebSocket";
+                    continue;
+                }
+
+                var equals = line.IndexOf('=');
+                if (inSection && equals > 0)
+                {
+                    values[line[..equals].Trim()] = line[(equals + 1)..].Trim();
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        if (values.Count == 0)
+        {
+            return null;
+        }
+
+        var enabled = values.TryGetValue("ServerEnabled", out var e1) && e1.Equals("true", StringComparison.OrdinalIgnoreCase);
+        var port = values.TryGetValue("ServerPort", out var p) && int.TryParse(p, out var number) && number is > 0 and < 65536 ? number : 4455;
+        var auth = !values.TryGetValue("AuthRequired", out var a) || !a.Equals("false", StringComparison.OrdinalIgnoreCase);
+        var password = auth && values.TryGetValue("ServerPassword", out var pw) && pw.Length > 0 ? pw : null;
+        return new ObsSettings(enabled, port, password, Path.GetFileName(path));
+    }
+
+    private static ObsSettings? ReadJson(string path)
     {
         try
         {
@@ -148,9 +206,9 @@ public sealed class ObsClient : IObs
             var port = root.TryGetProperty("server_port", out var p) && p.TryGetInt32(out var number) && number is > 0 and < 65536 ? number : 4455;
             var auth = !root.TryGetProperty("auth_required", out var a) || a.ValueKind != JsonValueKind.False;
             var password = auth && root.TryGetProperty("server_password", out var pw) && pw.ValueKind == JsonValueKind.String ? pw.GetString() : null;
-            return new ObsSettings(enabled, port, string.IsNullOrEmpty(password) ? null : password);
+            return new ObsSettings(enabled, port, string.IsNullOrEmpty(password) ? null : password, "config.json");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return null;
         }
