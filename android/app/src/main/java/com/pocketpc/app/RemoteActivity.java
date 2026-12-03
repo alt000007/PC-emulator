@@ -422,6 +422,9 @@ public class RemoteActivity extends Activity {
         if ("display".equals(key)) {
             return new DisplayPanel(this, view, sender);
         }
+        if ("privacy".equals(key)) {
+            return new PrivacyPanel(this, view, sender);
+        }
         return null;
     }
 
@@ -525,6 +528,8 @@ public class RemoteActivity extends Activity {
                 return getString(R.string.pocketpc_remote_err_unknown_monitor);
             case "rate_limited":
                 return getString(R.string.pocketpc_remote_err_rate_limited);
+            case "privacy_on":
+                return getString(R.string.pocketpc_remote_err_privacy_on);
             case "remote_not_allowed":
                 return getString(R.string.pocketpc_remote_not_allowed);
             default:

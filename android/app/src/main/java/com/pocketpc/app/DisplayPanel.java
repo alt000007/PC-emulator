@@ -43,7 +43,10 @@ final class DisplayPanel implements RemotePanel {
     private String structure;
     private Level allScreens;
     private TextView status;
+    private TextView lockedNote;
     private boolean enabled = true;
+    /** Privacy mode is on: the PC refuses screen changes until it's off, so the controls are paused. */
+    private boolean locked;
 
     DisplayPanel(Context context, LinearLayout root, Commands commands) {
         this.context = context;
@@ -63,14 +66,17 @@ final class DisplayPanel implements RemotePanel {
             build(monitors);
             structure = newStructure;
         }
+        locked = !section.isNull("locked") && section.optString("locked", "").length() > 0;
+        lockedNote.setVisibility(locked ? View.VISIBLE : View.GONE);
         update(monitors, section.optBoolean("scanning", false));
+        setEnabled(enabled);
     }
 
     @Override
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
         for (View v : controls) {
-            v.setEnabled(enabled);
+            v.setEnabled(enabled && !locked);
         }
     }
 
@@ -100,6 +106,10 @@ final class DisplayPanel implements RemotePanel {
         status = text("");
         status.setVisibility(View.GONE);
         root.addView(status);
+
+        lockedNote = text(context.getString(R.string.pocketpc_remote_display_locked));
+        lockedNote.setVisibility(View.GONE);
+        root.addView(lockedNote);
 
         int withBrightness = 0;
         for (int i = 0; i < monitors.length(); i++) {

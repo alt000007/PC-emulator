@@ -83,7 +83,33 @@
     <string name="pocketpc_remote_power_note">Off is the screen\'s own standby: Windows and your programs keep running.</string>
     <string name="pocketpc_remote_power_note_dp">Off is the screen\'s own standby: Windows and your programs keep running. Some DisplayPort screens disappear from Windows while off; if this one does, it comes back when you move the mouse on the PC.</string>
 
+    <string name="pocketpc_remote_display_locked">Privacy mode is on: screen settings are paused until you turn it off, so it can put everything back as it was.</string>
+
+    <!-- Privacy mode -->
+    <string name="pocketpc_privacy_turn_on">Hide the screens</string>
+    <string name="pocketpc_privacy_turn_off">Privacy mode is on: tap to restore</string>
+    <string name="pocketpc_privacy_off_status">Off. The screens go dark or black for the room; the PC keeps working, stays unlocked and awake, and screen capture still sees the desktop.</string>
+    <string name="pocketpc_privacy_on_status">On since %1$s (%2$s). Turning it off restores brightness, contrast and power exactly as they were.</string>
+    <string name="pocketpc_privacy_not_restored">Not restored because it isn\'t connected: %1$s. Turn it on with its own button or move the mouse on the PC.</string>
+    <string name="pocketpc_privacy_hotkey">At the PC, %1$s ends privacy mode.</string>
+    <string name="pocketpc_privacy_sound_later">Muting the room sound comes with the Sound update.</string>
+    <string name="pocketpc_privacy_auto_short">automatic</string>
+    <string name="pocketpc_privacy_change_method">Change</string>
+    <string name="pocketpc_privacy_method_title">How to hide %1$s</string>
+    <string name="pocketpc_privacy_method_auto">Automatic (best for this screen)</string>
+    <string name="pocketpc_privacy_method_off">screen off (standby)</string>
+    <string name="pocketpc_privacy_method_dim">dimmed (brightness and contrast 0)</string>
+    <string name="pocketpc_privacy_method_cover">black cover (capture still sees the desktop)</string>
+    <string name="pocketpc_privacy_method_dim_cover">dimmed + black cover</string>
+    <string name="pocketpc_privacy_method_none">can\'t be hidden</string>
+    <string name="pocketpc_privacy_problem_dropped">This screen disconnected from Windows when turned off, so it\'s dimmed and covered instead (from now on too).</string>
+    <string name="pocketpc_privacy_problem_cover_failed">Windows refused the black cover for this screen. Check companion.log on the PC.</string>
+    <string name="pocketpc_privacy_problem_cannot_hide">This screen can\'t be hidden: it has no DDC/CI, and this Windows can\'t hide windows from screen capture (that needs Windows 10 version 2004 or later).</string>
+    <string name="pocketpc_privacy_problem_gone">Not connected right now.</string>
+    <string name="pocketpc_privacy_drops_note">Turned off once and disconnected from Windows, so \"automatic\" dims and covers it. Choose \"screen off\" to try again.</string>
+
     <!-- Command errors -->
+    <string name="pocketpc_remote_err_privacy_on">Privacy mode is on: screen settings are paused until it\'s off.</string>
     <string name="pocketpc_remote_err_no_ddc">That screen doesn\'t answer hardware controls (DDC/CI).</string>
     <string name="pocketpc_remote_err_not_supported">That screen doesn\'t offer this setting.</string>
     <string name="pocketpc_remote_err_unknown_monitor">That screen is no longer connected.</string>

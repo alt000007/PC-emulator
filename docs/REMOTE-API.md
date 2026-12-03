@@ -45,9 +45,16 @@ actions; this document lists them as they arrive.
 | `display.setPower` | `{"monitor":"…" \| "all","on":true \| false}` | none | step 2 |
 | `display.refresh` | none | none (finds the monitors again; the new list arrives as a `display` update) | step 2 |
 
+| `privacy.set` | `{"on":true \| false}` | none | step 3 |
+| `privacy.setMethod` | `{"monitor":"…","method":"auto" \| "off" \| "dim" \| "cover" \| "dimCover"}` | none | step 3 |
+
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
-`display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI) and `not_supported`
-(409, it answers but doesn't offer that setting).
+`display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
+(409, it answers but doesn't offer that setting) and `privacy_on` (409, privacy mode is on: screen settings wait
+until it's off, so it can restore them exactly).
+`privacy.setMethod` errors: `unknown_monitor` (404), `not_supported` (409, the method isn't in the monitor's
+`available` list) and `invalid_args` (unknown method name). While privacy mode is on, the monitor switches to the new
+method at once.
 
 #### The `display` section
 
@@ -81,6 +88,47 @@ actions; this document lists them as they arrive.
 - `error` is `"no_reply"` while the last change was refused by the monitor; the next accepted change clears it.
 - Changes are shown at once and written to the monitor in the background, one at a time with 50 ms between writes.
   While a slider is dragged, only the latest value is written next.
+- `locked` is `"privacy"` while privacy mode is on (phone changes are refused with `privacy_on`), else `null`.
+
+#### The `privacy` section
+
+```json
+{
+  "on": true,
+  "since": "2026-12-03T23:10:04+01:00",
+  "startedBy": "Redmi Note 14",
+  "coverSupported": true,
+  "exitHotkey": "Ctrl+Alt+Shift+P",
+  "monitors": [
+    {
+      "id": "m1a2b3c4d5e",
+      "name": "MSI MAG 242F",
+      "choice": "auto",
+      "method": "cover",
+      "available": ["auto", "cover"],
+      "dropsWhenOff": false,
+      "problem": null
+    }
+  ],
+  "notRestored": []
+}
+```
+
+- `method` is what privacy mode uses (while on) or would use (while off) on that monitor:
+  - `off`: the monitor's own standby over DDC/CI
+  - `dim`: brightness and contrast 0 over DDC/CI
+  - `cover`: a black window that screen capture doesn't see
+  - `dimCover`: both
+  - `none`: nothing can hide it
+- `choice` is what you picked (`auto` unless changed). `auto` picks:
+  - `off` for monitors that can do it, except DisplayPort ones and ones known to disconnect in standby
+  - otherwise `dimCover`, `dim`, `cover` or `none`, the first one the monitor supports
+- `problem`:
+  - `dropped_when_off`: it disconnected right after standby, so it's dimmed and covered from now on
+  - `cover_failed`
+  - `cannot_hide`
+  - `gone`: privacy mode changed it, and it's not connected now
+- `notRestored` lists monitors that were changed over DDC/CI but weren't connected when privacy mode was turned off.
 
 ### Live connection
 

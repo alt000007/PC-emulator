@@ -36,9 +36,10 @@ and lowers the sound. The PC keeps working and stays unlocked, and screen captur
 |---|---|
 | 0. Research report + hardware check | ✅ [docs/REMOTE-RESEARCH.md](docs/REMOTE-RESEARCH.md), approved, with your results |
 | 1. Remote API + Remote screen | ✅ ([protocol](docs/REMOTE-API.md)) |
-| 2. Brightness, contrast, monitor on/off (DDC/CI) | ✅ this version |
-| 3. Privacy mode | next |
-| 4–9. Sound, power, presets, status, remote access, polish | – |
+| 2. Brightness, contrast, monitor on/off (DDC/CI) | ✅ |
+| 3. Privacy mode | ✅ this version (muting the room sound joins in step 4) |
+| 4. Sound (volume, cap, apps, outputs, Sonar) | next |
+| 5–9. Power, presets, status, remote access, polish | – |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -48,7 +49,9 @@ and lowers the sound. The PC keeps working and stays unlocked, and screen captur
   - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
     (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
     and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
-  - the coming sections (privacy mode, sound, power, status)
+  - **Privacy mode:** **Hide the screens** hides every monitor from the room; **tap to restore** puts back brightness,
+    contrast and power exactly as they were. Each monitor shows how it's hidden, with **Change** to pick another way.
+  - the coming sections (sound, power, status)
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -61,9 +64,34 @@ and lowers the sound. The PC keeps working and stays unlocked, and screen captur
   unlocked and awake, and your programs keep running.
 - **Your MSI MAG 242F** gave no DDC/CI answer in the hardware check, so for now the phone shows it without sliders.
   If its on-screen menu has a **DDC/CI** option (often under *Settings*), switch it on and tap **Find screens again**.
-  If it still doesn't answer, privacy mode (next step) will hide it with a black window that screen capture
-  doesn't see. To see what the PC finds, run `PocketPC.exe --list-monitors` and open
-  `%TEMP%\pocketpc-monitors.json`.
+  If it still doesn't answer, privacy mode hides it with a black window that screen capture doesn't see.
+  To see what the PC finds, run `PocketPC.exe --list-monitors` and open `%TEMP%\pocketpc-monitors.json`.
+
+### Privacy mode
+Hides the screens from the room while the PC keeps working. Windows stays unlocked and awake, and screen capture
+(Claude computer use, OBS, screenshots) still sees the real desktop. Each monitor gets the best method it supports:
+
+| Monitor | Method | What the room sees |
+|---|---|---|
+| DDC/CI with "off", on HDMI/DVI/VGA | **Screen off**: the monitor's own standby | Black, backlight off |
+| DDC/CI on DisplayPort (or one that disconnected in standby before) | **Dimmed + black cover**: brightness and contrast 0, plus the cover window | Black, very faint glow |
+| No DDC/CI (**your MSI MAG 242F** for now) | **Black cover**: a black window on top that screen capture doesn't see | Black, backlight still on (faint glow) |
+
+- **Exact restore:** before changing anything, the values are saved to `%LOCALAPPDATA%\PocketPC\privacy.json` in each
+  monitor's own scale. Turning privacy mode off puts them back exactly. A monitor that was already off stays off.
+- **Survives restarts:** if the PC or PocketPC restarts while it's on, it stays on (you're probably away), and turning
+  it off later still restores the values from before.
+- **Stays hidden:** Windows is asked to keep the signal on (no blanking, screensaver, lock screen or sleep). Every 30 s
+  the companion checks the DDC/CI monitors and hides any that woke up or brightened by themselves. Plugging in or
+  rearranging monitors re-applies it, new monitors included.
+- **Simulated input doesn't bring the screens back:** standby and dimming happen inside the monitor, so Windows has
+  nothing to wake. The cover lets every click through to the apps underneath and never takes focus.
+- **At the PC:** press **Ctrl+Alt+Shift+P** to end privacy mode. The tray menu has **Privacy mode** and **Test privacy
+  mode (15 s)**, which hides the screens for 15 seconds and then restores them. **Quit PocketPC** turns it off first.
+- **Command log:** turning it on or off from the phone, the tray, the hotkey or the test is logged.
+- **What the cover can't hide:** the Start menu, notifications, admin (UAC) prompts and full-screen games can appear on
+  top of it. It goes back on top whenever another window comes to the front.
+- **Sound:** muting the room sound joins privacy mode in step 4, with the sound controls.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -144,6 +172,20 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 20. **`PocketPC.exe --list-monitors [file]`** writes what the companion sees (monitors, DDC/CI support and the reason
     when there is none) to a JSON file, for troubleshooting. CI runs it on Windows to check the Windows structure
     layouts.
+21. **Privacy mode never puts DisplayPort monitors in standby by default.** Many disconnect from Windows in standby,
+    and Windows then moves your windows, which breaks automation that clicks by position. They get **dimmed + black
+    cover** instead. Any other monitor that disconnects within 90 s of standby is remembered and treated the same way.
+    You can still choose **screen off** per monitor.
+22. **The cover window is 99.6 % opaque (alpha 254), not 100 %.** It looks black, but Chrome, Edge and other
+    Chromium-based apps stop drawing windows they think are fully covered by an opaque window, which would freeze
+    what screen capture sees of them.
+23. **Ctrl+Alt+Shift+P ends privacy mode at the PC.** It's registered only while privacy mode is on, so it doesn't take
+    the combination away from other programs the rest of the time.
+24. **Phone screen controls are paused while privacy mode is on** (`privacy_on`). Otherwise a change made meanwhile
+    would be overwritten by the restore, or the restore would be wrong.
+25. **Quitting PocketPC from the tray turns privacy mode off**: you're at the PC. A Windows restart or a crash keeps it
+    on.
+26. **Privacy mode on the phone is one tap, both ways**, with no confirmation: it's harmless and fully undoable.
 
 ## Tests
 
@@ -156,6 +198,7 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 | Remote: revoked phones are blocked | Automated: the live connection gets `bye: revoked` and closes, and the next request gets `403`. "Allow Remote control" off does the same for the Remote screen only; streaming still works. |
 | Remote: every command is logged | Automated: successful, unknown, invalid, failed and refused commands each produce one log line. Also tested: rotation (5 × 1 MB), the rate limit, and that lines can't be forged with newlines. |
 | Remote screen on the phone | **Manual:** open Remote, check "Connected on your home network", tap **Test connection**, then look at **Command log…** on the PC. |
+| Privacy mode | Automated (C#, simulated monitors and Windows parts): each monitor gets the right method; values are saved to disk before anything changes and restored exactly (raw values, not percent); a screen already off stays off; phone screen controls wait; it survives a restart; the watchdog re-hides a monitor that woke up and leaves a silent one alone; a monitor that disconnects in standby is remembered and dimmed + covered; new and unplugged monitors; the exit hotkey, tray test, phone command and log lines. **CI on Windows:** the real cover window is checked to be invisible to screen capture (a magenta window underneath must still be captured), click-through, never focused and on top, and the "keep the display on" request shows in `powercfg /requests`. **Manual:** on your PC, use **Test privacy mode (15 s)**, and check that a screenshot or OBS still shows the desktop while the screens are hidden. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 
 ## Development

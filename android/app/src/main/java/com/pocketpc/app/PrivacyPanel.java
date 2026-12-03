@@ -1,0 +1,268 @@
+package com.pocketpc.app;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.limelight.R;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.text.DateFormat;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Privacy mode: one big button to hide the screens (and one tap to bring everything back exactly as it was),
+ * the method used for each screen with a way to change it, and anything that went wrong.
+ */
+final class PrivacyPanel implements RemotePanel {
+    /** How long the big button stays disabled waiting for the PC to confirm the change. */
+    private static final long PENDING_TIMEOUT_MS = 15000;
+
+    private final Context context;
+    private final LinearLayout root;
+    private final Commands commands;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<View> controls = new ArrayList<>();
+
+    private final Button toggle;
+    private final TextView status;
+    private final LinearLayout monitorList;
+    private final TextView notRestored;
+    private final TextView hotkey;
+
+    private boolean enabled = true;
+    private boolean on;
+    private boolean pending;
+    private final Runnable pendingTimeout = () -> {
+        pending = false;
+        refreshEnabled();
+    };
+
+    PrivacyPanel(Context context, LinearLayout root, Commands commands) {
+        this.context = context;
+        this.root = root;
+        this.commands = commands;
+        float density = context.getResources().getDisplayMetrics().density;
+
+        toggle = new Button(context);
+        toggle.setOnClickListener(v -> {
+            pending = true;
+            refreshEnabled();
+            ui.removeCallbacks(pendingTimeout);
+            ui.postDelayed(pendingTimeout, PENDING_TIMEOUT_MS);
+            try {
+                commands.send("privacy.set", new JSONObject().put("on", !on));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        root.addView(toggle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.round(64 * density)));
+        controls.add(toggle);
+
+        status = new TextView(context);
+        status.setPadding(0, Math.round(4 * density), 0, Math.round(4 * density));
+        root.addView(status);
+
+        notRestored = new TextView(context);
+        notRestored.setVisibility(View.GONE);
+        root.addView(notRestored);
+
+        monitorList = new LinearLayout(context);
+        monitorList.setOrientation(LinearLayout.VERTICAL);
+        root.addView(monitorList);
+
+        hotkey = new TextView(context);
+        hotkey.setTextAppearance(android.R.style.TextAppearance_Small);
+        hotkey.setPadding(0, Math.round(8 * density), 0, 0);
+        root.addView(hotkey);
+
+        TextView sound = new TextView(context);
+        sound.setText(R.string.pocketpc_privacy_sound_later);
+        sound.setTextAppearance(android.R.style.TextAppearance_Small);
+        root.addView(sound);
+    }
+
+    @Override
+    public void render(JSONObject section) {
+        boolean wasOn = on;
+        on = section.optBoolean("on");
+        if (on != wasOn) {
+            pending = false;
+            ui.removeCallbacks(pendingTimeout);
+        }
+
+        toggle.setText(on ? R.string.pocketpc_privacy_turn_off : R.string.pocketpc_privacy_turn_on);
+        status.setText(on ? onSince(section) : context.getString(R.string.pocketpc_privacy_off_status));
+        hotkey.setText(context.getString(R.string.pocketpc_privacy_hotkey, section.optString("exitHotkey", "Ctrl+Alt+Shift+P")));
+
+        JSONArray missing = section.optJSONArray("notRestored");
+        if (!on && missing != null && missing.length() > 0) {
+            notRestored.setText(context.getString(R.string.pocketpc_privacy_not_restored, join(missing)));
+            notRestored.setVisibility(View.VISIBLE);
+        } else {
+            notRestored.setVisibility(View.GONE);
+        }
+
+        monitorList.removeAllViews();
+        controls.clear();
+        controls.add(toggle);
+        JSONArray monitors = section.optJSONArray("monitors");
+        if (monitors == null || monitors.length() == 0) {
+            monitorList.addView(text(context.getString(R.string.pocketpc_remote_no_monitors)));
+        } else {
+            for (int i = 0; i < monitors.length(); i++) {
+                JSONObject m = monitors.optJSONObject(i);
+                if (m != null) {
+                    addMonitor(m);
+                }
+            }
+        }
+        refreshEnabled();
+    }
+
+    @Override
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+        refreshEnabled();
+    }
+
+    private void refreshEnabled() {
+        for (View v : controls) {
+            v.setEnabled(enabled && !(v == toggle && pending));
+        }
+    }
+
+    private void addMonitor(JSONObject m) {
+        final String id = m.optString("id");
+        final String name = m.optString("name");
+        String method = m.optString("method");
+        String choice = m.optString("choice", "auto");
+
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+        TextView label = text(name + ": " + methodLabel(method)
+                + ("auto".equals(choice) ? " (" + context.getString(R.string.pocketpc_privacy_auto_short) + ")" : ""));
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(label, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
+        final JSONArray available = m.optJSONArray("available");
+        if (available != null && available.length() > 1) {
+            Button change = new Button(context);
+            change.setText(R.string.pocketpc_privacy_change_method);
+            change.setOnClickListener(v -> chooseMethod(id, name, available));
+            row.addView(change);
+            controls.add(change);
+        }
+        monitorList.addView(row);
+
+        String problem = m.isNull("problem") ? null : m.optString("problem", null);
+        if (problem != null) {
+            monitorList.addView(text(problemText(problem)));
+        } else if (m.optBoolean("dropsWhenOff") && "auto".equals(choice)) {
+            monitorList.addView(text(context.getString(R.string.pocketpc_privacy_drops_note)));
+        }
+    }
+
+    private void chooseMethod(final String monitorId, String name, JSONArray available) {
+        final String[] keys = new String[available.length()];
+        String[] labels = new String[available.length()];
+        for (int i = 0; i < available.length(); i++) {
+            keys[i] = available.optString(i);
+            labels[i] = "auto".equals(keys[i])
+                    ? context.getString(R.string.pocketpc_privacy_method_auto)
+                    : methodLabel(keys[i]);
+        }
+        new AlertDialog.Builder(context)
+                .setTitle(context.getString(R.string.pocketpc_privacy_method_title, name))
+                .setItems(labels, (d, which) -> {
+                    try {
+                        commands.send("privacy.setMethod", new JSONObject().put("monitor", monitorId).put("method", keys[which]));
+                    } catch (JSONException e) {
+                        throw new IllegalStateException(e);
+                    }
+                })
+                .show();
+    }
+
+    private String methodLabel(String method) {
+        switch (method) {
+            case "off":
+                return context.getString(R.string.pocketpc_privacy_method_off);
+            case "dim":
+                return context.getString(R.string.pocketpc_privacy_method_dim);
+            case "cover":
+                return context.getString(R.string.pocketpc_privacy_method_cover);
+            case "dimCover":
+                return context.getString(R.string.pocketpc_privacy_method_dim_cover);
+            default:
+                return context.getString(R.string.pocketpc_privacy_method_none);
+        }
+    }
+
+    private String problemText(String problem) {
+        switch (problem) {
+            case "dropped_when_off":
+                return context.getString(R.string.pocketpc_privacy_problem_dropped);
+            case "cover_failed":
+                return context.getString(R.string.pocketpc_privacy_problem_cover_failed);
+            case "cannot_hide":
+                return context.getString(R.string.pocketpc_privacy_problem_cannot_hide);
+            case "gone":
+                return context.getString(R.string.pocketpc_privacy_problem_gone);
+            default:
+                return problem;
+        }
+    }
+
+    /** "On since 14:02 (Pixel)". The PC sends ISO-8601 with its own UTC offset. */
+    private String onSince(JSONObject section) {
+        String since = section.isNull("since") ? null : section.optString("since", null);
+        String by = section.isNull("startedBy") ? "" : section.optString("startedBy", "");
+        String time = "";
+        if (since != null) {
+            try {
+                // e.g. 2026-12-03T14:02:11.1234567+01:00 → keep up to the seconds and the offset
+                String trimmed = since.replaceFirst("(\\d{2}:\\d{2}:\\d{2})(\\.\\d+)?", "$1");
+                Date date = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).parse(trimmed);
+                time = DateFormat.getTimeInstance(DateFormat.SHORT).format(date);
+            } catch (ParseException | IllegalArgumentException e) {
+                time = "";
+            }
+        }
+        return context.getString(R.string.pocketpc_privacy_on_status, time, by);
+    }
+
+    private static String join(JSONArray names) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < names.length(); i++) {
+            if (i > 0) {
+                out.append(", ");
+            }
+            out.append(names.optString(i));
+        }
+        return out.toString();
+    }
+
+    private TextView text(String value) {
+        TextView view = new TextView(context);
+        view.setText(value);
+        return view;
+    }
+}
