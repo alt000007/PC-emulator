@@ -153,7 +153,7 @@ jobs:
         shell: pwsh
         run: Copy-Item scripts/install-pc.ps1, scripts/check-remote-hardware.ps1 out/PocketPC-Windows/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PocketPC-Windows
           path: |
@@ -203,6 +203,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle # fewer downloads from Maven Central, which sometimes answers "429 Too Many Requests"
 
       - name: Start headless companion
         run: |
@@ -232,6 +233,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle # fewer downloads from Maven Central, which sometimes answers "429 Too Many Requests"
 
       # The Android Gradle plugin downloads the exact SDK platform and NDK the app asks for
       # (compileSdk / ndkVersion in app/build.gradle) once the licenses are accepted.
@@ -245,7 +247,7 @@ jobs:
       - name: Rename APK
         run: cp android/app/build/outputs/apk/nonRoot/debug/*.apk PocketPC.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PocketPC-Android
           path: PocketPC.apk
@@ -258,11 +260,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/PocketPC-Windows/PocketPC.exe
