@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File .\check.ps1
 | Area | What the check found | What it means |
 |---|---|---|
 | Monitor | One MSI MAG 242F over HDMI on the Radeon RX 580. Windows sees it but gives no DDC/CI handle, so the two monitor tests couldn't run. | Privacy mode uses the capture-hidden black window (section 3): screenshots, OBS and Claude still see the desktop, and the room sees black. The backlight stays on, and simulated input can't remove the window. To get real hardware dimming, first find out why DDC/CI isn't answering (see section 14). |
-| Sound | Sonar in **Streamer** mode. Voicemeeter's virtual devices and VB-Cable are installed. Real outputs: HUAWEI FreeBuds 5i (Bluetooth), the monitor's HDMI audio, S/PDIF. | Volume and the cap go on the **real** output you listen through (Sonar's virtual devices just pass the sound on). Sonar channels use the `streamer` routes (streaming and monitoring mixes). Voicemeeter has an official remote-control DLL, so its strips can be added if it's part of your chain. |
+| Sound | Sonar in **Streamer** mode. Voicemeeter's virtual devices and VB-Cable are installed. Real outputs: HUAWEI FreeBuds 5i (Bluetooth), the monitor's HDMI audio, S/PDIF. | Volume and the cap go on the **real** output you listen through (Sonar's virtual devices just pass the sound on). Sonar channels use the `streamer` routes (streaming and monitoring mixes). Voicemeeter is installed but not used, so PocketPC leaves it out (its devices count as virtual, never the room). |
 | Network | Your Wi-Fi is set to **Public**. PocketPC isn't installed yet. No Tailscale. | The installer asks to switch your home Wi-Fi to Private: the companion's firewall rule only opens on Private networks. Tailscale gets a short guide in step 8. |
 | OBS | OBS 33 with obs-websocket on port 4455, password set | "Live" status works. The password is read from OBS's own settings file when needed, kept in memory only, and never sent to the phone. |
 | Sensors | AMD GPU (no NVIDIA tools) | GPU load and temperature come from the AMD driver. CPU temperature needs LibreHardwareMonitor or HWiNFO running. |
@@ -317,8 +317,8 @@ In general:
    fixes the Sonar timeouts from the first run.
 2. **Look in the monitor's on-screen menu** for a **DDC/CI** option (often under Settings or System). If it's there,
    turn it on.
-3. **Sound:** which output do you actually listen through (FreeBuds, monitor speakers, S/PDIF speakers)? Is
-   Voicemeeter part of your chain, or just installed?
+3. **Sound:** which output do you actually listen through (FreeBuds, monitor speakers, S/PDIF speakers)?
+   *(Voicemeeter: installed but not used, so PocketPC ignores it; answered Dec 2026.)*
 
 ## Sources
 

@@ -236,7 +236,7 @@ Tailscale. Quit PocketPC from the tray first, then open a terminal in PocketPC's
 |---|---|---|
 | The hardware check (below), then look in the monitor's own menu for **DDC/CI** | why the MAG 242F doesn't answer DDC/CI | Desktop: `PocketPC-hardware-check.txt` |
 | `PocketPC.exe --list-monitors` | what PocketPC sees of the monitors | `pocketpc-monitors.json` |
-| `PocketPC.exe --test-sound` | outputs, apps, media and Sonar (tell me if Voicemeeter is part of your sound chain) | `pocketpc-sound.json` |
+| `PocketPC.exe --test-sound` | outputs, apps, media and Sonar | `pocketpc-sound.json` |
 | `PocketPC.exe --test-power` | night light, Do Not Disturb, keep awake | `pocketpc-power.json` |
 | `PocketPC.exe --test-status` (start OBS, and LibreHardwareMonitor or HWiNFO, first) | CPU/GPU load and temperatures, OBS | `pocketpc-status.json` |
 | `PocketPC.exe --test-access` (after installing Tailscale) | Tailscale on the PC | `pocketpc-access.json` |
@@ -354,8 +354,8 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 28. **The cap and privacy mode's mute act on the room outputs**, after every mixer. With Sonar, games and apps play
     into Sonar's devices and Sonar plays into your real device, so muting or capping that one covers everything you'd
     hear, while Sonar's stream mix, OBS and recordings keep the sound. Exception: a program that uses a device in
-    exclusive mode, or Voicemeeter using its "KS" driver path, bypasses Windows' volume. If Voicemeeter is in your
-    chain, check that the test below really silences the room.
+    exclusive mode, or Voicemeeter using its "KS" driver path, bypasses Windows' volume. You don't use Voicemeeter,
+    so PocketPC has no Voicemeeter support: its devices are listed as virtual outputs and never treated as the room.
 29. **The cap is off until you turn it on; 40 % when you do**, minimum 5 %. It's enforced on Windows' own change
     notifications (no polling): the volume is put back at once when anything turns a room output up past the cap.
 30. **Privacy mode mutes the room by default** (your Step 0 choice). The mute states are saved to
