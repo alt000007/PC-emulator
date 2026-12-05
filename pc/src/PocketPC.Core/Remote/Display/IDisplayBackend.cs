@@ -25,6 +25,9 @@ public sealed record MonitorScan
     /// <summary>"HDMI", "DisplayPort", "built-in"… when known.</summary>
     public string? Connection { get; init; }
 
+    /// <summary>Windows' name for the display it shows, e.g. <c>\\.\DISPLAY1</c> (software dimming uses it).</summary>
+    public string? GdiDevice { get; init; }
+
     /// <summary>True when the monitor answered over DDC/CI.</summary>
     public bool Ddc { get; init; }
 

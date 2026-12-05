@@ -36,14 +36,32 @@ internal sealed class WindowsPowerBackend : IPowerBackend, IDisposable
     private IntPtr _request;
     private IntPtr _reason;
     private bool _awake;
+    private bool _wanted;
+    private string? _problem;
 
     public WindowsPowerBackend(ILogger? logger = null) => _logger = logger ?? NullLogger.Instance;
+
+    /// <summary>
+    /// PocketPC's own keep-awake request as Windows took it: active only when Windows accepted the request
+    /// (<c>PowerSetRequest</c> succeeded on PocketPC's handle). Needs no administrator, unlike <c>powercfg /requests</c>.
+    /// </summary>
+    public KeepAwakeStatus KeepAwake
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return new KeepAwakeStatus(_wanted, _awake, _problem);
+            }
+        }
+    }
 
     public void SetKeepAwake(bool on)
     {
         lock (_lock)
         {
-            if (on == _awake)
+            _wanted = on;
+            if (on == _awake && _problem is null)
             {
                 return;
             }
@@ -55,24 +73,36 @@ internal sealed class WindowsPowerBackend : IPowerBackend, IDisposable
                 _request = PowerCreateRequest(ref context);
                 if (_request == new IntPtr(-1) || _request == IntPtr.Zero)
                 {
-                    _logger.LogError("Keep awake: PowerCreateRequest failed ({Error})", Marshal.GetLastWin32Error());
+                    var error = Marshal.GetLastWin32Error();
+                    _logger.LogError("Keep awake: PowerCreateRequest failed ({Error})", error);
                     _request = IntPtr.Zero;
+                    Marshal.FreeHGlobal(_reason);
+                    _reason = IntPtr.Zero;
+                    _awake = false;
+                    _problem = $"Windows didn't create PocketPC's power request (error {error}).";
                     return;
                 }
             }
 
             if (_request == IntPtr.Zero)
             {
+                _awake = false;
+                _problem = null;
                 return;
             }
 
             var ok = on ? PowerSetRequest(_request, PowerRequestSystemRequired) : PowerClearRequest(_request, PowerRequestSystemRequired);
             if (!ok)
             {
-                _logger.LogError("Keep awake: changing the power request failed ({Error})", Marshal.GetLastWin32Error());
+                var error = Marshal.GetLastWin32Error();
+                _logger.LogError("Keep awake: changing the power request failed ({Error})", error);
+                _problem = on ? $"Windows refused PocketPC's keep-awake request (error {error})." : $"Windows didn't clear PocketPC's keep-awake request (error {error}).";
+                _awake = !on; // clearing failed: still held
+                return;
             }
 
-            _awake = on && ok;
+            _problem = null;
+            _awake = on;
         }
     }
 

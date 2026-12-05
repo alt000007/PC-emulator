@@ -1,3 +1,4 @@
+using System.Globalization;
 using PocketPC.Core.Remote.Sound;
 
 namespace PocketPC.Core.Tests;
@@ -65,11 +66,11 @@ internal sealed class FakeSoundBackend : ISoundBackend
         }
     }
 
-    public bool SetVolume(string outputId, float level) => SetOutput(outputId, $"volume {outputId} {level:0.00}", o => o with { Volume = level });
+    public bool SetVolume(string outputId, float level) => SetOutput(outputId, string.Create(CultureInfo.InvariantCulture, $"volume {outputId} {level:0.00}"), o => o with { Volume = level });
 
     public bool SetMute(string outputId, bool muted) => SetOutput(outputId, $"mute {outputId} {muted}", o => o with { Muted = muted });
 
-    public bool SetSessionVolume(string sessionId, float level) => SetSession(sessionId, $"appVolume {sessionId} {level:0.00}", s => s with { Volume = level });
+    public bool SetSessionVolume(string sessionId, float level) => SetSession(sessionId, string.Create(CultureInfo.InvariantCulture, $"appVolume {sessionId} {level:0.00}"), s => s with { Volume = level });
 
     public bool SetSessionMute(string sessionId, bool muted) => SetSession(sessionId, $"appMute {sessionId} {muted}", s => s with { Muted = muted });
 
@@ -107,13 +108,16 @@ internal sealed class FakeSoundBackend : ISoundBackend
         return found;
     }
 
+    /// <summary>Sessions whose volume and mute Windows refuses to change (the app just closed them…).</summary>
+    public HashSet<string> RefusedSessions { get; } = [];
+
     private bool SetSession(string sessionId, string call, Func<SoundSession, SoundSession> change)
     {
         var found = false;
         Update(() =>
         {
             var i = _sessions.FindIndex(s => s.Id == sessionId);
-            found = i >= 0;
+            found = i >= 0 && !RefusedSessions.Contains(sessionId);
             if (found)
             {
                 _calls.Add(call);
@@ -175,7 +179,7 @@ internal sealed class FakeSonar : ISonar
                 return Task.FromResult(false);
             }
 
-            Calls.Add($"volume {channel} {mix ?? "monitoring"} {volume:0.00}");
+            Calls.Add(string.Create(CultureInfo.InvariantCulture, $"volume {channel} {mix ?? "monitoring"} {volume:0.00}"));
             _channels[channel] = mix == "streaming" ? c with { StreamVolume = volume } : c with { Volume = volume };
             return Task.FromResult(true);
         }

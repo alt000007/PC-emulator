@@ -1,11 +1,16 @@
 package com.pocketpc.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Service;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -15,9 +20,10 @@ import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.google.zxing.integration.android.IntentIntegrator;
-import com.google.zxing.integration.android.IntentResult;
+import com.google.zxing.client.android.Intents;
+import com.journeyapps.barcodescanner.CaptureActivity;
 import com.limelight.AppView;
+import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -26,22 +32,37 @@ import com.limelight.utils.UiHelper;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.PairingCode;
 import com.pocketpc.core.PairingUri;
+import com.pocketpc.core.QrImage;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * "Pair with your PC": scan the QR code shown by the PC companion (or type its address and code).
- * Also opens for pocketpc://pair links, e.g. when the phone's own camera app scans the QR code.
+ * "Pair with your PC": scan the QR code shown by the PC companion, read it from a photo or screenshot, or type its
+ * address and code. Also opens for pocketpc://pair links, e.g. when the phone's own camera app scans the QR code.
+ *
+ * The camera scanner is ZXing's embedded CaptureActivity, started directly (not through IntentIntegrator, which also
+ * references AndroidX fragments). PocketPC asks for the camera permission itself first, and anything that stops the
+ * scanner (no permission, no camera, the scanner failing to open) is shown here with the two other ways to pair.
  */
 public class PairActivity extends Activity {
+    private static final int REQUEST_SCAN = 0x5051;
+    private static final int REQUEST_PHOTO = 0x5052;
+    private static final int REQUEST_CAMERA_PERMISSION = 0x5053;
+
+    /** Pictures are scaled down to this many pixels on their long side before decoding (a QR on a PC screen stays sharp). */
+    private static final int MAX_PHOTO_SIDE = 2400;
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final CountDownLatch serviceReady = new CountDownLatch(1);
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean busy;
 
     private Button scanButton;
+    private Button photoButton;
     private Button pairButton;
     private EditText hostText;
     private EditText codeText;
@@ -70,6 +91,7 @@ public class PairActivity extends Activity {
         UiHelper.notifyNewRootView(this);
 
         scanButton = findViewById(R.id.pocketpcScanButton);
+        photoButton = findViewById(R.id.pocketpcPhotoButton);
         pairButton = findViewById(R.id.pocketpcPairButton);
         hostText = findViewById(R.id.pocketpcHost);
         codeText = findViewById(R.id.pocketpcCode);
@@ -78,6 +100,7 @@ public class PairActivity extends Activity {
         resultText = findViewById(R.id.pocketpcResult);
 
         scanButton.setOnClickListener(v -> startScan());
+        photoButton.setOnClickListener(v -> pickPhoto());
         pairButton.setOnClickListener(v -> pairWithTypedCode());
         findViewById(R.id.pocketpcClassicAdd).setOnClickListener(v ->
                 startActivity(new Intent(this, AddComputerManually.class)));
@@ -102,23 +125,177 @@ public class PairActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        IntentResult scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
-        if (scan == null) {
+        if (requestCode == REQUEST_SCAN) {
+            onScanResult(resultCode, data);
+        } else if (requestCode == REQUEST_PHOTO) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                readPhoto(data.getData());
+            }
+        } else {
             super.onActivityResult(requestCode, resultCode, data);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode != REQUEST_CAMERA_PERMISSION) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
             return;
         }
-        if (scan.getContents() == null) {
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            openScanner();
+        } else {
+            showResult(getString(R.string.pocketpc_camera_denied), true);
+        }
+    }
+
+    // ---- Camera ----
+
+    private void startScan() {
+        resultText.setVisibility(View.GONE);
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            showResult(getString(R.string.pocketpc_no_camera), true);
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, REQUEST_CAMERA_PERMISSION);
+            return;
+        }
+        openScanner();
+    }
+
+    private void openScanner() {
+        try {
+            // The scanner needs AndroidX core at run time; its library doesn't declare it (the cause of the old
+            // crash). Check before opening it, so a broken build says so here instead of closing the app.
+            Class.forName("androidx.core.content.ContextCompat");
+
+            Intent intent = new Intent(this, CaptureActivity.class);
+            intent.setAction(Intents.Scan.ACTION);
+            intent.putExtra(Intents.Scan.FORMATS, "QR_CODE");
+            intent.putExtra(Intents.Scan.PROMPT_MESSAGE, getString(R.string.pocketpc_scan_prompt));
+            intent.putExtra(Intents.Scan.BEEP_ENABLED, false);
+            intent.putExtra(Intents.Scan.ORIENTATION_LOCKED, false);
+            startActivityForResult(intent, REQUEST_SCAN);
+        } catch (ClassNotFoundException | RuntimeException | LinkageError e) {
+            LimeLog.warning("PocketPC: the QR scanner couldn't open: " + e);
+            showResult(getString(R.string.pocketpc_scanner_failed, e.getClass().getSimpleName()), true);
+        }
+    }
+
+    private void onScanResult(int resultCode, Intent data) {
+        if (data != null && data.getBooleanExtra(Intents.Scan.MISSING_CAMERA_PERMISSION, false)) {
+            showResult(getString(R.string.pocketpc_camera_denied), true);
+            return;
+        }
+        String text = resultCode == RESULT_OK && data != null ? data.getStringExtra(Intents.Scan.RESULT) : null;
+        if (text == null) {
             return; // cancelled
         }
 
-        PairingUri uri = PairingUri.parse(scan.getContents().trim());
+        PairingUri uri = PairingUri.parse(text.trim());
         if (uri == null) {
-            Toast.makeText(this, R.string.pocketpc_not_a_pairing_qr, Toast.LENGTH_LONG).show();
+            showResult(getString(R.string.pocketpc_not_a_pairing_qr), true);
             return;
         }
         // The user just scanned the QR on their own PC screen: no extra confirmation needed.
         startFlow(flow -> flow.runWithQr(uri));
     }
+
+    // ---- Photo or screenshot ----
+
+    private void pickPhoto() {
+        resultText.setVisibility(View.GONE);
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.setType("image/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(intent, getString(R.string.pocketpc_scan_photo)), REQUEST_PHOTO);
+        } catch (ActivityNotFoundException e) {
+            showResult(getString(R.string.pocketpc_no_picker), true);
+        }
+    }
+
+    private void readPhoto(Uri picture) {
+        if (busy) {
+            return;
+        }
+        setBusy(true, getString(R.string.pocketpc_photo_reading));
+        worker.execute(() -> {
+            String text;
+            boolean unreadable = false;
+            try {
+                text = decodePicture(picture);
+            } catch (IOException | SecurityException | OutOfMemoryError e) {
+                LimeLog.warning("PocketPC: couldn't read the picture: " + e);
+                text = null;
+                unreadable = true;
+            }
+
+            final String found = text;
+            final boolean failed = unreadable;
+            runOnUiThread(() -> {
+                setBusy(false, null);
+                if (failed) {
+                    showResult(getString(R.string.pocketpc_photo_unreadable), true);
+                    return;
+                }
+                if (found == null) {
+                    showResult(getString(R.string.pocketpc_photo_no_qr), true);
+                    return;
+                }
+                PairingUri uri = PairingUri.parse(found.trim());
+                if (uri == null) {
+                    showResult(getString(R.string.pocketpc_not_a_pairing_qr), true);
+                    return;
+                }
+                // A picture can come from anywhere (a chat, a download), so ask first, like a link.
+                confirmAndPair(uri);
+            });
+        });
+    }
+
+    /** The QR code's text in a picture, or null when there is none. Throws when it isn't a picture PocketPC can open. */
+    private String decodePicture(Uri picture) throws IOException {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream in = open(picture)) {
+            BitmapFactory.decodeStream(in, null, bounds);
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw new IOException("not a picture");
+        }
+
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 1;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > MAX_PHOTO_SIDE) {
+            options.inSampleSize *= 2;
+        }
+        Bitmap bitmap;
+        try (InputStream in = open(picture)) {
+            bitmap = BitmapFactory.decodeStream(in, null, options);
+        }
+        if (bitmap == null) {
+            throw new IOException("not a picture");
+        }
+
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        int[] pixels = new int[width * height];
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        bitmap.recycle();
+        return QrImage.decode(pixels, width, height);
+    }
+
+    private InputStream open(Uri picture) throws IOException {
+        InputStream in = getContentResolver().openInputStream(picture);
+        if (in == null) {
+            throw new IOException("no data");
+        }
+        return in;
+    }
+
+    // ---- Links and typed codes ----
 
     private void handleLink(Intent intent) {
         Uri data = intent == null ? null : intent.getData();
@@ -133,21 +310,16 @@ public class PairActivity extends Activity {
         }
 
         // Links can come from anywhere (another app, a web page), so ask first.
+        confirmAndPair(uri);
+    }
+
+    private void confirmAndPair(PairingUri uri) {
         new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.pocketpc_confirm_title, uri.pcName))
                 .setMessage(getString(R.string.pocketpc_confirm_message, uri.pcName))
                 .setPositiveButton(R.string.pocketpc_pair_button, (d, w) -> startFlow(flow -> flow.runWithQr(uri)))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
-    }
-
-    private void startScan() {
-        IntentIntegrator integrator = new IntentIntegrator(this);
-        integrator.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE);
-        integrator.setPrompt(getString(R.string.pocketpc_scan_prompt));
-        integrator.setBeepEnabled(false);
-        integrator.setOrientationLocked(false);
-        integrator.initiateScan();
     }
 
     private void pairWithTypedCode() {
@@ -178,6 +350,8 @@ public class PairActivity extends Activity {
         final int finalPort = port;
         startFlow(flow -> flow.runWithCode(finalHost, finalPort, code));
     }
+
+    // ---- Pairing ----
 
     private interface FlowStarter {
         void start(PairingFlow flow);
@@ -240,6 +414,7 @@ public class PairActivity extends Activity {
     private void setBusy(boolean isBusy, String message) {
         busy = isBusy;
         scanButton.setEnabled(!isBusy);
+        photoButton.setEnabled(!isBusy);
         pairButton.setEnabled(!isBusy);
         hostText.setEnabled(!isBusy);
         codeText.setEnabled(!isBusy);

@@ -4,9 +4,30 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace PocketPC.Core.Remote.Status;
 
-/// <summary>One reading of the PC's load and temperatures. Null: not available on this PC.</summary>
+/// <summary>
+/// Why a reading is missing: <c>"unavailable"</c> with the reason, or <c>"needs_setup"</c> with the one step that
+/// makes it work. "Verify, never assume": a missing value always comes with one of these.
+/// </summary>
+public sealed record MetricNote(string State, string Reason, string? Fix = null)
+{
+    public const string UnavailableState = "unavailable";
+    public const string NeedsSetupState = "needs_setup";
+
+    public static MetricNote Unavailable(string reason, string? fix = null) => new(UnavailableState, reason, fix);
+
+    public static MetricNote NeedsSetup(string reason, string fix) => new(NeedsSetupState, reason, fix);
+}
+
+/// <summary>One reading of the PC's load and temperatures. Null: not available (see <see cref="Notes"/> for why).</summary>
 public sealed record StatusSample
 {
+    /// <summary>Keys of <see cref="Notes"/>.</summary>
+    public const string CpuKey = "cpu";
+    public const string GpuKey = "gpu";
+    public const string GpuMemoryKey = "gpuMemory";
+    public const string GpuTempKey = "gpuTemp";
+    public const string CpuTempKey = "cpuTemp";
+
     /// <summary>CPU load, percent.</summary>
     public double? Cpu { get; init; }
 
@@ -19,6 +40,15 @@ public sealed record StatusSample
 
     public long? GpuMemoryUsedMb { get; init; }
 
+    /// <summary>The graphics card's own memory, when the vendor interface reports it.</summary>
+    public long? GpuMemoryTotalMb { get; init; }
+
+    /// <summary>Where GPU load and memory came from: "AMD ADL", "NVIDIA NVML" or "Windows counters".</summary>
+    public string? GpuSource { get; init; }
+
+    /// <summary>The graphics card they're about, e.g. "Radeon RX 580 Series".</summary>
+    public string? GpuName { get; init; }
+
     public double? GpuTemp { get; init; }
 
     public double? CpuTemp { get; init; }
@@ -28,6 +58,9 @@ public sealed record StatusSample
 
     /// <summary>Whether StreamPilot is running (found by its process name); null when not known.</summary>
     public bool? StreamPilot { get; init; }
+
+    /// <summary>For each reading that is null: why, and what to switch on (keys: <see cref="CpuTempKey"/>…).</summary>
+    public IReadOnlyDictionary<string, MetricNote>? Notes { get; init; }
 }
 
 /// <summary>Reads load and temperatures. Only used while a phone watches the Remote tab.</summary>
@@ -361,6 +394,38 @@ public sealed class StatusController : IDisposable
 
     private static double? Round(double? value) => value is { } v ? Math.Round(v, 1) : null;
 
+    /// <summary>Said for a reading the sampler left empty without saying why (e.g. the first sample after start).</summary>
+    public const string NoReason = "No reading yet.";
+
+    /// <summary>
+    /// The sampler's notes, plus a plain "unavailable" for any reading it left empty without one: the phone never
+    /// shows a blank it can't explain.
+    /// </summary>
+    private static Dictionary<string, object> Notes(StatusSample s)
+    {
+        var notes = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var (key, note) in s.Notes ?? new Dictionary<string, MetricNote>())
+        {
+            notes[key] = new { state = note.State, reason = note.Reason, fix = note.Fix };
+        }
+
+        Missing(StatusSample.CpuKey, s.Cpu);
+        Missing(StatusSample.GpuKey, s.Gpu);
+        Missing(StatusSample.GpuMemoryKey, s.GpuMemoryUsedMb);
+        Missing(StatusSample.GpuTempKey, s.GpuTemp);
+        Missing(StatusSample.CpuTempKey, s.CpuTemp);
+        return notes;
+
+        void Missing<T>(string key, T? value)
+            where T : struct
+        {
+            if (value is null && !notes.ContainsKey(key))
+            {
+                notes[key] = new { state = MetricNote.UnavailableState, reason = NoReason, fix = (string?)null };
+            }
+        }
+    }
+
     private void Publish()
     {
         lock (_publishLock)
@@ -378,9 +443,13 @@ public sealed class StatusController : IDisposable
                     ramTotalMb = s?.RamTotalMb,
                     gpu = Round(s?.Gpu),
                     gpuMemoryUsedMb = s?.GpuMemoryUsedMb,
+                    gpuMemoryTotalMb = s?.GpuMemoryTotalMb,
+                    gpuSource = s?.GpuSource,
+                    gpuName = s?.GpuName,
                     gpuTemp = Round(s?.GpuTemp),
                     cpuTemp = Round(s?.CpuTemp),
                     cpuTempSource = s?.CpuTempSource,
+                    notes = s is null ? null : Notes(s),
                     obs = obs is null ? null : new { state = obs.State, streaming = obs.Streaming, recording = obs.Recording },
                     streamPilot = s?.StreamPilot,
                     peekAllowed = _settings.PeekAllowed,

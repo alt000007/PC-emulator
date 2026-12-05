@@ -5,7 +5,16 @@
     <string name="pocketpc_pair_intro">On your PC, open PocketPC (tray icon) and click \"Pair new phone…\". Then scan the QR code it shows.</string>
     <string name="pocketpc_scan_qr">Scan QR code</string>
     <string name="pocketpc_scan_prompt">Point the camera at the QR code in PocketPC on your PC</string>
-    <string name="pocketpc_or_code">No camera? Type the PC address and code instead:</string>
+    <string name="pocketpc_scan_photo">Read QR from a photo or screenshot</string>
+    <string name="pocketpc_scan_other_ways">The phone\'s own camera app can scan it too.</string>
+    <string name="pocketpc_or_code">Or type the PC address and code shown in the pairing window:</string>
+    <string name="pocketpc_camera_denied">PocketPC isn\'t allowed to use the camera, so it can\'t scan. Use \"Read QR from a photo or screenshot\", or type the address and code below. To scan, allow the camera in Android Settings > Apps > PocketPC > Permissions.</string>
+    <string name="pocketpc_no_camera">This device has no camera PocketPC can use. Use \"Read QR from a photo or screenshot\", or type the address and code below.</string>
+    <string name="pocketpc_scanner_failed">The QR scanner couldn\'t open (%1$s). Use \"Read QR from a photo or screenshot\", or type the address and code below.</string>
+    <string name="pocketpc_no_picker">No app to pick a picture with is installed. Type the address and code below instead.</string>
+    <string name="pocketpc_photo_reading">Looking for the QR code in the picture…</string>
+    <string name="pocketpc_photo_no_qr">No QR code found in that picture. Try a sharper photo or a screenshot of the PocketPC pairing window, or type the address and code below.</string>
+    <string name="pocketpc_photo_unreadable">That file couldn\'t be opened as a picture.</string>
     <string name="pocketpc_host_hint">PC address, e.g. 192.168.1.20</string>
     <string name="pocketpc_code_hint">Code, e.g. 7K3M-Q9XR-T2HB</string>
     <string name="pocketpc_pair_button">Pair</string>
@@ -80,6 +89,8 @@
     <string name="pocketpc_remote_no_ddc_built_in">Built-in screen: it has no hardware controls (DDC/CI).</string>
     <string name="pocketpc_remote_no_ddc_virtual">Virtual screen: there is nothing to control.</string>
     <string name="pocketpc_remote_ddc_nothing">This screen answers DDC/CI but offers no brightness, contrast or power control.</string>
+    <string name="pocketpc_remote_ddc_retrying">The screen didn\'t answer just now; the PC is asking it again…</string>
+    <string name="pocketpc_remote_not_confirmed">The screen took the command but didn\'t confirm it: %1$s The values shown are what the screen reports.</string>
     <string name="pocketpc_remote_monitor_no_reply">The screen didn\'t accept the last change. Try again; if it keeps failing, check DDC/CI in the screen\'s menu.</string>
     <string name="pocketpc_remote_power_note">Off is the screen\'s own standby: Windows and your programs keep running.</string>
     <string name="pocketpc_remote_power_note_dp">Off is the screen\'s own standby: Windows and your programs keep running. Some DisplayPort screens disappear from Windows while off; if this one does, it comes back when you move the mouse on the PC.</string>
@@ -110,13 +121,28 @@
     <string name="pocketpc_privacy_method_auto">Automatic (best for this screen)</string>
     <string name="pocketpc_privacy_method_off">screen off (standby)</string>
     <string name="pocketpc_privacy_method_dim">dimmed (brightness and contrast 0)</string>
-    <string name="pocketpc_privacy_method_cover">black cover (capture still sees the desktop)</string>
-    <string name="pocketpc_privacy_method_dim_cover">dimmed + black cover</string>
+    <string name="pocketpc_privacy_method_cover">black window (fallback: blocks the view in the room; OBS and other software capture still see the desktop, a hardware capture card sees black)</string>
+    <string name="pocketpc_privacy_method_dim_cover">dimmed + black window (fallback)</string>
     <string name="pocketpc_privacy_method_none">can\'t be hidden</string>
-    <string name="pocketpc_privacy_problem_dropped">This screen disconnected from Windows when turned off, so it\'s dimmed and covered instead (from now on too).</string>
+    <string name="pocketpc_privacy_problem_dropped">This screen disconnected from Windows when turned off, so it\'s dimmed instead (from now on too).</string>
     <string name="pocketpc_privacy_problem_cover_failed">Windows refused the black cover for this screen. Check companion.log on the PC.</string>
-    <string name="pocketpc_privacy_problem_cannot_hide">This screen can\'t be hidden: it has no DDC/CI, and this Windows can\'t hide windows from screen capture (that needs Windows 10 version 2004 or later).</string>
+    <string name="pocketpc_privacy_problem_cannot_hide">Nothing hides this screen automatically: it has no DDC/CI and Windows refused to darken it. Turn on DDC/CI in the screen\'s own menu, or pick the black window under \"Change\" (a fallback: a hardware capture card would see black).</string>
     <string name="pocketpc_privacy_problem_gone">Not connected right now.</string>
+    <string name="pocketpc_privacy_fix">What to do: %1$s</string>
+    <string name="pocketpc_privacy_light_failed">didn\'t work</string>
+    <string name="pocketpc_privacy_light_unavailable">not offered</string>
+    <string name="pocketpc_privacy_light_needs_setup">needs setup</string>
+    <string name="pocketpc_privacy_light_sent">off command sent, not confirmed</string>
+    <string name="pocketpc_privacy_light_confirmed">off (confirmed)</string>
+    <string name="pocketpc_privacy_light_ready">ready</string>
+    <string name="pocketpc_privacy_light_line">%1$s: %2$s</string>
+    <string name="pocketpc_privacy_gamma_level">Darkened to %1$d%% (as dark as Windows allows).</string>
+    <string name="pocketpc_privacy_state_failed">Didn\'t work: %1$s</string>
+    <string name="pocketpc_privacy_state_sent">Sent, not confirmed. %1$s</string>
+    <string name="pocketpc_privacy_state_confirmed">Checked: the screen reports it.</string>
+    <string name="pocketpc_privacy_problem_gamma_refused">Windows refused to darken this screen. Tap \"Change\" to pick another way.</string>
+    <string name="pocketpc_privacy_method_dim_gamma">dimmed + darkened by Windows</string>
+    <string name="pocketpc_privacy_method_gamma">darkened by Windows (gamma: capture still sees the desktop)</string>
     <string name="pocketpc_privacy_drops_note">Turned off once and disconnected from Windows, so \"automatic\" dims and covers it. Choose \"screen off\" to try again.</string>
 
     <!-- Sound -->
@@ -153,6 +179,7 @@
     <string name="pocketpc_sound_apps">Apps</string>
     <string name="pocketpc_sound_no_apps">No app is using sound right now.</string>
     <string name="pocketpc_sound_playing">%1$s ▶</string>
+    <string name="pocketpc_sound_app_on">%1$s (on %2$s)</string>
     <string name="pocketpc_sound_outputs">Outputs</string>
     <string name="pocketpc_sound_room">The room hears this</string>
     <string name="pocketpc_sound_room_auto">The room hears this (automatic guess)</string>
@@ -164,6 +191,9 @@
     <string name="pocketpc_power_keep_awake_off">Off: Windows\' own sleep settings apply.</string>
     <string name="pocketpc_power_keep_awake_forever">On until you switch it off. The screens can still turn off; the PC won\'t sleep.</string>
     <string name="pocketpc_power_keep_awake_until">On until %1$s. The screens can still turn off; the PC won\'t sleep.</string>
+    <string name="pocketpc_power_keep_awake_confirmed">Windows confirmed PocketPC\'s request to stay awake.</string>
+    <string name="pocketpc_power_keep_awake_not_active">Not working: %1$s The PC may still go to sleep.</string>
+    <string name="pocketpc_power_keep_awake_not_active_unknown">Windows didn\'t accept PocketPC\'s request to stay awake. The PC may still go to sleep.</string>
     <string name="pocketpc_power_keep_awake_for">Keep the PC awake for</string>
     <string name="pocketpc_power_30_min">30 minutes</string>
     <string name="pocketpc_power_1_hour">1 hour</string>
@@ -297,6 +327,7 @@
     <string name="pocketpc_remote_err_already_pending">Another power action is already counting down. Cancel it first.</string>
     <string name="pocketpc_remote_err_nothing_pending">Nothing was counting down any more.</string>
     <string name="pocketpc_remote_err_not_applied">Windows didn\'t take the change. Try it at the PC.</string>
+    <string name="pocketpc_remote_err_partly_applied">Only partly done: %1$s Try again, or change it at the PC.</string>
     <string name="pocketpc_remote_err_setting_not_supported">This Windows doesn\'t offer that setting.</string>
     <!-- Remote: status -->
     <string name="pocketpc_status_cpu">CPU</string>
@@ -310,6 +341,16 @@
     <string name="pocketpc_status_temperature">%1$d °C</string>
     <string name="pocketpc_status_ram_value">%1$s of %2$s GB (%3$d%%)</string>
     <string name="pocketpc_status_gpu_memory">%1$s GB video memory</string>
+    <string name="pocketpc_status_gpu_memory_of">%1$s of %2$s GB video memory</string>
+    <string name="pocketpc_status_gpu_source">%1$s, read via %2$s</string>
+    <string name="pocketpc_status_needs_setup">%1$s needs setup: %2$s</string>
+    <string name="pocketpc_status_unavailable">%1$s unavailable: %2$s</string>
+    <string name="pocketpc_status_fix">What to do: %1$s</string>
+    <string name="pocketpc_status_label_cpu">CPU load</string>
+    <string name="pocketpc_status_label_cpu_temp">CPU temperature</string>
+    <string name="pocketpc_status_label_gpu">GPU load</string>
+    <string name="pocketpc_status_label_gpu_memory">GPU memory</string>
+    <string name="pocketpc_status_label_gpu_temp">GPU temperature</string>
     <string name="pocketpc_status_cpu_temp_source">CPU temperature from %1$s.</string>
     <string name="pocketpc_status_cpu_temp_hint">Windows doesn\'t report the CPU temperature. To see it here, keep LibreHardwareMonitor or HWiNFO (with Shared Memory Support on) running on the PC.</string>
     <string name="pocketpc_status_obs_connecting">Connecting…</string>

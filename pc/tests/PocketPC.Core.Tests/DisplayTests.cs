@@ -133,6 +133,83 @@ public sealed class DisplayControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_change_is_only_confirmed_when_the_monitor_reports_it_back()
+    {
+        await _display.StartAsync();
+
+        Assert.True((await Run("display.setBrightness", new { monitor = "mon-a", value = 40 })).IsOk);
+        await _display.FlushAsync();
+        Assert.Equal("confirmed", MonitorJson("mon-a").GetProperty("verified").GetString());
+
+        // The monitor says "OK" to the write but doesn't change: the phone shows what it really is, and why.
+        _backend.IgnoreWrites.Add("mon-a");
+        Assert.True((await Run("display.setBrightness", new { monitor = "mon-a", value = 10 })).IsOk);
+        await _display.FlushAsync();
+        var monitor = MonitorJson("mon-a");
+        Assert.Equal("not_confirmed", monitor.GetProperty("verified").GetString());
+        Assert.Contains("brightness reads 40, not 10", monitor.GetProperty("verifyDetail").GetString(), StringComparison.Ordinal);
+        Assert.Equal(40, monitor.GetProperty("brightness").GetInt32()); // what the monitor says, not what was asked
+
+        // A monitor that doesn't answer at all isn't "confirmed" either.
+        _backend.IgnoreWrites.Clear();
+        _backend.Silent.Add("mon-a");
+        Assert.True((await Run("display.setContrast", new { monitor = "mon-a", value = 30 })).IsOk);
+        await _display.FlushAsync();
+        monitor = MonitorJson("mon-a");
+        Assert.Equal("not_confirmed", monitor.GetProperty("verified").GetString());
+        Assert.Contains("no answer when asked for contrast", monitor.GetProperty("verifyDetail").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_monitor_that_did_not_answer_DDC_CI_is_asked_again_and_appears_when_it_does()
+    {
+        var devices = new DeviceStore(Path.Combine(_dir.Paths.Root, "retry-devices.json"));
+        using var remote = new RemoteControl(devices, new CommandLog(Path.Combine(_dir.Paths.Root, "retry-log.txt")));
+        var delay = TimeSpan.FromMilliseconds(150);
+        using var display = new DisplayController(_backend, remote, writeGap: TimeSpan.FromMilliseconds(5), ddcRetryDelays: [delay, delay, delay]);
+        JsonElement Msi() => remote.State.Snapshot()[DisplayController.Section].GetProperty("monitors").EnumerateArray()
+            .Single(m => m.GetProperty("id").GetString() == "mon-c");
+
+        await display.StartAsync();
+        Assert.False(Msi().GetProperty("ddc").GetBoolean());
+        Assert.True(Msi().GetProperty("ddcRetrying").GetBoolean()); // the phone says "asking again…", not "no DDC/CI"
+        var scans = _backend.Scans;
+
+        // It answers on the next try (it was waking up, or the GPU driver was busy).
+        _backend.Monitors[2] = _backend.Monitors[2] with { Ddc = true, NoDdcReason = null, Brightness = new VcpReading(50, 100) };
+        for (var i = 0; i < 200 && !Msi().GetProperty("ddc").GetBoolean(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(Msi().GetProperty("ddc").GetBoolean());
+        Assert.False(Msi().GetProperty("ddcRetrying").GetBoolean());
+        Assert.Equal(50, Msi().GetProperty("brightness").GetInt32());
+        await Task.Delay(delay * 3);
+        Assert.Equal(scans + 1, _backend.Scans); // nothing left to ask: no more scans
+    }
+
+    [Fact]
+    public async Task A_monitor_that_never_answers_is_asked_a_few_times_then_left_alone()
+    {
+        var devices = new DeviceStore(Path.Combine(_dir.Paths.Root, "retry-devices.json"));
+        using var remote = new RemoteControl(devices, new CommandLog(Path.Combine(_dir.Paths.Root, "retry-log.txt")));
+        var delay = TimeSpan.FromMilliseconds(40);
+        using var display = new DisplayController(_backend, remote, writeGap: TimeSpan.FromMilliseconds(5), ddcRetryDelays: [delay, delay]);
+
+        await display.StartAsync();
+        var scans = _backend.Scans;
+        await Task.Delay(TimeSpan.FromMilliseconds(600));
+
+        Assert.Equal(scans + 2, _backend.Scans);
+        var msi = remote.State.Snapshot()[DisplayController.Section].GetProperty("monitors").EnumerateArray()
+            .Single(m => m.GetProperty("id").GetString() == "mon-c");
+        Assert.False(msi.GetProperty("ddc").GetBoolean());
+        Assert.False(msi.GetProperty("ddcRetrying").GetBoolean()); // final: the phone shows the reason and the fix
+        Assert.Equal("no_handle", msi.GetProperty("noDdcReason").GetString());
+    }
+
+    [Fact]
     public async Task Brightness_is_converted_to_the_monitors_own_scale()
     {
         await _display.StartAsync();

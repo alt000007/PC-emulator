@@ -24,7 +24,18 @@ internal sealed class FakePowerBackend : IPowerBackend
     /// <summary>Runs while the action is "executing" (sleep only returns once the PC wakes up).</summary>
     public Action? During { get; set; }
 
-    public void SetKeepAwake(bool on) => KeepAwake = on;
+    /// <summary>Why Windows refuses PocketPC's power request (null: it takes it).</summary>
+    public string? KeepAwakeRefusal { get; set; }
+
+    private bool _awake;
+
+    public void SetKeepAwake(bool on)
+    {
+        KeepAwake = on;
+        _awake = on && KeepAwakeRefusal is null;
+    }
+
+    KeepAwakeStatus? IPowerBackend.KeepAwake => new(KeepAwake, _awake, _awake == KeepAwake ? null : KeepAwakeRefusal);
 
     public bool Execute(PowerAction action)
     {
@@ -130,6 +141,35 @@ public sealed class PowerTests : IDisposable
         Assert.False(_backend.KeepAwake);
         Assert.False(Section.GetProperty("keepAwake").GetProperty("on").GetBoolean());
         Assert.Contains("PC (timer) | - | power.keepAwake | off (timer ended)", Log);
+    }
+
+    [Fact]
+    public async Task Keep_awake_tells_the_phone_Windows_took_the_request()
+    {
+        Assert.True((await Run("power.keepAwake", new { on = true })).IsOk);
+        var awake = Section.GetProperty("keepAwake");
+        Assert.True(awake.GetProperty("on").GetBoolean());
+        Assert.True(awake.GetProperty("active").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, awake.GetProperty("problem").ValueKind);
+
+        Assert.True((await Run("power.keepAwake", new { on = false })).IsOk);
+        Assert.False(Section.GetProperty("keepAwake").GetProperty("active").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Keep_awake_that_Windows_refused_is_a_failure_with_the_reason_not_an_OK()
+    {
+        _backend.KeepAwakeRefusal = "Windows refused PocketPC's power request (error 5).";
+
+        var reply = await Run("power.keepAwake", new { on = true });
+
+        Assert.False(reply.IsOk);
+        Assert.Equal("not_applied", reply.Error);
+        Assert.Equal(_backend.KeepAwakeRefusal, reply.Detail);
+        var awake = Section.GetProperty("keepAwake");
+        Assert.True(awake.GetProperty("on").GetBoolean()); // still wanted: retried on the next start
+        Assert.False(awake.GetProperty("active").GetBoolean());
+        Assert.Equal(_backend.KeepAwakeRefusal, awake.GetProperty("problem").GetString());
     }
 
     [Fact]

@@ -15,11 +15,16 @@ public sealed record PrivacyOutcome(bool Changed, IReadOnlyList<string> NotResto
 /// still sees the real desktop. Publishes the <c>privacy</c> section and handles <c>privacy.*</c> commands.
 /// <list type="bullet">
 /// <item>Each monitor gets the best method it supports (<see cref="Resolve"/>): its own standby over DDC/CI, else
-/// brightness and contrast 0 plus a capture-hidden black window, else just that window.</item>
-/// <item>Before changing anything, the values to restore are saved to privacy.json. Turning it off puts them back
-/// exactly (in the monitor's own scale). If the PC or PocketPC restarts meanwhile, privacy mode stays on.</item>
+/// brightness and contrast 0 over DDC/CI plus software (gamma) dimming, else whichever of those two works. The black
+/// cover window is never picked automatically: it's a fallback you choose per monitor.</item>
+/// <item>Before changing anything, the values to restore are saved to privacy.json (including the display's gamma
+/// ramp). Turning it off puts them back exactly. If the PC or PocketPC restarts meanwhile, privacy mode stays on.</item>
+/// <item>Verify, never assume: every monitor has a <c>state</c>: "confirmed" only when the change was read back
+/// (DDC/CI values, the gamma ramp, the cover window's capture exclusion), "sent_not_confirmed" when the monitor
+/// can't say (e.g. it doesn't answer in standby), "failed" otherwise.</item>
 /// <item>While on: Windows keeps the signal on (no blanking, screensaver, lock or sleep), phone screen controls wait,
-/// and a watchdog re-applies the method if a monitor wakes up or changes by itself. Display changes re-apply too.</item>
+/// and a watchdog re-applies the method if a monitor wakes up or changes by itself (DDC/CI every 30 s, the gamma ramp
+/// every 5 s). Display changes re-apply too.</item>
 /// </list>
 /// <item>Sound: by default the outputs the room hears are muted and kept muted (<see cref="IRoomSound"/>); turning
 /// privacy mode off unmutes what wasn't muted before.</item>
@@ -31,7 +36,17 @@ public sealed class PrivacyController : IDisposable
     public const string Section = "privacy";
     public const string LockOwner = "privacy";
 
+    public const string Confirmed = "confirmed";
+    public const string SentNotConfirmed = "sent_not_confirmed";
+    public const string FailedState = "failed";
+
     public static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>The gamma ramp is cheap to read back, so it's checked more often than DDC/CI.</summary>
+    public static readonly TimeSpan GammaCheckInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>After turning on, the monitors are asked once this soon (instead of waiting for the watchdog).</summary>
+    public static readonly TimeSpan FirstCheckDelay = TimeSpan.FromSeconds(4);
 
     /// <summary>A monitor that vanishes this soon after being turned off is one that disconnects when off.</summary>
     public static readonly TimeSpan DropWindow = TimeSpan.FromSeconds(90);
@@ -40,7 +55,10 @@ public sealed class PrivacyController : IDisposable
     private const string SoundProblemKey = "#sound";
 
     private static readonly PrivacyMethod[] Choices =
-        [PrivacyMethod.Auto, PrivacyMethod.Off, PrivacyMethod.Dim, PrivacyMethod.Cover, PrivacyMethod.DimCover];
+    [
+        PrivacyMethod.Auto, PrivacyMethod.Off, PrivacyMethod.DimGamma, PrivacyMethod.Dim, PrivacyMethod.Gamma,
+        PrivacyMethod.Cover, PrivacyMethod.DimCover,
+    ];
 
     private readonly DisplayController _display;
     private readonly IPrivacyBackend _backend;
@@ -53,7 +71,12 @@ public sealed class PrivacyController : IDisposable
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, string> _problems = new(StringComparer.Ordinal);
+
+    // Per monitor, per part ("ddc", "gamma", "cover", "none"): the last check. Combined (worst wins) for the phone.
+    private readonly Dictionary<string, Dictionary<string, (string State, string Detail)>> _checks = new(StringComparer.Ordinal);
     private ITimer? _watchdog;
+    private ITimer? _gammaCheck;
+    private ITimer? _firstCheck;
     private IReadOnlyList<string> _notRestored = [];
     private bool _disposed;
 
@@ -129,12 +152,25 @@ public sealed class PrivacyController : IDisposable
     /// <summary>The key combination that ends privacy mode at the PC.</summary>
     public string ExitHotkey => _backend.ExitHotkey;
 
+    /// <summary>Each monitor's verified state while privacy mode is on (self-check): id → (state, detail).</summary>
+    public IReadOnlyDictionary<string, (string State, string Detail)> Verified
+    {
+        get
+        {
+            lock (_checks)
+            {
+                return _checks.Where(c => c.Value.Count > 0).ToDictionary(
+                    c => c.Key,
+                    c => c.Value.Values.Aggregate(Combine),
+                    StringComparer.Ordinal);
+            }
+        }
+    }
+
     /// <summary>The method a monitor gets with its current choice (what "auto" means for it).</summary>
     public PrivacyMethod Resolve(MonitorScan monitor)
     {
-        var canOff = monitor.Ddc && monitor.PowerOffValue is not null;
-        var canDim = monitor.Ddc && monitor.Brightness is not null;
-        var canCover = _backend.CoverSupported;
+        var (canOff, canDim, canGamma, canCover) = Capabilities(monitor);
 
         switch (_store.ChoiceFor(monitor.Id))
         {
@@ -142,6 +178,10 @@ public sealed class PrivacyController : IDisposable
                 return PrivacyMethod.Off;
             case PrivacyMethod.Dim when canDim:
                 return PrivacyMethod.Dim;
+            case PrivacyMethod.Gamma when canGamma:
+                return PrivacyMethod.Gamma;
+            case PrivacyMethod.DimGamma when canDim && canGamma:
+                return PrivacyMethod.DimGamma;
             case PrivacyMethod.Cover when canCover:
                 return PrivacyMethod.Cover;
             case PrivacyMethod.DimCover when canDim && canCover:
@@ -149,13 +189,14 @@ public sealed class PrivacyController : IDisposable
         }
 
         // Auto. Standby is the darkest and simplest, but DisplayPort monitors often disconnect from Windows when
-        // they go to standby (Windows then moves your windows), so those are dimmed and covered instead.
+        // they go to standby (Windows then moves your windows), so those are dimmed instead. The cover window is
+        // never chosen here.
         if (canOff && monitor.Connection != "DisplayPort" && !_store.DropsWhenOff.Contains(monitor.Id))
         {
             return PrivacyMethod.Off;
         }
 
-        return FallbackFor(canDim);
+        return FallbackFor(canDim, canGamma);
     }
 
     /// <summary>Turns privacy mode on or off. <paramref name="source"/> is who asked (a phone's name, "tray"…).</summary>
@@ -210,10 +251,12 @@ public sealed class PrivacyController : IDisposable
         }
 
         _watchdog?.Dispose();
+        _gammaCheck?.Dispose();
+        _firstCheck?.Dispose();
     }
 
-    /// <summary>One watchdog round now (tests; the timer calls this every 30 s while privacy mode is on).</summary>
-    internal async Task WatchdogTickAsync()
+    /// <summary>One watchdog round now (tests and the self-check; the timer calls this every 30 s while privacy mode is on).</summary>
+    public async Task WatchdogTickAsync()
     {
         await _gate.WaitAsync();
         try
@@ -221,6 +264,41 @@ public sealed class PrivacyController : IDisposable
             if (_store.Active is { } session)
             {
                 await EnforceAsync(session, fresh: true);
+                Publish();
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>One gamma check now (tests; the timer calls this every 5 s while a monitor is dimmed in software).</summary>
+    internal async Task GammaCheckNowAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (_store.Active is not { } session)
+            {
+                return;
+            }
+
+            var current = _display.Monitors.ToDictionary(m => m.Id, StringComparer.Ordinal);
+            var changed = false;
+            foreach (var (id, saved) in session.Monitors)
+            {
+                if (saved.Method is not (PrivacyMethod.Gamma or PrivacyMethod.DimGamma) || !current.TryGetValue(id, out var monitor))
+                {
+                    continue;
+                }
+
+                var gamma = EnforceGamma(monitor, saved);
+                changed |= SetCheck(id, "gamma", gamma);
+            }
+
+            if (changed)
+            {
                 Publish();
             }
         }
@@ -238,21 +316,29 @@ public sealed class PrivacyController : IDisposable
         await _display.FlushAsync();
     }
 
-    private PrivacyMethod FallbackFor(bool canDim) =>
-        canDim && _backend.CoverSupported ? PrivacyMethod.DimCover
+    private (bool CanOff, bool CanDim, bool CanGamma, bool CanCover) Capabilities(MonitorScan m) =>
+    (
+        m.Ddc && m.PowerOffValue is not null,
+        m.Ddc && m.Brightness is not null,
+        _backend.GammaSupported && !string.IsNullOrEmpty(m.GdiDevice),
+        _backend.CoverSupported
+    );
+
+    private static PrivacyMethod FallbackFor(bool canDim, bool canGamma) =>
+        canDim && canGamma ? PrivacyMethod.DimGamma
         : canDim ? PrivacyMethod.Dim
-        : _backend.CoverSupported ? PrivacyMethod.Cover
+        : canGamma ? PrivacyMethod.Gamma
         : PrivacyMethod.None;
 
     private List<PrivacyMethod> AvailableChoices(MonitorScan m)
     {
-        var canOff = m.Ddc && m.PowerOffValue is not null;
-        var canDim = m.Ddc && m.Brightness is not null;
-        var canCover = _backend.CoverSupported;
+        var (canOff, canDim, canGamma, canCover) = Capabilities(m);
         return Choices.Where(c => c switch
         {
             PrivacyMethod.Off => canOff,
             PrivacyMethod.Dim => canDim,
+            PrivacyMethod.Gamma => canGamma,
+            PrivacyMethod.DimGamma => canDim && canGamma,
             PrivacyMethod.Cover => canCover,
             PrivacyMethod.DimCover => canDim && canCover,
             _ => true,
@@ -297,6 +383,7 @@ public sealed class PrivacyController : IDisposable
         }
 
         _problems.Clear();
+        ClearChecks(null);
         _notRestored = [];
         _backend.SetActive(true);
         await EnforceAsync(session, fresh: false);
@@ -311,6 +398,8 @@ public sealed class PrivacyController : IDisposable
         }
 
         StartWatchdog();
+        _firstCheck?.Dispose();
+        _firstCheck = _time.CreateTimer(_ => _ = WatchdogSafeAsync(), null, FirstCheckDelay, Timeout.InfiniteTimeSpan);
         Publish();
 
         _logger.LogInformation("Privacy mode on ({Source}): {Methods}", source,
@@ -328,14 +417,14 @@ public sealed class PrivacyController : IDisposable
         StopWatchdog();
         _backend.HideCovers();
 
-        var current = _display.Monitors.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var current = _display.Monitors.ToDictionary(m => m.Id, StringComparer.Ordinal);
         var notRestored = new List<string>();
         foreach (var (id, saved) in session.Monitors)
         {
-            if (!current.Contains(id))
+            if (!current.TryGetValue(id, out var monitor))
             {
-                // A covered monitor needs nothing back; one we changed over DDC/CI does.
-                if (saved.Method is PrivacyMethod.Off or PrivacyMethod.Dim or PrivacyMethod.DimCover)
+                // A covered monitor needs nothing back; one we changed over DDC/CI or in software does.
+                if (saved.Method is PrivacyMethod.Off or PrivacyMethod.Dim or PrivacyMethod.DimCover or PrivacyMethod.Gamma or PrivacyMethod.DimGamma)
                 {
                     notRestored.Add(saved.Name);
                 }
@@ -343,7 +432,10 @@ public sealed class PrivacyController : IDisposable
                 continue;
             }
 
-            Restore(id, saved);
+            if (!Restore(monitor, saved))
+            {
+                notRestored.Add(saved.Name);
+            }
         }
 
         await _display.FlushAsync();
@@ -355,17 +447,32 @@ public sealed class PrivacyController : IDisposable
         _store.Active = null;
         _store.Save();
         _problems.Clear();
+        ClearChecks(null);
         _notRestored = notRestored;
         Publish();
 
         _logger.LogInformation("Privacy mode off ({Source}){NotRestored}", source,
-            notRestored.Count == 0 ? "" : "; not connected, so not restored: " + string.Join(", ", notRestored));
+            notRestored.Count == 0 ? "" : "; not restored: " + string.Join(", ", notRestored));
         return new PrivacyOutcome(true, notRestored);
     }
 
     private async Task<SavedMonitor> SnapshotAsync(MonitorScan monitor)
     {
         var levels = await _display.ReadLevelsAsync(monitor.Id);
+        var (_, canDim, canGamma, _) = Capabilities(monitor);
+        string? ramp = null;
+        if (canGamma)
+        {
+            try
+            {
+                ramp = _backend.ReadGamma(monitor.GdiDevice!) is { } original ? GammaRamp.ToBase64(original) : null;
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e, "Reading the gamma ramp of {Monitor} failed", monitor.Name);
+            }
+        }
+
         return new SavedMonitor
         {
             Name = monitor.Name,
@@ -373,20 +480,23 @@ public sealed class PrivacyController : IDisposable
             Brightness = levels.Brightness,
             Contrast = levels.Contrast,
             On = levels.On,
-            CanDim = monitor.Ddc && monitor.Brightness is not null,
+            CanDim = canDim,
+            CanGamma = canGamma,
+            GammaRamp = ramp,
             AppliedAt = _time.GetLocalNow(),
         };
     }
 
-    /// <summary>Puts one monitor back as it was (the cover is handled for all monitors at once).</summary>
-    private void Restore(string id, SavedMonitor saved)
+    /// <summary>Puts one monitor back as it was (the cover is handled for all monitors at once). False when it couldn't.</summary>
+    private bool Restore(MonitorScan monitor, SavedMonitor saved)
     {
+        var id = monitor.Id;
         switch (saved.Method)
         {
             case PrivacyMethod.Off when saved.On != false:
                 _display.Apply(id, MccsCapabilities.PowerMode, MccsCapabilities.PowerOn);
                 break;
-            case PrivacyMethod.Dim or PrivacyMethod.DimCover:
+            case PrivacyMethod.Dim or PrivacyMethod.DimCover or PrivacyMethod.DimGamma:
                 if (saved.Brightness is { } brightness)
                 {
                     _display.Apply(id, MccsCapabilities.Brightness, brightness);
@@ -399,16 +509,24 @@ public sealed class PrivacyController : IDisposable
 
                 break;
         }
+
+        if (saved.Method is PrivacyMethod.Gamma or PrivacyMethod.DimGamma)
+        {
+            return RestoreGamma(monitor, saved);
+        }
+
+        return true;
     }
 
     /// <summary>
-    /// Makes every monitor match its method. <paramref name="fresh"/> asks the monitors (watchdog); otherwise the
-    /// last known values are used (right after turning on, or after a scan that just read them).
+    /// Makes every monitor match its method. <paramref name="fresh"/> asks the monitors (watchdog, first check);
+    /// otherwise the last known values are used (right after turning on, or after a scan that just read them).
     /// </summary>
     private async Task EnforceAsync(PrivacySession session, bool fresh)
     {
         var current = _display.Monitors.ToDictionary(m => m.Id, StringComparer.Ordinal);
         var covers = new List<CoverArea>();
+        var anyGamma = false;
 
         foreach (var (id, saved) in session.Monitors)
         {
@@ -418,6 +536,7 @@ public sealed class PrivacyController : IDisposable
             }
 
             var known = _display.KnownLevels(id);
+            var hadDdcCheck = CheckOf(id, "ddc") is { State: Confirmed };
             switch (saved.Method)
             {
                 case PrivacyMethod.Off when saved.On != false:
@@ -425,9 +544,10 @@ public sealed class PrivacyController : IDisposable
                     // A monitor in standby often doesn't answer. When asking it, only a clear "I'm on" counts as woken
                     // up; otherwise anything but a known "off" gets the off command (sending it twice is harmless).
                     bool needsOff;
+                    uint? power = null;
                     if (fresh)
                     {
-                        var power = await _display.ReadAsync(id, MccsCapabilities.PowerMode);
+                        power = await _display.ReadAsync(id, MccsCapabilities.PowerMode);
                         needsOff = power == MccsCapabilities.PowerOn;
                     }
                     else
@@ -445,29 +565,81 @@ public sealed class PrivacyController : IDisposable
                         _display.Apply(id, MccsCapabilities.PowerMode, monitor.PowerOffValue ?? MccsCapabilities.PowerStandby);
                     }
 
+                    if (fresh)
+                    {
+                        SetCheck(id, "ddc", power is null
+                            ? (SentNotConfirmed, "Standby sent over DDC/CI. The monitor doesn't answer while in standby, so PocketPC can't confirm it's off; check it yourself.")
+                            : power == MccsCapabilities.PowerOn
+                                ? (SentNotConfirmed, "It was on again; standby sent again.")
+                                : (Confirmed, $"The monitor reports standby over DDC/CI (D6 = {power})."));
+                    }
+                    else if (needsOff || !hadDdcCheck)
+                    {
+                        SetCheck(id, "ddc", (SentNotConfirmed, "Standby sent over DDC/CI; checking in a few seconds."));
+                    }
+
                     break;
                 }
 
-                case PrivacyMethod.Dim or PrivacyMethod.DimCover:
+                case PrivacyMethod.Off:
+                    SetCheck(id, "ddc", (Confirmed, "It was already off before privacy mode; left off."));
+                    break;
+
+                case PrivacyMethod.Dim or PrivacyMethod.DimCover or PrivacyMethod.DimGamma:
+                {
+                    uint? brightness = null, contrast = null;
+                    var sent = false;
                     if (saved.Brightness is not null)
                     {
-                        var brightness = fresh ? await _display.ReadAsync(id, MccsCapabilities.Brightness) : known.Brightness;
+                        brightness = fresh ? await _display.ReadAsync(id, MccsCapabilities.Brightness) : known.Brightness;
                         if (brightness is null or > 0)
                         {
                             _display.Apply(id, MccsCapabilities.Brightness, 0);
+                            sent = true;
                         }
                     }
 
                     if (saved.Contrast is not null)
                     {
-                        var contrast = fresh ? await _display.ReadAsync(id, MccsCapabilities.Contrast) : known.Contrast;
+                        contrast = fresh ? await _display.ReadAsync(id, MccsCapabilities.Contrast) : known.Contrast;
                         if (contrast is null or > 0)
                         {
                             _display.Apply(id, MccsCapabilities.Contrast, 0);
+                            sent = true;
                         }
                     }
 
+                    if (fresh)
+                    {
+                        var dimmed = brightness == 0 && (saved.Contrast is null || contrast == 0);
+                        SetCheck(id, "ddc", dimmed
+                            ? (Confirmed, "The monitor reports brightness 0" + (saved.Contrast is null ? " over DDC/CI." : " and contrast 0 over DDC/CI."))
+                            : brightness is null
+                                ? (SentNotConfirmed, "Brightness 0 sent over DDC/CI, but the monitor didn't answer when asked.")
+                                : (SentNotConfirmed, $"The monitor still reported brightness {brightness}; 0 sent again."));
+                    }
+                    else if (sent || !hadDdcCheck)
+                    {
+                        SetCheck(id, "ddc", (SentNotConfirmed, "Brightness and contrast 0 sent over DDC/CI; checking in a few seconds."));
+                    }
+
                     break;
+                }
+            }
+
+            if (saved.Method is PrivacyMethod.Gamma or PrivacyMethod.DimGamma)
+            {
+                anyGamma = true;
+                var gamma = EnforceGamma(monitor, saved);
+                SetCheck(id, "gamma", gamma);
+                if (gamma.State == FailedState)
+                {
+                    _problems[id] = "gamma_refused";
+                }
+                else if (_problems.GetValueOrDefault(id) == "gamma_refused")
+                {
+                    _problems.Remove(id);
+                }
             }
 
             if (saved.Method is PrivacyMethod.Cover or PrivacyMethod.DimCover)
@@ -478,6 +650,7 @@ public sealed class PrivacyController : IDisposable
             if (saved.Method == PrivacyMethod.None)
             {
                 _problems[id] = "cannot_hide";
+                SetCheck(id, "none", (FailedState, "No DDC/CI and software dimming isn't possible here, so \"auto\" has nothing it may use. You can choose the black cover window for this monitor."));
             }
         }
 
@@ -492,10 +665,166 @@ public sealed class PrivacyController : IDisposable
         }
         else
         {
-            foreach (var failed in _backend.ShowCovers(covers))
+            var failed = _backend.ShowCovers(covers).ToHashSet(StringComparer.Ordinal);
+            foreach (var cover in covers)
             {
-                _problems[failed] = "cover_failed";
-                _logger.LogWarning("Privacy mode: couldn't cover monitor {Monitor}", failed);
+                if (failed.Contains(cover.MonitorId))
+                {
+                    _problems[cover.MonitorId] = "cover_failed";
+                    _logger.LogWarning("Privacy mode: couldn't cover monitor {Monitor}", cover.MonitorId);
+                    SetCheck(cover.MonitorId, "cover", (FailedState, "The black cover window couldn't be shown (or Windows wouldn't hide it from screen capture, so it wasn't shown)."));
+                }
+                else
+                {
+                    SetCheck(cover.MonitorId, "cover", (Confirmed, "Black cover window shown (a fallback). Windows hides it from software capture (OBS, Sunshine, screenshots see the desktop); a hardware capture card sees black."));
+                }
+            }
+        }
+
+        if (anyGamma)
+        {
+            _gammaCheck ??= _time.CreateTimer(_ => _ = GammaCheckSafeAsync(), null, GammaCheckInterval, GammaCheckInterval);
+        }
+        else
+        {
+            _gammaCheck?.Dispose();
+            _gammaCheck = null;
+        }
+    }
+
+    /// <summary>
+    /// Dims one display through its gamma ramp: keeps the level already applied if the ramp still reads back that way,
+    /// else tries <see cref="GammaRamp.Levels"/> from the darkest and keeps the first Windows accepts and reads back.
+    /// </summary>
+    private (string State, string Detail) EnforceGamma(MonitorScan monitor, SavedMonitor saved)
+    {
+        if (string.IsNullOrEmpty(monitor.GdiDevice) || !_backend.GammaSupported)
+        {
+            return (FailedState, "Software dimming isn't available for this monitor.");
+        }
+
+        var gdi = monitor.GdiDevice;
+        try
+        {
+            var original = GammaRamp.FromBase64(saved.GammaRamp) ?? GammaRamp.Identity();
+            if (saved.GammaLevel is { } level && GammaRamp.Matches(_backend.ReadGamma(gdi), GammaRamp.Scale(original, level)))
+            {
+                return (Confirmed, GammaDetail(level));
+            }
+
+            if (saved.GammaLevel is not null)
+            {
+                _logger.LogInformation("Privacy mode: the software dimming of {Monitor} was undone (display change, another app); applying it again", saved.Name);
+            }
+
+            foreach (var candidate in GammaRamp.Levels)
+            {
+                var ramp = GammaRamp.Scale(original, candidate);
+                if (!_backend.WriteGamma(gdi, ramp))
+                {
+                    continue; // refused: Windows limits how far a ramp may go
+                }
+
+                if (GammaRamp.Matches(_backend.ReadGamma(gdi), ramp))
+                {
+                    if (saved.GammaLevel != candidate)
+                    {
+                        saved.GammaLevel = candidate;
+                        _store.Save();
+                        _logger.LogInformation("Privacy mode: {Monitor} dimmed in software to {Level:P0} (the darkest Windows accepted)", saved.Name, candidate);
+                    }
+
+                    return (Confirmed, GammaDetail(candidate));
+                }
+            }
+
+            _backend.WriteGamma(gdi, original);
+            return (FailedState, "Windows refused every software dimming level for this monitor (or the driver ignored it).");
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Privacy mode: software dimming of {Monitor} failed", saved.Name);
+            return (FailedState, "Software dimming failed: " + e.Message);
+        }
+    }
+
+    private static string GammaDetail(double level) => level <= 0
+        ? "Dimmed in software to black (read back from the graphics driver). Screen capture still sees the normal desktop."
+        : $"Dimmed in software to {level:P0} of normal brightness, the darkest Windows allows (read back from the graphics driver). Screen capture still sees the normal desktop.";
+
+    private bool RestoreGamma(MonitorScan monitor, SavedMonitor saved)
+    {
+        if (string.IsNullOrEmpty(monitor.GdiDevice))
+        {
+            return false;
+        }
+
+        try
+        {
+            var original = GammaRamp.FromBase64(saved.GammaRamp) ?? GammaRamp.Identity();
+            var ok = _backend.WriteGamma(monitor.GdiDevice, original) && GammaRamp.Matches(_backend.ReadGamma(monitor.GdiDevice), original);
+            if (!ok)
+            {
+                _logger.LogWarning("Privacy mode: the gamma ramp of {Monitor} couldn't be put back", saved.Name);
+            }
+
+            return ok;
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Privacy mode: putting the gamma ramp of {Monitor} back failed", saved.Name);
+            return false;
+        }
+    }
+
+    private static (string State, string Detail) Combine((string State, string Detail) a, (string State, string Detail) b)
+    {
+        static int Rank(string s) => s == Confirmed ? 2 : s == SentNotConfirmed ? 1 : 0;
+        var state = Rank(a.State) <= Rank(b.State) ? a.State : b.State;
+        return (state, a.Detail + " " + b.Detail);
+    }
+
+    /// <summary>Records one part's check. True when it changed.</summary>
+    private bool SetCheck(string id, string part, (string State, string Detail) result)
+    {
+        lock (_checks)
+        {
+            if (!_checks.TryGetValue(id, out var parts))
+            {
+                parts = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+                _checks[id] = parts;
+            }
+
+            if (parts.TryGetValue(part, out var before) && before == result)
+            {
+                return false;
+            }
+
+            parts[part] = result;
+            return true;
+        }
+    }
+
+    private (string State, string Detail)? CheckOf(string id, string part)
+    {
+        lock (_checks)
+        {
+            return _checks.TryGetValue(id, out var parts) && parts.TryGetValue(part, out var r) ? r : null;
+        }
+    }
+
+    /// <summary>Forgets the checks of one monitor (its method changed), or of all when <paramref name="id"/> is null.</summary>
+    private void ClearChecks(string? id)
+    {
+        lock (_checks)
+        {
+            if (id is null)
+            {
+                _checks.Clear();
+            }
+            else
+            {
+                _checks.Remove(id);
             }
         }
     }
@@ -616,10 +945,11 @@ public sealed class PrivacyController : IDisposable
                     && _store.ChoiceFor(id) == PrivacyMethod.Auto && _store.DropsWhenOff.Add(id))
                 {
                     // It went away right after standby: it's a monitor that disconnects when off. From now on "auto"
-                    // dims and covers it instead; this session too, once it's back (moving the mouse wakes it).
-                    saved.Method = FallbackFor(saved.CanDim);
+                    // dims it instead; this session too, once it's back (moving the mouse wakes it).
+                    saved.Method = FallbackFor(saved.CanDim, saved.CanGamma);
+                    ClearChecks(id);
                     _problems[id] = "dropped_when_off";
-                    _logger.LogWarning("Privacy mode: {Monitor} disconnected when turned off; it will be dimmed and covered instead", saved.Name);
+                    _logger.LogWarning("Privacy mode: {Monitor} disconnected when turned off; it will be dimmed instead", saved.Name);
                     _commands.LogLocal("automatic", "privacy.method", $"{saved.Name} disconnects when off; using {saved.Method}");
                 }
             }
@@ -662,6 +992,10 @@ public sealed class PrivacyController : IDisposable
     {
         _watchdog?.Dispose();
         _watchdog = null;
+        _gammaCheck?.Dispose();
+        _gammaCheck = null;
+        _firstCheck?.Dispose();
+        _firstCheck = null;
     }
 
     private async Task WatchdogSafeAsync()
@@ -673,6 +1007,18 @@ public sealed class PrivacyController : IDisposable
         catch (Exception e)
         {
             _logger.LogError(e, "Privacy mode watchdog failed");
+        }
+    }
+
+    private async Task GammaCheckSafeAsync()
+    {
+        try
+        {
+            await GammaCheckNowAsync();
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Privacy mode gamma check failed");
         }
     }
 
@@ -714,10 +1060,11 @@ public sealed class PrivacyController : IDisposable
                 var next = Resolve(monitor);
                 if (next != saved.Method)
                 {
-                    Restore(monitorId, saved);
+                    Restore(monitor, saved);
                     saved.Method = next;
                     saved.AppliedAt = _time.GetLocalNow();
                     _problems.Remove(monitorId);
+                    ClearChecks(monitorId);
                     await EnforceAsync(session, fresh: false);
                 }
             }
@@ -802,11 +1149,13 @@ public sealed class PrivacyController : IDisposable
 
     // ---- Section ----
 
-    private static string MethodName(PrivacyMethod method) => method switch
+    public static string MethodName(PrivacyMethod method) => method switch
     {
         PrivacyMethod.Auto => "auto",
         PrivacyMethod.Off => "off",
         PrivacyMethod.Dim => "dim",
+        PrivacyMethod.Gamma => "gamma",
+        PrivacyMethod.DimGamma => "dimGamma",
         PrivacyMethod.Cover => "cover",
         PrivacyMethod.DimCover => "dimCover",
         _ => "none",
@@ -825,13 +1174,29 @@ public sealed class PrivacyController : IDisposable
         }
     }
 
+    private IReadOnlyList<LightingAppStatus> LightingStatus()
+    {
+        try
+        {
+            return _lighting?.Status ?? [];
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Reading the lighting apps' state failed");
+            return [];
+        }
+    }
+
     private void Publish()
     {
         var session = _store.Active;
         var current = _display.Monitors;
+        var verified = Verified;
         var monitors = current.Select(m =>
         {
-            var applied = session is not null && session.Monitors.TryGetValue(m.Id, out var saved) ? saved.Method : (PrivacyMethod?)null;
+            SavedMonitor? saved = null;
+            var applied = session is not null && session.Monitors.TryGetValue(m.Id, out saved) ? saved.Method : (PrivacyMethod?)null;
+            var check = verified.TryGetValue(m.Id, out var v) ? v : ((string State, string Detail)?)null;
             return new
             {
                 id = m.Id,
@@ -841,6 +1206,9 @@ public sealed class PrivacyController : IDisposable
                 available = AvailableChoices(m).Select(MethodName).ToList(),
                 dropsWhenOff = _store.DropsWhenOff.Contains(m.Id),
                 problem = _problems.GetValueOrDefault(m.Id),
+                state = session is null ? null : check?.State ?? SentNotConfirmed,
+                stateDetail = session is null ? null : check?.Detail,
+                gammaLevel = saved?.GammaLevel is { } level ? (int?)Math.Round(level * 100) : null,
             };
         }).ToList();
 
@@ -857,15 +1225,20 @@ public sealed class PrivacyController : IDisposable
                 available = new List<string>(),
                 dropsWhenOff = _store.DropsWhenOff.Contains(s.Key),
                 problem = (string?)(_problems.GetValueOrDefault(s.Key) ?? "gone"),
+                state = (string?)SentNotConfirmed,
+                stateDetail = (string?)"Not connected to Windows right now.",
+                gammaLevel = s.Value.GammaLevel is { } level ? (int?)Math.Round(level * 100) : null,
             }));
         }
 
+        var lightsHeld = session?.LightsHeld == true;
         _state.Publish(Section, new
         {
             on = session is not null,
             since = session?.Since,
             startedBy = session?.StartedBy,
             coverSupported = _backend.CoverSupported,
+            gammaSupported = _backend.GammaSupported,
             exitHotkey = _backend.ExitHotkey,
             monitors,
             notRestored = _notRestored,
@@ -875,8 +1248,15 @@ public sealed class PrivacyController : IDisposable
             soundProblem = _problems.GetValueOrDefault(SoundProblemKey),
             lightsApps = LightingApps(),
             lightsOff = _lighting is not null && _store.LightsOff,
-            lightsHeld = session?.LightsHeld == true,
-            lightsFailed = session?.LightsHeld == true && _lighting is not null ? _lighting.Failed : [],
+            lightsHeld,
+            lightsFailed = lightsHeld && _lighting is not null ? _lighting.Failed : [],
+            lightsStatus = LightingStatus().Select(s => new
+            {
+                app = s.Name,
+                state = s.Result.StateName,
+                reason = s.Result.Reason,
+                fix = s.Result.Fix,
+            }).ToList(),
         });
     }
 }

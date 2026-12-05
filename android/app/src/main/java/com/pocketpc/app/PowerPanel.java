@@ -184,12 +184,22 @@ final class PowerPanel implements RemotePanel {
         boolean awakeOn = awake != null && awake.optBoolean("on");
         keepAwake.setChecked(awakeOn);
         String until = awake == null || awake.isNull("until") ? null : awake.optString("until", null);
+        // "active": whether Windows took PocketPC's power request (null from an older PocketPC on the PC).
+        Boolean active = awake == null || !awake.has("active") || awake.isNull("active") ? null : awake.optBoolean("active");
+        String problem = awake == null || awake.isNull("problem") ? null : awake.optString("problem", null);
         if (!awakeOn) {
             keepAwakeNote.setText(R.string.pocketpc_power_keep_awake_off);
-        } else if (until == null) {
-            keepAwakeNote.setText(R.string.pocketpc_power_keep_awake_forever);
+        } else if (Boolean.FALSE.equals(active)) {
+            keepAwakeNote.setText(problem == null
+                    ? context.getString(R.string.pocketpc_power_keep_awake_not_active_unknown)
+                    : context.getString(R.string.pocketpc_power_keep_awake_not_active, problem));
         } else {
-            keepAwakeNote.setText(context.getString(R.string.pocketpc_power_keep_awake_until, time(until)));
+            String when = until == null
+                    ? context.getString(R.string.pocketpc_power_keep_awake_forever)
+                    : context.getString(R.string.pocketpc_power_keep_awake_until, time(until));
+            keepAwakeNote.setText(Boolean.TRUE.equals(active)
+                    ? when + " " + context.getString(R.string.pocketpc_power_keep_awake_confirmed)
+                    : when);
         }
 
         // Null: this Windows doesn't have it (or changed how it's stored), so there's nothing to switch.

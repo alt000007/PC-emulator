@@ -127,9 +127,9 @@ public sealed class PrivacyTests : IDisposable
         await StartAsync();
 
         Assert.Equal("off", MonitorJson("hdmi").GetProperty("method").GetString());      // standby over DDC/CI
-        Assert.Equal("dimCover", MonitorJson("dp").GetProperty("method").GetString());   // DisplayPort may disconnect in standby
-        Assert.Equal("cover", MonitorJson("msi").GetProperty("method").GetString());     // no DDC/CI
-        Assert.Equal(["auto", "cover"], MonitorJson("msi").GetProperty("available").EnumerateArray().Select(a => a.GetString()));
+        Assert.Equal("dim", MonitorJson("dp").GetProperty("method").GetString());        // DisplayPort may disconnect in standby
+        Assert.Equal("none", MonitorJson("msi").GetProperty("method").GetString());      // no DDC/CI, no gamma: never a black window by default
+        Assert.Equal(["auto", "cover"], MonitorJson("msi").GetProperty("available").EnumerateArray().Select(a => a.GetString())); // only as a fallback you pick
         Assert.False(Section(PrivacyController.Section).GetProperty("on").GetBoolean());
     }
 
@@ -137,6 +137,7 @@ public sealed class PrivacyTests : IDisposable
     public async Task Turning_on_saves_the_values_first_then_hides_every_screen()
     {
         await StartAsync();
+        Assert.True((await Run("privacy.setMethod", new { monitor = "msi", method = "cover" })).IsOk); // the fallback, chosen
         await OnAsync();
 
         // Saved to disk, in each monitor's own scale.
@@ -150,7 +151,7 @@ public sealed class PrivacyTests : IDisposable
         Assert.Equal(0u, _monitors.Value("dp", Brightness));
         Assert.Equal(0u, _monitors.Value("dp", Contrast));
         Assert.DoesNotContain(WritesTo("dp"), w => w.Code == Power); // never standby on DisplayPort by default
-        Assert.Equal(["dp", "msi"], _backend.Covers.Select(c => c.MonitorId).Order());
+        Assert.Equal(["msi"], _backend.Covers.Select(c => c.MonitorId)); // only where you chose the cover
         Assert.Equal(new CoverArea("msi", -1920, 0, 1920, 1080), _backend.Covers.Single(c => c.MonitorId == "msi"));
 
         Assert.True(_backend.Active); // signal kept on, no sleep, exit hotkey armed
@@ -289,7 +290,7 @@ public sealed class PrivacyTests : IDisposable
     }
 
     [Fact]
-    public async Task A_screen_that_disconnects_in_standby_is_dimmed_and_covered_from_then_on()
+    public async Task A_screen_that_disconnects_in_standby_is_dimmed_from_then_on()
     {
         await StartAsync();
         await OnAsync();
@@ -301,18 +302,18 @@ public sealed class PrivacyTests : IDisposable
         Assert.Equal("dropped_when_off", MonitorJson("hdmi").GetProperty("problem").GetString());
         Assert.Contains("hdmi", new PrivacyStore(_dir.Paths.Privacy).DropsWhenOff);
 
-        // Someone moved the mouse: it's back, so it's dimmed and covered now.
+        // Someone moved the mouse: it's back, so it's dimmed now (never covered by default).
         _monitors.Change("hdmi", Power, MccsCapabilities.PowerOn);
         _monitors.Monitors.Insert(0, hdmi);
         await _display.RescanAsync();
         await _privacy.SettleAsync();
         Assert.Equal(0u, _monitors.Value("hdmi", Brightness));
-        Assert.Contains(_backend.Covers, c => c.MonitorId == "hdmi");
+        Assert.DoesNotContain(_backend.Covers, c => c.MonitorId == "hdmi");
 
         await OffAsync();
         Assert.Equal(70u, _monitors.Value("hdmi", Brightness));
         Assert.Equal(MccsCapabilities.PowerOn, _monitors.Value("hdmi", Power));
-        Assert.Equal("dimCover", MonitorJson("hdmi").GetProperty("method").GetString()); // next time too
+        Assert.Equal("dim", MonitorJson("hdmi").GetProperty("method").GetString()); // next time too
         Assert.True(MonitorJson("hdmi").GetProperty("dropsWhenOff").GetBoolean());
     }
 
@@ -419,8 +420,123 @@ public sealed class PrivacyTests : IDisposable
     {
         _backend.FailCovers.Add("msi");
         await StartAsync();
+        Assert.True((await Run("privacy.setMethod", new { monitor = "msi", method = "cover" })).IsOk);
         await OnAsync();
         Assert.Equal("cover_failed", MonitorJson("msi").GetProperty("problem").GetString());
+        Assert.Equal("failed", MonitorJson("msi").GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task Without_DDC_CI_or_gamma_the_phone_is_told_nothing_hides_the_screen()
+    {
+        await StartAsync();
+        await OnAsync();
+        Assert.Empty(_backend.Covers); // no black window unless you choose it
+        Assert.Equal("cannot_hide", MonitorJson("msi").GetProperty("problem").GetString());
+        Assert.Equal("failed", MonitorJson("msi").GetProperty("state").GetString());
+        Assert.False(string.IsNullOrEmpty(MonitorJson("msi").GetProperty("stateDetail").GetString()));
+    }
+
+    // ---- Gamma (software dimming through the colour table) ----
+
+    private void UseGamma()
+    {
+        _backend.GammaSupported = true;
+        for (var i = 0; i < _monitors.Monitors.Count; i++)
+        {
+            _monitors.Monitors[i] = _monitors.Monitors[i] with { GdiDevice = @"\\.\DISPLAY" + (i + 1) };
+        }
+    }
+
+    private string Device(string id) => _monitors.Monitors.Single(m => m.Id == id).GdiDevice!;
+
+    [Fact]
+    public async Task With_gamma_auto_prefers_it_to_any_black_window()
+    {
+        UseGamma();
+        await StartAsync();
+        Assert.Equal("off", MonitorJson("hdmi").GetProperty("method").GetString());       // standby still comes first
+        Assert.Equal("dimGamma", MonitorJson("dp").GetProperty("method").GetString());    // DDC dim + colour table
+        Assert.Equal("gamma", MonitorJson("msi").GetProperty("method").GetString());      // no DDC/CI: colour table only
+        Assert.True(Section(PrivacyController.Section).GetProperty("gammaSupported").GetBoolean());
+
+        await OnAsync();
+        Assert.Empty(_backend.Covers);
+        Assert.Equal(0u, _monitors.Value("dp", Brightness));
+        Assert.Equal("confirmed", MonitorJson("msi").GetProperty("state").GetString()); // read back as written
+    }
+
+    [Fact]
+    public async Task Gamma_goes_as_dark_as_Windows_allows_and_restores_the_exact_table()
+    {
+        UseGamma();
+        _backend.MinLevel = 0.3; // this "Windows" refuses anything darker than 30 %
+        var original = _backend.Ramp(Device("msi")); // a calibrated table, not the identity
+        await StartAsync();
+        await OnAsync();
+
+        var now = _backend.Ramp(Device("msi"));
+        Assert.True(GammaRamp.Matches(now, GammaRamp.Scale(original, 0.3)));
+        Assert.Equal(30, MonitorJson("msi").GetProperty("gammaLevel").GetInt32());
+        Assert.Equal(GammaRamp.ToBase64(original), new PrivacyStore(_dir.Paths.Privacy).Active!.Monitors["msi"].GammaRamp);
+
+        var outcome = await OffAsync();
+        Assert.Empty(outcome.NotRestored);
+        Assert.Equal(original, _backend.Ramp(Device("msi"))); // exactly, value for value
+    }
+
+    [Fact]
+    public async Task Gamma_reset_by_something_else_is_put_back_within_seconds()
+    {
+        UseGamma();
+        var original = _backend.Ramp(Device("msi"));
+        await StartAsync();
+        await OnAsync();
+        var dimmed = _backend.Ramp(Device("msi"));
+
+        _backend.SetRampFromOutside(Device("msi"), original); // e.g. Night light or a game resets the table
+        await _privacy.GammaCheckNowAsync();
+        await _privacy.SettleAsync();
+        Assert.Equal(dimmed, _backend.Ramp(Device("msi")));
+
+        await OffAsync();
+        Assert.Equal(original, _backend.Ramp(Device("msi")));
+    }
+
+    [Fact]
+    public async Task Gamma_refused_everywhere_is_reported_and_the_table_is_left_as_it_was()
+    {
+        UseGamma();
+        _backend.MinLevel = 2; // refuses every darker table
+        var original = _backend.Ramp(Device("msi"));
+        await StartAsync();
+        await OnAsync();
+
+        Assert.Equal("gamma_refused", MonitorJson("msi").GetProperty("problem").GetString());
+        Assert.Equal("failed", MonitorJson("msi").GetProperty("state").GetString());
+        Assert.Equal(original, _backend.Ramp(Device("msi")));
+        Assert.Empty(_backend.Covers); // still no black window
+    }
+
+    [Fact]
+    public async Task Gamma_survives_a_PocketPC_restart_and_the_original_table_comes_back()
+    {
+        UseGamma();
+        var original = _backend.Ramp(Device("msi"));
+        await StartAsync();
+        await OnAsync();
+
+        _privacy.Dispose();
+        _display.Dispose();
+        _remote.Dispose();
+        (_remote, _display, _privacy) = Create();
+        await _display.StartAsync();
+        await _privacy.SettleAsync();
+        Assert.True(_privacy.IsOn);
+        Assert.False(GammaRamp.Matches(_backend.Ramp(Device("msi")), original)); // still dimmed
+
+        await OffAsync();
+        Assert.Equal(original, _backend.Ramp(Device("msi")));
     }
 
     [Fact]

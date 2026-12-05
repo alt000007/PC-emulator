@@ -56,8 +56,16 @@ internal sealed class MainForm : Form
         openSunshine.Click += (_, _) => TrayContext.OpenUrl(_host.Sunshine.WebUi.ToString());
         _sunshineAction.Click += (_, _) => OnSunshineAction();
 
+        // Re-runs every hardware check (sound, keep awake, readings, lights, monitors) and shows pass/fail.
+        var selfCheck = new Button { Text = "Self-check…", AutoSize = true };
+        selfCheck.Click += (_, _) =>
+        {
+            using var form = new SelfCheckForm(_host);
+            form.ShowDialog(this);
+        };
+
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        actions.Controls.AddRange([pair, openSunshine]);
+        actions.Controls.AddRange([pair, openSunshine, selfCheck]);
 
         var sunshineRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
         sunshineRow.Controls.AddRange([_sunshineStatus, _sunshineAction]);

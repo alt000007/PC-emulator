@@ -40,6 +40,8 @@ final class StatusPanel implements RemotePanel {
     private final TextView cpuTempNote;
     private final TextView ram;
     private final TextView gpu;
+    /** Which card and interface the GPU numbers come from, and why any of them is missing. */
+    private final TextView gpuNote;
     private final LinearLayout obsRow;
     private final TextView obs;
     private final TextView obsNote;
@@ -75,6 +77,9 @@ final class StatusPanel implements RemotePanel {
 
         gpu = new TextView(context);
         root.addView(row(R.string.pocketpc_status_gpu, gpu, labelWidth));
+        gpuNote = small();
+        gpuNote.setVisibility(View.GONE);
+        root.addView(gpuNote);
 
         obs = new TextView(context);
         obsRow = row(R.string.pocketpc_status_obs, obs, labelWidth);
@@ -123,12 +128,20 @@ final class StatusPanel implements RemotePanel {
         // RAM is always readable, so no RAM yet means no reading yet (the PC just started measuring).
         boolean measured = number(s, "ramTotalMb") != null;
 
+        // Why a reading is missing, from the PC: "unavailable" + reason, or "needs_setup" + reason + the one fix.
+        JSONObject notes = s.optJSONObject("notes");
+
         Double cpuLoad = number(s, "cpu");
         Double cpuTemp = number(s, "cpuTemp");
         cpu.setText(measured ? join(percent(cpuLoad), cpuTemp == null ? null : temperature(cpuTemp)) : waiting());
         String source = text(s, "cpuTempSource");
-        if (measured && cpuTemp == null) {
-            cpuTempNote.setText(R.string.pocketpc_status_cpu_temp_hint);
+        String cpuNotes = lines(cpuLoad == null ? note(notes, "cpu", R.string.pocketpc_status_label_cpu) : null,
+                cpuTemp == null ? note(notes, "cpuTemp", R.string.pocketpc_status_label_cpu_temp) : null);
+        if (measured && cpuTemp == null && cpuNotes.isEmpty()) {
+            cpuTempNote.setText(R.string.pocketpc_status_cpu_temp_hint); // an older PocketPC on the PC: no notes
+            cpuTempNote.setVisibility(View.VISIBLE);
+        } else if (measured && !cpuNotes.isEmpty()) {
+            cpuTempNote.setText(cpuNotes);
             cpuTempNote.setVisibility(View.VISIBLE);
         } else if (measured && source != null) {
             cpuTempNote.setText(context.getString(R.string.pocketpc_status_cpu_temp_source, source));
@@ -149,11 +162,29 @@ final class StatusPanel implements RemotePanel {
         Double gpuLoad = number(s, "gpu");
         Double gpuTemp = number(s, "gpuTemp");
         Double gpuMemory = number(s, "gpuMemoryUsedMb");
+        Double gpuMemoryTotal = number(s, "gpuMemoryTotalMb");
         if (!measured) {
             gpu.setText(waiting());
+            gpuNote.setVisibility(View.GONE);
         } else {
-            gpu.setText(join(join(percent(gpuLoad), gpuTemp == null ? null : temperature(gpuTemp)),
-                    gpuMemory == null ? null : context.getString(R.string.pocketpc_status_gpu_memory, gigabytes(gpuMemory))));
+            String memory = gpuMemory == null ? null
+                    : gpuMemoryTotal != null && gpuMemoryTotal > 0
+                    ? context.getString(R.string.pocketpc_status_gpu_memory_of, gigabytes(gpuMemory), gigabytes(gpuMemoryTotal))
+                    : context.getString(R.string.pocketpc_status_gpu_memory, gigabytes(gpuMemory));
+            gpu.setText(join(join(percent(gpuLoad), gpuTemp == null ? null : temperature(gpuTemp)), memory));
+
+            String gpuName = text(s, "gpuName");
+            String gpuSource = text(s, "gpuSource");
+            String where = gpuName == null && gpuSource == null ? null
+                    : gpuSource == null ? gpuName
+                    : context.getString(R.string.pocketpc_status_gpu_source, gpuName == null ? "GPU" : gpuName, gpuSource);
+            String missing = lines(lines(
+                    gpuLoad == null ? note(notes, "gpu", R.string.pocketpc_status_label_gpu) : null,
+                    gpuMemory == null ? note(notes, "gpuMemory", R.string.pocketpc_status_label_gpu_memory) : null),
+                    gpuTemp == null ? note(notes, "gpuTemp", R.string.pocketpc_status_label_gpu_temp) : null);
+            String text = missing.isEmpty() ? (where == null ? "" : where) : where == null ? missing : where + "\n" + missing;
+            gpuNote.setText(text);
+            gpuNote.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
         }
 
         showObs(s.optJSONObject("obs"));
@@ -331,12 +362,38 @@ final class StatusPanel implements RemotePanel {
         return String.format(Locale.getDefault(), "%.1f", megabytes / 1024.0);
     }
 
+    /** a and b on two lines, or whichever of the two isn't null ("" when both are). */
+    private static String lines(String a, String b) {
+        if (a == null || a.isEmpty()) {
+            return b == null ? "" : b;
+        }
+        return b == null || b.isEmpty() ? a : a + '\n' + b;
+    }
+
     /** "a · b", or whichever of the two isn't null. */
     private static String join(String a, String b) {
         if (a == null) {
             return b == null ? "" : b;
         }
         return b == null ? a : a + " · " + b;
+    }
+
+    /**
+     * "CPU temperature needs setup: reason What to do: fix" for a reading the PC says it can't give; null when the PC
+     * sent no note for it (an older PocketPC on the PC).
+     */
+    private String note(JSONObject notes, String key, int label) {
+        JSONObject n = notes == null ? null : notes.optJSONObject(key);
+        if (n == null) {
+            return null;
+        }
+        String reason = text(n, "reason");
+        String fix = text(n, "fix");
+        String what = context.getString(label);
+        String line = "needs_setup".equals(n.optString("state"))
+                ? context.getString(R.string.pocketpc_status_needs_setup, what, reason == null ? "" : reason)
+                : context.getString(R.string.pocketpc_status_unavailable, what, reason == null ? "" : reason);
+        return fix == null ? line : line + " " + context.getString(R.string.pocketpc_status_fix, fix);
     }
 
     private static Double number(JSONObject o, String key) {

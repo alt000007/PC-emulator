@@ -33,6 +33,13 @@ public readonly record struct MonitorLevels(uint? Brightness, uint? Contrast, bo
 /// Values are kept in the monitor's own scale, so privacy mode can put back exactly what was there.
 /// While privacy mode holds the <see cref="Lock"/>, phone commands are refused with <c>privacy_on</c>.
 /// </para>
+/// <para>
+/// Verify, never assume: after each burst of writes the monitor is asked for the values again, and the section's
+/// <c>verified</c> says whether it confirmed them ("confirmed", or "not_confirmed" with <c>verifyDetail</c>).
+/// A monitor that doesn't answer DDC/CI at a scan (it happens now and then, e.g. right after Windows starts) is asked
+/// again after 5 s, 15 s, 1 min and 5 min (<c>ddcRetrying</c>), instead of staying "no DDC/CI" until the next display
+/// change.
+/// </para>
 /// </summary>
 public sealed class DisplayController : IDisposable
 {
@@ -40,6 +47,9 @@ public sealed class DisplayController : IDisposable
     public const string AllMonitors = "all";
 
     public static readonly TimeSpan DefaultWriteGap = TimeSpan.FromMilliseconds(50);
+    public static readonly IReadOnlyList<TimeSpan> DefaultDdcRetryDelays =
+        [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5)];
+
     private static readonly TimeSpan RescanDelay = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RescanAfterPowerOn = TimeSpan.FromSeconds(3);
 
@@ -47,6 +57,7 @@ public sealed class DisplayController : IDisposable
     private readonly RemoteStateHub _state;
     private readonly ILogger _logger;
     private readonly TimeSpan _writeGap;
+    private readonly IReadOnlyList<TimeSpan> _ddcRetryDelays;
     private readonly object _lock = new();
 
     // Builds and publishes in one go, so a section built earlier can never be published after a newer one.
@@ -54,18 +65,28 @@ public sealed class DisplayController : IDisposable
     private readonly SemaphoreSlim _scanGate = new(1, 1);
     private readonly Dictionary<string, MonitorWriter> _writers = new(StringComparer.Ordinal);
     private readonly Timer _rescanTimer;
+    private readonly Timer _ddcRetryTimer;
     private List<MonitorState> _monitors = [];
     private bool _scanning;
     private string? _lockedBy;
+    private int _ddcRetries;
+    private bool _ddcRetryPending;
     private bool _disposed;
 
-    public DisplayController(IDisplayBackend backend, RemoteControl remote, ILogger? logger = null, TimeSpan? writeGap = null)
+    public DisplayController(
+        IDisplayBackend backend,
+        RemoteControl remote,
+        ILogger? logger = null,
+        TimeSpan? writeGap = null,
+        IReadOnlyList<TimeSpan>? ddcRetryDelays = null)
     {
         _backend = backend;
         _state = remote.State;
         _logger = logger ?? NullLogger.Instance;
         _writeGap = writeGap ?? DefaultWriteGap;
+        _ddcRetryDelays = ddcRetryDelays ?? DefaultDdcRetryDelays;
         _rescanTimer = new Timer(_ => _ = RescanAsync(), null, Timeout.Infinite, Timeout.Infinite);
+        _ddcRetryTimer = new Timer(_ => _ = RescanCoreAsync(retry: true), null, Timeout.Infinite, Timeout.Infinite);
         _backend.DisplaysChanged += OnDisplaysChanged;
 
         remote.Commands.Register("display.setBrightness", call => Task.FromResult(LevelCommand(call, MccsCapabilities.Brightness)));
@@ -129,7 +150,13 @@ public sealed class DisplayController : IDisposable
     public Task StartAsync() => RescanAsync();
 
     /// <summary>Finds the monitors again (and re-reads their values). Concurrent calls wait for one another.</summary>
-    public async Task RescanAsync()
+    public Task RescanAsync() => RescanCoreAsync(retry: false);
+
+    /// <summary>
+    /// A scan. <paramref name="retry"/>: one of the automatic retries for monitors that didn't answer DDC/CI (the retry
+    /// count goes on); otherwise a fresh start (start-up, display change, refresh), which starts the retries over.
+    /// </summary>
+    private async Task RescanCoreAsync(bool retry)
     {
         if (_disposed)
         {
@@ -143,6 +170,11 @@ public sealed class DisplayController : IDisposable
             lock (_lock)
             {
                 _scanning = true;
+                _ddcRetryPending = false;
+                if (!retry)
+                {
+                    _ddcRetries = 0;
+                }
             }
 
             Publish();
@@ -166,11 +198,12 @@ public sealed class DisplayController : IDisposable
             }
 
             scanned = true;
-            _logger.LogInformation("Monitors: {Monitors}", scans.Count == 0
+            _logger.LogInformation("Monitors{Retry}: {Monitors}", retry ? " (DDC/CI retry)" : "", scans.Count == 0
                 ? "none found"
                 : string.Join("; ", scans.Select(s => $"{s.Name} ({s.Connection ?? "?"}): " + (s.Ddc
                     ? $"DDC/CI, brightness {(s.Brightness is null ? "no" : "yes")}, contrast {(s.Contrast is null ? "no" : "yes")}, off {(s.PowerOffValue is null ? "no" : "yes")}"
                     : "no DDC/CI (" + s.NoDdcReason + ")"))));
+            ScheduleDdcRetry(scans);
         }
         finally
         {
@@ -186,6 +219,34 @@ public sealed class DisplayController : IDisposable
         if (scanned)
         {
             Rescanned?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>Whether a monitor without DDC/CI may just not have answered this time (worth asking again).</summary>
+    public static bool MayAnswerLater(MonitorScan scan) =>
+        !scan.Ddc && scan.NoDdcReason is { } reason && (reason.StartsWith("no_handle", StringComparison.Ordinal) || reason == "no_reply");
+
+    /// <summary>
+    /// Asks again later when a monitor didn't answer DDC/CI. Not while privacy mode holds the lock: a monitor in
+    /// standby doesn't answer, and that's expected. Call with the scan gate held.
+    /// </summary>
+    private void ScheduleDdcRetry(IReadOnlyList<MonitorScan> scans)
+    {
+        TimeSpan? delay = null;
+        lock (_lock)
+        {
+            if (_lockedBy is null && scans.Any(MayAnswerLater) && _ddcRetries < _ddcRetryDelays.Count)
+            {
+                delay = _ddcRetryDelays[_ddcRetries];
+                _ddcRetries++;
+                _ddcRetryPending = true;
+            }
+        }
+
+        if (delay is { } d && !_disposed)
+        {
+            _logger.LogInformation("A monitor didn't answer DDC/CI; asking again in {Seconds} s", (int)d.TotalSeconds);
+            _ddcRetryTimer.Change(d, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -395,6 +456,7 @@ public sealed class DisplayController : IDisposable
         _disposed = true;
         _backend.DisplaysChanged -= OnDisplaysChanged;
         _rescanTimer.Dispose();
+        _ddcRetryTimer.Dispose();
     }
 
     private static VcpReading? Reading(MonitorScan scan, byte code) =>
@@ -477,6 +539,91 @@ public sealed class DisplayController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads back what a burst of writes set (called by the monitor's writer once its queue is empty) and records
+    /// whether the monitor confirmed it. The values shown become what the monitor reports.
+    /// </summary>
+    private void Verify(string id, Dictionary<byte, uint> written)
+    {
+        var wrong = new List<string>();
+        var silent = new List<string>();
+        var actual = new Dictionary<byte, uint>();
+        foreach (var (code, expected) in written)
+        {
+            VcpReading? reading;
+            try
+            {
+                reading = _backend.GetVcp(id, code);
+            }
+            catch (Exception e)
+            {
+                _logger.LogDebug(e, "Reading back VCP {Code:X2} from {Monitor} failed", code, id);
+                reading = null;
+            }
+
+            if (reading is not { } r)
+            {
+                silent.Add(CodeName(code));
+                continue;
+            }
+
+            if (code != MccsCapabilities.PowerMode)
+            {
+                actual[code] = r.Current; // power isn't taken over: a monitor that was just told "on" needs a few seconds
+            }
+
+            var matches = code == MccsCapabilities.PowerMode
+                ? (expected == MccsCapabilities.PowerOn) == (r.Current == MccsCapabilities.PowerOn)
+                : r.Current == expected;
+            if (!matches)
+            {
+                wrong.Add($"{CodeName(code)} reads {r.Current}, not {expected}");
+            }
+        }
+
+        string state;
+        string detail;
+        if (wrong.Count == 0 && silent.Count == 0)
+        {
+            state = "confirmed";
+            detail = "The monitor reported the new values back.";
+        }
+        else
+        {
+            state = "not_confirmed";
+            detail = string.Join("; ", wrong.Concat(silent.Count == 0 ? [] : ["no answer when asked for " + string.Join(", ", silent)]))
+                + (silent.Contains("power") ? " (many monitors don't answer while in standby)." : ".");
+            _logger.LogInformation("Monitor {Monitor} didn't confirm the change: {Detail}", id, detail);
+        }
+
+        lock (_lock)
+        {
+            var m = _monitors.FirstOrDefault(x => x.Scan.Id == id);
+            if (m is null)
+            {
+                return;
+            }
+
+            foreach (var (code, value) in actual)
+            {
+                m.Track(code, value); // show what the monitor says, not what was asked
+            }
+
+            m.Verified = state;
+            m.VerifyDetail = detail;
+        }
+
+        Publish();
+    }
+
+    private static string CodeName(byte code) => code switch
+    {
+        MccsCapabilities.Brightness => "brightness",
+        MccsCapabilities.Contrast => "contrast",
+        MccsCapabilities.PowerMode => "power",
+        _ => $"VCP {code:X2}",
+    };
+
     private void OnDisplaysChanged(object? sender, EventArgs e)
     {
         if (!_disposed)
@@ -505,11 +652,14 @@ public sealed class DisplayController : IDisposable
                         connection = m.Scan.Connection,
                         ddc = m.Scan.Ddc,
                         noDdcReason = m.Scan.NoDdcReason,
+                        ddcRetrying = _ddcRetryPending && MayAnswerLater(m.Scan),
                         brightness = m.BrightnessPercent,
                         contrast = m.ContrastPercent,
                         canTurnOff = m.Scan.PowerOffValue is not null,
                         on = m.On,
                         error = m.Error,
+                        verified = m.Verified,
+                        verifyDetail = m.VerifyDetail,
                     }).ToList(),
                 };
             }
@@ -529,6 +679,11 @@ public sealed class DisplayController : IDisposable
         public bool? On { get; private set; } = scan.PoweredOn;
 
         public string? Error { get; set; }
+
+        /// <summary>"confirmed" / "not_confirmed" after the last writes were read back; null before any write.</summary>
+        public string? Verified { get; set; }
+
+        public string? VerifyDetail { get; set; }
 
         public int? BrightnessPercent => Percent(Brightness, Scan.Brightness);
 
@@ -591,21 +746,49 @@ public sealed class DisplayController : IDisposable
 
         private async Task RunAsync()
         {
+            // What this burst wrote successfully: read back once the queue is empty (still "busy" meanwhile, so
+            // FlushAsync waits for the check too).
+            var written = new Dictionary<byte, uint>();
             while (true)
             {
                 byte code;
                 uint value;
+                var verify = false;
                 lock (_pending)
                 {
                     if (_pending.Count == 0)
                     {
-                        _running = false;
-                        return;
+                        if (written.Count == 0)
+                        {
+                            _running = false;
+                            return;
+                        }
+
+                        verify = true;
+                        code = 0;
+                        value = 0;
+                    }
+                    else
+                    {
+                        code = _pending.ContainsKey(MccsCapabilities.PowerMode) ? MccsCapabilities.PowerMode : _pending.Keys.First();
+                        value = _pending[code];
+                        _pending.Remove(code);
+                    }
+                }
+
+                if (verify)
+                {
+                    try
+                    {
+                        owner.Verify(monitorId, new Dictionary<byte, uint>(written));
+                    }
+                    catch (Exception e)
+                    {
+                        owner._logger.LogDebug(e, "Checking monitor {Monitor} failed", monitorId);
                     }
 
-                    code = _pending.ContainsKey(MccsCapabilities.PowerMode) ? MccsCapabilities.PowerMode : _pending.Keys.First();
-                    value = _pending[code];
-                    _pending.Remove(code);
+                    written.Clear();
+                    continue; // new values may have arrived meanwhile
                 }
 
                 bool ok;
@@ -617,6 +800,11 @@ public sealed class DisplayController : IDisposable
                 {
                     owner._logger.LogWarning(e, "Writing to monitor {Monitor} failed", monitorId);
                     ok = false;
+                }
+
+                if (ok)
+                {
+                    written[code] = value;
                 }
 
                 owner.OnWritten(monitorId, code, value, ok);

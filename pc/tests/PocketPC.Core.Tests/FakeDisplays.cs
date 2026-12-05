@@ -26,6 +26,9 @@ internal sealed class FakeDisplays : IDisplayBackend
     /// <summary>Monitors that don't answer reads (like many monitors in standby).</summary>
     public HashSet<string> Silent { get; } = [];
 
+    /// <summary>Monitors that acknowledge writes but don't change (DDC/CI switched off in their menu, some HDMI ports).</summary>
+    public HashSet<string> IgnoreWrites { get; } = [];
+
     public int Scans { get; private set; }
 
     /// <summary>The value the monitor holds now (what it was scanned with, or the last write).</summary>
@@ -75,7 +78,11 @@ internal sealed class FakeDisplays : IDisplayBackend
         }
 
         _writes.Enqueue((monitorId, code, value));
-        _values[(monitorId, code)] = value;
+        if (!IgnoreWrites.Contains(monitorId))
+        {
+            _values[(monitorId, code)] = value;
+        }
+
         return true;
     }
 
@@ -125,4 +132,73 @@ internal sealed class FakePrivacyBackend : IPrivacyBackend
     public void SetActive(bool active) => Active = active;
 
     public void PressExitHotkey() => ExitHotkeyPressed?.Invoke(this, EventArgs.Empty);
+
+    // ---- Gamma (colour tables), like Windows: refuses tables darker than MinLevel, reads back what it holds. ----
+
+    private readonly object _gammaLock = new();
+    private readonly Dictionary<string, ushort[]> _ramps = new(StringComparer.Ordinal);
+
+    public bool GammaSupported { get; set; }
+
+    /// <summary>The darkest level this "Windows" accepts (it refuses anything further from normal).</summary>
+    public double MinLevel { get; set; } = 0.25;
+
+    /// <summary>Every write that was accepted, per display device.</summary>
+    public List<(string Device, ushort[] Ramp)> GammaWrites { get; } = [];
+
+    /// <summary>Displays whose colour table can't be read at all.</summary>
+    public HashSet<string> Unreadable { get; } = [];
+
+    /// <summary>The colour table a display has right now (a calibrated, non-identity one by default).</summary>
+    public ushort[] Ramp(string device)
+    {
+        lock (_gammaLock)
+        {
+            if (!_ramps.TryGetValue(device, out var ramp))
+            {
+                ramp = GammaRamp.Identity();
+                for (var i = 0; i < ramp.Length; i++)
+                {
+                    ramp[i] = (ushort)Math.Max(0, ramp[i] - 300); // a colour profile: not the identity table
+                }
+
+                _ramps[device] = ramp;
+            }
+
+            return (ushort[])ramp.Clone();
+        }
+    }
+
+    /// <summary>Something else (Night light, a game, a colour tool) sets the table.</summary>
+    public void SetRampFromOutside(string device, ushort[] ramp)
+    {
+        lock (_gammaLock)
+        {
+            _ramps[device] = (ushort[])ramp.Clone();
+        }
+    }
+
+    public ushort[]? ReadGamma(string gdiDevice) => GammaSupported && !Unreadable.Contains(gdiDevice) ? Ramp(gdiDevice) : null;
+
+    public bool WriteGamma(string gdiDevice, ushort[] ramp)
+    {
+        if (!GammaSupported || ramp.Length != GammaRamp.Length)
+        {
+            return false;
+        }
+
+        lock (_gammaLock)
+        {
+            // Like Windows: refuse tables far below normal (judged on the top of the green curve).
+            var level = ramp[(GammaRamp.Length / 3 * 2) - 1] / 65535.0;
+            if (level < MinLevel - 0.01)
+            {
+                return false;
+            }
+
+            _ramps[gdiDevice] = (ushort[])ramp.Clone();
+            GammaWrites.Add((gdiDevice, (ushort[])ramp.Clone()));
+            return true;
+        }
+    }
 }

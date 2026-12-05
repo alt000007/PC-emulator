@@ -20,6 +20,9 @@ dependencies {
     // org.json ships with Android itself, so it must not be bundled into the APK.
     compileOnly 'org.json:json:20260814'
 
+    // Reading the pairing QR from a photo or screenshot (fallback when the camera scanner can't open).
+    implementation 'com.google.zxing:core:3.4.1'
+
     testImplementation 'org.json:json:20260814'
     testImplementation 'org.bouncycastle:bcpkix-jdk18on:1.85'
     testImplementation platform('org.junit:junit-bom:6.1.3')

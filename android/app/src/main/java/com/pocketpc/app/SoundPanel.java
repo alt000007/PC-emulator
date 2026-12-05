@@ -297,6 +297,18 @@ final class SoundPanel implements RemotePanel {
             }
             String id = a.optString("id");
             String name = a.optBoolean("playing") ? context.getString(R.string.pocketpc_sound_playing, a.optString("name")) : a.optString("name");
+            // Where it plays (speakers, a Sonar channel, VB-Cable…): one slider moves it on all of them.
+            JSONArray on = a.optJSONArray("outputNames");
+            if (on != null && on.length() > 0) {
+                StringBuilder where = new StringBuilder();
+                for (int j = 0; j < on.length(); j++) {
+                    if (j > 0) {
+                        where.append(", ");
+                    }
+                    where.append(on.optString(j));
+                }
+                name = context.getString(R.string.pocketpc_sound_app_on, name, where.toString());
+            }
             show("app:" + id, name, a.optInt("volume"));
             Toggle mute = toggles.get("appMute:" + id);
             if (mute != null) {

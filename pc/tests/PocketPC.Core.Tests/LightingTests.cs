@@ -245,6 +245,74 @@ public sealed class LightingTests : IDisposable
         Assert.False(section.GetProperty("lightsOff").GetBoolean());
     }
 
+    [Fact]
+    public async Task Lights_are_never_reported_off_unless_the_app_read_them_back()
+    {
+        await StartAsync();
+        await Run("privacy.setOptions", new { lightsOff = true });
+
+        // Logitech's SDK and GameSense can't read lighting back: "sent, not confirmed", with what to do if it didn't work.
+        _logitech.Result = LightingResult.SentUnconfirmed("G HUB took the command.", "Restart G HUB.");
+        await _privacy.SetAsync(true, "Pixel");
+        var status = _lighting.Status.Single(s => s.Name == "Logitech G HUB").Result;
+        Assert.Equal(LightingState.SentNotConfirmed, status.State);
+        Assert.Empty(_lighting.Failed); // it did take the command
+
+        var phone = Section.GetProperty("lightsStatus").EnumerateArray().ToDictionary(e => e.GetProperty("app").GetString()!);
+        Assert.Equal("sent_not_confirmed", phone["Logitech G HUB"].GetProperty("state").GetString());
+        Assert.Equal("Restart G HUB.", phone["Logitech G HUB"].GetProperty("fix").GetString());
+        Assert.DoesNotContain(Section.GetProperty("lightsStatus").EnumerateArray(), e => e.GetProperty("state").GetString() == "confirmed");
+
+        // Only an app that reads the lights back may say "confirmed".
+        _steelSeries.Result = new LightingResult(LightingState.Confirmed);
+        _time.Advance(RoomLighting.KeepAliveInterval);
+        await WaitUntil(() => _lighting.Status.Single(s => s.Name == "SteelSeries GG").Result.State == LightingState.Confirmed);
+    }
+
+    [Fact]
+    public async Task An_app_that_needs_setup_is_sent_nothing_and_the_phone_hears_why_and_the_fix()
+    {
+        await StartAsync();
+        await Run("privacy.setOptions", new { lightsOff = true });
+        _logitech.CheckResult = LightingResult.NeedsSetup("G HUB isn't running.", "Start Logitech G HUB.");
+
+        await _privacy.SetAsync(true, "Pixel");
+        Assert.Equal(0, _logitech.Offs);
+        Assert.Equal(["Logitech G HUB"], _lighting.Failed);
+        var phone = Section.GetProperty("lightsStatus").EnumerateArray().Single(e => e.GetProperty("app").GetString() == "Logitech G HUB");
+        Assert.Equal("needs_setup", phone.GetProperty("state").GetString());
+        Assert.Equal("G HUB isn't running.", phone.GetProperty("reason").GetString());
+        Assert.Equal("Start Logitech G HUB.", phone.GetProperty("fix").GetString());
+
+        // G HUB is started: the next round sends the command.
+        _logitech.CheckResult = null;
+        _time.Advance(RoomLighting.KeepAliveInterval);
+        await WaitUntil(() => _logitech.Offs == 1 && _lighting.Failed.Count == 0);
+    }
+
+    [Fact]
+    public void An_app_with_nothing_to_light_is_not_offered_but_says_why()
+    {
+        // SteelSeries GG is installed, but no SteelSeries device is plugged in (e.g. only Sonar is used).
+        _steelSeries.CheckResult = LightingResult.Unavailable("No SteelSeries device is connected.");
+        Assert.Equal(["Logitech G HUB"], _lighting.Apps);
+        var status = _lighting.Status.Single(s => s.Name == "SteelSeries GG").Result;
+        Assert.Equal(LightingState.Unavailable, status.State);
+        Assert.Equal("No SteelSeries device is connected.", status.Reason);
+    }
+
+    [Fact]
+    public async Task An_app_that_throws_or_hangs_is_a_failure_with_a_reason_not_a_success()
+    {
+        _logitech.Throws = true;
+        await _lighting.HoldOffAsync();
+        var status = _lighting.Status.Single(s => s.Name == "Logitech G HUB").Result;
+        Assert.Equal(LightingState.Failed, status.State);
+        Assert.False(status.Sent);
+        Assert.Contains("SDK crashed", status.Reason, StringComparison.Ordinal);
+        await _lighting.ReleaseAsync();
+    }
+
     private sealed class FakeLightingApp(string name) : ILightingApp
     {
         private int _offs;
@@ -254,8 +322,14 @@ public sealed class LightingTests : IDisposable
 
         public bool Installed { get; set; } = true;
 
-        /// <summary>What switching off answers (false: the app isn't running, or refused).</summary>
+        /// <summary>What switching off answers (false: the app isn't running, or refused). <see cref="Result"/> wins when set.</summary>
         public bool Answer { get; set; } = true;
+
+        /// <summary>The exact answer to give (overrides <see cref="Answer"/>).</summary>
+        public LightingResult? Result { get; set; }
+
+        /// <summary>What the cheap check says before anything is sent (null: go ahead).</summary>
+        public LightingResult? CheckResult { get; set; }
 
         public bool Throws { get; set; }
 
@@ -263,10 +337,17 @@ public sealed class LightingTests : IDisposable
 
         public int Releases => Volatile.Read(ref _releases);
 
-        public Task<bool> TurnOffAsync(CancellationToken cancellation)
+        public LightingResult? Check() => CheckResult;
+
+        public Task<LightingResult> TurnOffAsync(CancellationToken cancellation)
         {
             Interlocked.Increment(ref _offs);
-            return Throws ? throw new InvalidOperationException("SDK crashed") : Task.FromResult(Answer);
+            if (Throws)
+            {
+                throw new InvalidOperationException("SDK crashed");
+            }
+
+            return Task.FromResult(Result ?? (Answer ? LightingResult.SentUnconfirmed() : LightingResult.Failed("refused")));
         }
 
         public Task ReleaseAsync(CancellationToken cancellation)

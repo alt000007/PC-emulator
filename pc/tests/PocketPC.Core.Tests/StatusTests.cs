@@ -272,6 +272,122 @@ public sealed class StatusTests : IDisposable
     }
 
     [Fact]
+    public void A_missing_reading_comes_with_why_and_the_one_step_that_fixes_it()
+    {
+        const string fix = "In LibreHardwareMonitor: Options > Remote Web Server > Run.";
+        _sampler.Next = _sampler.Next with
+        {
+            CpuTemp = null,
+            CpuTempSource = null,
+            Notes = new Dictionary<string, MetricNote>
+            {
+                [StatusSample.CpuTempKey] = MetricNote.NeedsSetup("LibreHardwareMonitor runs, but its web server is off.", fix),
+            },
+        };
+
+        using var watching = _remote.State.Subscribe(_phone);
+
+        var section = Section;
+        Assert.Equal(JsonValueKind.Null, section.GetProperty("cpuTemp").ValueKind);
+        var note = section.GetProperty("notes").GetProperty("cpuTemp");
+        Assert.Equal("needs_setup", note.GetProperty("state").GetString());
+        Assert.Contains("web server", note.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Equal(fix, note.GetProperty("fix").GetString());
+
+        // Readings that are there carry no note.
+        Assert.False(section.GetProperty("notes").TryGetProperty("cpu", out _));
+        Assert.False(section.GetProperty("notes").TryGetProperty("gpuTemp", out _));
+    }
+
+    [Fact]
+    public void A_reading_left_empty_without_a_reason_is_still_explained()
+    {
+        _sampler.Next = _sampler.Next with { Gpu = null, GpuMemoryUsedMb = null, Notes = null };
+
+        using var watching = _remote.State.Subscribe(_phone);
+
+        var notes = Section.GetProperty("notes");
+        foreach (var key in new[] { "gpu", "gpuMemory" })
+        {
+            Assert.Equal("unavailable", notes.GetProperty(key).GetProperty("state").GetString());
+            Assert.Equal(StatusController.NoReason, notes.GetProperty(key).GetProperty("reason").GetString());
+        }
+    }
+
+    [Fact]
+    public void The_phone_sees_which_card_the_GPU_numbers_come_from_and_its_memory_size()
+    {
+        _sampler.Next = _sampler.Next with
+        {
+            GpuSource = "AMD ADL",
+            GpuName = "Radeon RX 580 Series",
+            GpuMemoryUsedMb = 3163,
+            GpuMemoryTotalMb = 8192,
+        };
+
+        using var watching = _remote.State.Subscribe(_phone);
+
+        var section = Section;
+        Assert.Equal("AMD ADL", section.GetProperty("gpuSource").GetString());
+        Assert.Equal("Radeon RX 580 Series", section.GetProperty("gpuName").GetString());
+        Assert.Equal(3163, section.GetProperty("gpuMemoryUsedMb").GetInt64());
+        Assert.Equal(8192, section.GetProperty("gpuMemoryTotalMb").GetInt64());
+    }
+
+    [Theory]
+    [InlineData("45.0 °C", 45.0)]
+    [InlineData("45,5 °C", 45.5)] // languages with a decimal comma (e.g. Italian Windows)
+    [InlineData(" 61 °C", 61.0)]
+    [InlineData("0.0 °C", null)] // a sensor that reads nothing
+    [InlineData("255.0 °C", null)] // not a plausible CPU temperature
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void LibreHardwareMonitor_values_are_read_in_any_language(string? text, double? celsius) =>
+        Assert.Equal(celsius, LhmData.Celsius(text));
+
+    [Fact]
+    public void LibreHardwareMonitor_CPU_temperature_is_found_and_the_GPU_and_disks_are_ignored()
+    {
+        const string tree = """
+            {"Text":"Sensor","Children":[{"Text":"DESKTOP","Children":[
+              {"Text":"Intel Core i7-9700K","ImageURL":"images_icon/cpu.png","Children":[
+                {"Text":"Temperatures","ImageURL":"images_icon/temperature.png","Children":[
+                  {"Text":"CPU Core #1","Value":"48,0 °C","Type":"Temperature","SensorId":"/intelcpu/0/temperature/0"},
+                  {"Text":"CPU Package","Value":"52,0 °C","Type":"Temperature","SensorId":"/intelcpu/0/temperature/8"}]}]},
+              {"Text":"Radeon RX 580 Series","ImageURL":"images_icon/ati.png","Children":[
+                {"Text":"Temperatures","Children":[
+                  {"Text":"GPU Core","Value":"70,0 °C","Type":"Temperature","SensorId":"/gpu-amd/0/temperature/0"}]}]},
+              {"Text":"Samsung SSD","ImageURL":"images_icon/hdd.png","Children":[
+                {"Text":"Temperature","Value":"39,0 °C","Type":"Temperature","SensorId":"/nvme/0/temperature/0"}]}]}]}
+            """;
+        using var json = JsonDocument.Parse(tree);
+
+        var reading = LhmData.CpuTemperature(json.RootElement);
+
+        Assert.True(reading.CpuFound);
+        Assert.Equal("CPU Package", reading.Sensor); // the package, not the hottest core or the GPU
+        Assert.Equal(52.0, reading.Celsius);
+        Assert.Equal(2, reading.TemperatureSensors);
+    }
+
+    [Fact]
+    public void LibreHardwareMonitor_without_admin_shows_the_CPU_but_no_temperatures()
+    {
+        const string tree = """
+            {"Text":"Sensor","Children":[{"Text":"DESKTOP","Children":[
+              {"Text":"Intel Core i7-9700K","ImageURL":"images_icon/cpu.png","Children":[
+                {"Text":"Load","Children":[{"Text":"CPU Total","Value":"12,0 %","Type":"Load","SensorId":"/intelcpu/0/load/0"}]}]}]}]}
+            """;
+        using var json = JsonDocument.Parse(tree);
+
+        var reading = LhmData.CpuTemperature(json.RootElement);
+
+        Assert.True(reading.CpuFound);
+        Assert.Null(reading.Celsius);
+        Assert.Equal(0, reading.TemperatureSensors);
+    }
+
+    [Fact]
     public void A_broken_settings_file_means_Peek_off()
     {
         File.WriteAllText(_dir.Paths.Status, "{ not json");

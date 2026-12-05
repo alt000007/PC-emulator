@@ -9,11 +9,20 @@ public enum PowerAction
     Shutdown,
 }
 
+/// <summary>
+/// What Windows did with PocketPC's own keep-awake request: <see cref="Active"/> only when Windows accepted it (the
+/// request is held by PocketPC, so this needs no administrator); <see cref="Problem"/> says why not.
+/// </summary>
+public sealed record KeepAwakeStatus(bool Requested, bool Active, string? Problem);
+
 /// <summary>Windows power and system settings.</summary>
 public interface IPowerBackend
 {
     /// <summary>Keeps the PC from sleeping (a power request; the screens may still turn off). Idempotent.</summary>
     void SetKeepAwake(bool on);
+
+    /// <summary>PocketPC's own keep-awake request as Windows took it; null when this backend can't tell.</summary>
+    KeepAwakeStatus? KeepAwake => null;
 
     /// <summary>Locks, sleeps, restarts or shuts down now. False when Windows refused.</summary>
     bool Execute(PowerAction action);

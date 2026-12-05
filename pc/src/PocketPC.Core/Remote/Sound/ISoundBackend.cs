@@ -16,7 +16,11 @@ public enum OutputKind
 /// <summary>A Windows sound output (render endpoint). Volume is 0–1.</summary>
 public sealed record SoundOutput(string Id, string Name, OutputKind Kind, bool IsDefault, float Volume, bool Muted);
 
-/// <summary>One app's sound on one output (a Windows audio session). Volume is 0–1.</summary>
+/// <summary>
+/// One app's sound on one output (a Windows audio session). Volume is 0–1. <see cref="AppId"/> groups an app's
+/// sessions across its processes and outputs (e.g. "discord.exe": its main and voice processes, on the speakers and
+/// on a Sonar channel); null means "this process only".
+/// </summary>
 public sealed record SoundSession(
     string Id,
     int ProcessId,
@@ -25,7 +29,8 @@ public sealed record SoundSession(
     string OutputId,
     float Volume,
     bool Muted,
-    bool Playing);
+    bool Playing,
+    string? AppId = null);
 
 /// <summary>
 /// Windows sound (Core Audio): outputs with their volume and mute, apps' sessions, and the default output.

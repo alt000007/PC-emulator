@@ -31,7 +31,7 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
     private readonly ILogger _logger;
     private readonly Dictionary<string, Endpoint> _endpoints = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TrackedSession> _sessions = new(StringComparer.Ordinal);
-    private readonly Dictionary<int, string> _appNames = [];
+    private readonly Dictionary<string, string> _appNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly DeviceNotifications _deviceNotifications;
     private IMMDeviceEnumerator? _enumerator;
     private DateTime _initFailedAt = DateTime.MinValue;
@@ -511,10 +511,13 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
             _sessions.Remove(gone);
         }
 
-        var pids = list.Select(s => s.ProcessId).ToHashSet();
-        foreach (var pid in _appNames.Keys.Where(p => !pids.Contains(p)).ToList())
+        // Forget names of apps that are gone, so the cache can't grow with every process that ever played a sound.
+        var live = _sessions.Values
+            .Select(s => s.ProcessId != 0 ? "p" + s.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) : "a" + s.Executable)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in _appNames.Keys.Where(k => !live.Contains(k)).ToList())
         {
-            _appNames.Remove(pid);
+            _appNames.Remove(name);
         }
 
         return list;
@@ -535,14 +538,27 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
             var key = endpoint.Id + "|" + instance;
             if (!_sessions.TryGetValue(key, out var tracked))
             {
+                // A session shared by several processes (some browsers and launchers) reports process 0: its session
+                // identifier still names the program, so it is listed under that program instead of being dropped.
                 control.GetProcessId(out var pid);
                 var system = control.IsSystemSoundsSession() == 0;
-                if (pid == 0 && !system)
+                var exe = system ? null : ExecutableOf(control);
+                if (pid == 0 && !system && exe is null)
                 {
                     return null;
                 }
 
-                tracked = new TrackedSession(key, endpoint.Id, (int)pid, system, AppName(control, (int)pid, system), control, (ISimpleAudioVolume)control, this);
+                var appId = system ? "system" : exe?.ToLowerInvariant();
+                tracked = new TrackedSession(
+                    key,
+                    endpoint.Id,
+                    (int)pid,
+                    system,
+                    AppName(control, (int)pid, system, exe),
+                    appId,
+                    control,
+                    (ISimpleAudioVolume)control,
+                    this);
                 control.RegisterAudioSessionNotification(tracked.Events);
                 _sessions[key] = tracked;
                 keep = true;
@@ -551,7 +567,16 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
             seen.Add(key);
             tracked.Volume.GetMasterVolume(out var volume);
             tracked.Volume.GetMute(out var muted);
-            return new SoundSession(key, tracked.ProcessId, tracked.AppName, tracked.IsSystemSounds, endpoint.Id, volume, muted, state == AudioSessionState.Active);
+            return new SoundSession(
+                key,
+                tracked.ProcessId,
+                tracked.AppName,
+                tracked.IsSystemSounds,
+                endpoint.Id,
+                volume,
+                muted,
+                state == AudioSessionState.Active,
+                tracked.AppId);
         }
         catch (Exception e) when (e is COMException or InvalidCastException)
         {
@@ -567,14 +592,52 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
         }
     }
 
-    private string AppName(IAudioSessionControl2 control, int pid, bool system)
+    /// <summary>
+    /// The program's file name from the session identifier, e.g. "firefox.exe" from
+    /// "{0.0.0.00000000}.{…}|\Device\HarddiskVolume3\Program Files\Mozilla Firefox\firefox.exe%b{…}". Null when absent.
+    /// </summary>
+    internal static string? ExecutableFromSessionId(string? sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            return null;
+        }
+
+        var start = sessionId.IndexOf('|', StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return null;
+        }
+
+        var end = sessionId.IndexOf("%b", start + 1, StringComparison.Ordinal);
+        var path = end < 0 ? sessionId[(start + 1)..] : sessionId[(start + 1)..end];
+        var slash = path.LastIndexOf('\\');
+        var file = slash < 0 ? path : path[(slash + 1)..];
+        return file.Length == 0 || file == "#" ? null : file;
+    }
+
+    private static string? ExecutableOf(IAudioSessionControl2 control)
+    {
+        try
+        {
+            control.GetSessionIdentifier(out var id);
+            return ExecutableFromSessionId(id);
+        }
+        catch (COMException)
+        {
+            return null;
+        }
+    }
+
+    private string AppName(IAudioSessionControl2 control, int pid, bool system, string? exe)
     {
         if (system)
         {
             return "System sounds";
         }
 
-        if (_appNames.TryGetValue(pid, out var cached))
+        var cacheKey = pid != 0 ? "p" + pid.ToString(System.Globalization.CultureInfo.InvariantCulture) : "a" + exe;
+        if (_appNames.TryGetValue(cacheKey, out var cached))
         {
             return cached;
         }
@@ -592,7 +655,7 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
         {
         }
 
-        if (name is null)
+        if (name is null && pid != 0)
         {
             try
             {
@@ -613,12 +676,17 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException)
             {
-                name = $"App {pid}";
+                name = null;
             }
         }
 
-        _appNames[pid] = name!;
-        return name!;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = exe is not null ? Path.GetFileNameWithoutExtension(exe) : $"App {pid}";
+        }
+
+        _appNames[cacheKey] = name;
+        return name;
     }
 
     private bool OnEndpoint(string outputId, Action<Endpoint> change) => Mta(() =>
@@ -732,6 +800,7 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
         int processId,
         bool isSystemSounds,
         string appName,
+        string? appId,
         IAudioSessionControl2 control,
         ISimpleAudioVolume volume,
         WindowsSoundBackend owner) : IDisposable
@@ -745,6 +814,12 @@ internal sealed class WindowsSoundBackend : ISoundBackend, IDisposable
         public bool IsSystemSounds { get; } = isSystemSounds;
 
         public string AppName { get; } = appName;
+
+        /// <summary>The program's file name, lower case ("discord.exe"), or "system"; null when unknown.</summary>
+        public string? AppId { get; } = appId;
+
+        /// <summary>The program's file name for the name cache.</summary>
+        public string? Executable => AppId;
 
         public ISimpleAudioVolume Volume { get; } = volume;
 

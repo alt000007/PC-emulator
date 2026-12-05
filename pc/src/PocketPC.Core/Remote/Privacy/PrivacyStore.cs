@@ -19,17 +19,31 @@ public enum PrivacyMethod
     [JsonStringEnumMemberName("dim")]
     Dim,
 
-    /// <summary>A black window that screen capture doesn't see: black, backlight stays on.</summary>
+    /// <summary>
+    /// A black window that screen capture doesn't see: black, backlight stays on. A fallback that's only used when
+    /// chosen for a monitor, never picked by "auto".
+    /// </summary>
     [JsonStringEnumMemberName("cover")]
     Cover,
 
-    /// <summary>Dim plus the cover window: content hidden and almost no light.</summary>
+    /// <summary>Dim plus the cover window: content hidden and almost no light. Only when chosen, like <see cref="Cover"/>.</summary>
     [JsonStringEnumMemberName("dimCover")]
     DimCover,
 
-    /// <summary>Nothing can hide this monitor (no DDC/CI and no capture-hidden windows on this Windows).</summary>
+    /// <summary>Nothing can hide this monitor with the methods "auto" may pick (choose the cover window for it).</summary>
     [JsonStringEnumMemberName("none")]
     None,
+
+    /// <summary>
+    /// Software dimming: the graphics card's gamma ramp scaled down as far as Windows allows. Screen capture sees the
+    /// normal desktop (the ramp is applied after capture), input doesn't undo it, and it works without DDC/CI.
+    /// </summary>
+    [JsonStringEnumMemberName("gamma")]
+    Gamma,
+
+    /// <summary><see cref="Dim"/> plus <see cref="Gamma"/>: the darkest method that keeps the monitor on.</summary>
+    [JsonStringEnumMemberName("dimGamma")]
+    DimGamma,
 }
 
 /// <summary>A monitor as it was just before privacy mode changed it: what to put back, in the monitor's own scale.</summary>
@@ -49,6 +63,18 @@ public sealed class SavedMonitor
 
     /// <summary>Whether it could be dimmed instead (used if turning it off makes it disconnect).</summary>
     public bool CanDim { get; set; }
+
+    /// <summary>Whether software (gamma) dimming could be used instead.</summary>
+    public bool CanGamma { get; set; }
+
+    /// <summary>
+    /// The display's gamma ramp before privacy mode (base64 of 768 little-endian 16-bit values: red, green, blue),
+    /// so a calibrated ramp is put back exactly. Null when it couldn't be read.
+    /// </summary>
+    public string? GammaRamp { get; set; }
+
+    /// <summary>The gamma level applied (1 = normal), the darkest Windows accepted. Null until applied.</summary>
+    public double? GammaLevel { get; set; }
 
     public DateTimeOffset AppliedAt { get; set; }
 }

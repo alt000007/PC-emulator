@@ -11,7 +11,7 @@ namespace PocketPC.Companion;
 internal sealed class PairingForm : Form
 {
     private readonly CompanionHost _host;
-    private readonly PictureBox _qr = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(320, 320), Anchor = AnchorStyles.None };
+    private readonly PictureBox _qr = new() { SizeMode = PictureBoxSizeMode.CenterImage, Size = new Size(320, 320), Anchor = AnchorStyles.None, BackColor = Color.White };
     private readonly Label _code = new() { AutoSize = true, Anchor = AnchorStyles.None };
     private readonly Label _status = new() { AutoSize = true, Anchor = AnchorStyles.None, ForeColor = Color.DimGray };
     private readonly Label _where = new() { AutoSize = true, Anchor = AnchorStyles.None, ForeColor = Color.DimGray };
@@ -86,13 +86,21 @@ internal sealed class PairingForm : Form
         _session = session;
         _paired = false;
 
+        // Sharp edges scan best: a whole number of screen pixels per module, shown 1:1 (no smoothing, no scaling),
+        // with the standard quiet zone around it. As large as fits the box on this screen's DPI.
         using var generator = new QRCodeGenerator();
         using var data = generator.CreateQrCode(uri.ToString(), QRCodeGenerator.ECCLevel.M);
-        var png = new PngByteQRCode(data).GetGraphic(8);
+        var modules = data.ModuleMatrix.Count; // includes the quiet zone
+        var box = Math.Min(_qr.ClientSize.Width, _qr.ClientSize.Height);
+        var pixelsPerModule = Math.Max(3, box / Math.Max(1, modules));
+        var png = new PngByteQRCode(data).GetGraphic(pixelsPerModule);
         using var stream = new MemoryStream(png);
         using var decoded = Image.FromStream(stream);
         _qr.Image?.Dispose();
         _qr.Image = new Bitmap(decoded);
+        _qr.SizeMode = _qr.Image.Width <= _qr.ClientSize.Width && _qr.Image.Height <= _qr.ClientSize.Height
+            ? PictureBoxSizeMode.CenterImage
+            : PictureBoxSizeMode.Zoom;
         _qr.Enabled = true;
 
         _code.Text = PairingCode.Format(session.Code);

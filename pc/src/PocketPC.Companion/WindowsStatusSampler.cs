@@ -1,8 +1,14 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Management;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PocketPC.Core.Remote.Status;
@@ -10,49 +16,76 @@ using PocketPC.Core.Remote.Status;
 namespace PocketPC.Companion;
 
 /// <summary>
-/// The PC's load and temperatures, read only while a phone watches (<see cref="Start"/> … <see cref="Stop"/>):
+/// The PC's load and temperatures, read only while a phone watches (<see cref="Start"/> … <see cref="Stop"/>).
+/// "Verify, never assume": every reading is either a real value or comes with a note saying why it's missing and the
+/// one step that fixes it (<see cref="StatusSample.Notes"/>).
 /// <list type="bullet">
 /// <item>CPU: <c>GetSystemTimes</c>; RAM: <c>GlobalMemoryStatusEx</c>.</item>
-/// <item>GPU load and memory: the "GPU Engine" and "GPU Adapter Memory" performance counters Task Manager uses (any
-/// brand). Load is the busiest engine type, summed over all programs.</item>
+/// <item>GPU load and memory: the graphics vendor's own interface first (AMD ADL, NVIDIA NVML: see
+/// <see cref="IGpuVendorReader"/>); Windows' "GPU Engine" / "GPU Adapter Memory" counters only when that has
+/// nothing (Intel and other cards), opened only then.</item>
 /// <item>GPU temperature: the graphics driver's performance data (what Task Manager shows; WDDM 2.4+ drivers).</item>
-/// <item>CPU temperature needs a kernel driver, which PocketPC doesn't install: it's read from LibreHardwareMonitor
-/// (or Open Hardware Monitor) or HWiNFO when one of them is running, else it's unknown.</item>
+/// <item>CPU temperature needs a kernel driver, which PocketPC doesn't install. Best source: LibreHardwareMonitor's
+/// web server (<c>http://127.0.0.1:8085/data.json</c>, only on this PC); then LibreHardwareMonitor / Open Hardware
+/// Monitor through WMI, or HWiNFO's shared memory.</item>
 /// <item>StreamPilot: whether its process is running.</item>
 /// </list>
 /// </summary>
 internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
 {
+    public const int DefaultLhmPort = 8085;
+
+    private const string Counters = "Windows counters";
+    private const string CountersFix =
+        "Windows' GPU counters can be repaired by an administrator: see \"GPU counters\" in PocketPC's README.";
+
     private static readonly TimeSpan SensorRetry = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WebRetry = TimeSpan.FromSeconds(15);
     private static readonly string[] HwInfoCpuLabels = ["CPU (Tctl/Tdie)", "CPU Package", "CPU (Tdie)", "CPU Die (average)", "CPU (Tctl)", "Core Max", "CPU"];
     private static readonly string[] LhmCpuNames = ["Core (Tctl/Tdie)", "CPU Package", "Core (Tdie)", "Core (Tctl)", "Core Max", "Core Average"];
 
     private readonly ILogger _logger;
     private readonly object _lock = new();
+    private readonly HttpClient _http;
     private ulong _lastIdle;
     private ulong _lastTotal;
     private IntPtr _query;
     private IntPtr _engineCounter;
     private IntPtr _memoryCounter;
+    private bool _pdhOpened;
     private bool _pdhPrimed;
     private List<uint>? _adapters;
+    private List<IGpuVendorReader> _vendors = [];
+    private bool _vendorsOpened;
     private long _sensorsCheckedAt = long.MinValue;
+    private long _webFailedAt = long.MinValue;
     private string? _wmiNamespace;
     private bool _hwinfo;
 
-    public WindowsStatusSampler(ILogger? logger = null) => _logger = logger ?? NullLogger.Instance;
+    public WindowsStatusSampler(ILogger? logger = null, HttpMessageHandler? handler = null)
+    {
+        _logger = logger ?? NullLogger.Instance;
+        _http = new HttpClient(handler ?? new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromMilliseconds(700) })
+        {
+            Timeout = TimeSpan.FromSeconds(1.5),
+        };
+    }
 
-    /// <summary>Why GPU load can't be read (no counters on this PC…), for diagnostics.</summary>
+    /// <summary>Why Windows' GPU counters can't be read (no counters, PDH error…), or null.</summary>
     public string? GpuError { get; private set; }
+
+    /// <summary>LibreHardwareMonitor's web server port (its own setting when readable, else 8085).</summary>
+    public int LhmPort { get; private set; } = DefaultLhmPort;
 
     public void Start()
     {
         lock (_lock)
         {
             _lastIdle = _lastTotal = 0;
-            OpenPdh();
+            OpenVendors();
             OpenAdapters();
             _sensorsCheckedAt = long.MinValue;
+            _webFailedAt = long.MinValue;
         }
     }
 
@@ -62,29 +95,59 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
         {
             ClosePdh();
             CloseAdapters();
+            CloseVendors();
         }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _http.Dispose();
+    }
 
     public StatusSample Sample()
     {
         lock (_lock)
         {
+            if (!_vendorsOpened)
+            {
+                OpenVendors(); // sampled without Start (self-check)
+            }
+
+            var notes = new Dictionary<string, MetricNote>(StringComparer.Ordinal);
             var (used, total) = Memory();
-            var (gpu, gpuMemory) = Gpu();
-            var (cpuTemp, source) = CpuTemperature();
+            var cpu = Cpu();
+            var gpu = GpuLoadAndMemory(notes);
+            var gpuTemp = GpuTemperature();
+            if (gpuTemp is null)
+            {
+                notes[StatusSample.GpuTempKey] = MetricNote.Unavailable(
+                    _adapters is { Count: > 0 }
+                        ? "The graphics driver doesn't report a temperature to Windows."
+                        : "Windows doesn't list a graphics driver that reports temperatures (WDDM 2.4 or newer needed).");
+            }
+
+            var (cpuTemp, source, cpuTempNote) = CpuTemperature();
+            if (cpuTempNote is not null)
+            {
+                notes[StatusSample.CpuTempKey] = cpuTempNote;
+            }
+
             return new StatusSample
             {
-                Cpu = Cpu(),
+                Cpu = cpu,
                 RamUsedMb = used,
                 RamTotalMb = total,
-                Gpu = gpu,
-                GpuMemoryUsedMb = gpuMemory,
-                GpuTemp = GpuTemperature(),
+                Gpu = gpu.Load,
+                GpuMemoryUsedMb = gpu.MemoryMb,
+                GpuMemoryTotalMb = gpu.MemoryTotalMb,
+                GpuSource = gpu.Source,
+                GpuName = gpu.Name,
+                GpuTemp = gpuTemp,
                 CpuTemp = cpuTemp,
                 CpuTempSource = source,
                 StreamPilot = Running("StreamPilot"),
+                Notes = notes.Count == 0 ? null : notes,
             };
         }
     }
@@ -124,23 +187,168 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
         return ((long)(status.TotalPhys - status.AvailPhys) / Mb, (long)status.TotalPhys / Mb);
     }
 
-    // ---- GPU load and memory (performance counters) ----
+    // ---- GPU load and memory: vendor interface, then Windows' counters ----
+
+    private void OpenVendors()
+    {
+        CloseVendors();
+        _vendorsOpened = true;
+        foreach (var open in new Func<IGpuVendorReader?>[] { NvmlReader.Open, AdlReader.Open })
+        {
+            try
+            {
+                if (open() is { } reader)
+                {
+                    _vendors.Add(reader);
+                    _logger.LogInformation("GPU readings from {Source} ({Name})", reader.Source, reader.Name);
+                }
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or SEHException)
+            {
+                _logger.LogDebug(e, "A GPU vendor interface didn't load");
+            }
+        }
+    }
+
+    private void CloseVendors()
+    {
+        foreach (var reader in _vendors)
+        {
+            reader.Dispose();
+        }
+
+        _vendors = [];
+        _vendorsOpened = false;
+    }
+
+    private (double? Load, long? MemoryMb, long? MemoryTotalMb, string? Source, string? Name) GpuLoadAndMemory(Dictionary<string, MetricNote> notes)
+    {
+        double? load = null;
+        long? memory = null, memoryTotal = null;
+        string? loadSource = null, memorySource = null, name = null;
+        var vendorProblems = new List<string>();
+        foreach (var reader in _vendors)
+        {
+            GpuReading? reading = null;
+            try
+            {
+                reading = reader.Read();
+            }
+            catch (Exception e) when (e is SEHException or AccessViolationException)
+            {
+                _logger.LogWarning(e, "{Source} failed", reader.Source);
+            }
+
+            if (reader.Problem is { } problem)
+            {
+                vendorProblems.Add(problem);
+            }
+
+            if (reading is null)
+            {
+                continue;
+            }
+
+            name ??= reader.Name;
+            if (load is null && reading.LoadPercent is { } l)
+            {
+                load = l;
+                loadSource = reader.Source;
+            }
+
+            if (memory is null && reading.MemoryUsedMb is { } m)
+            {
+                memory = m;
+                memoryTotal = reading.MemoryTotalMb;
+                memorySource = reader.Source;
+            }
+        }
+
+        var measuring = false;
+        if (load is null || memory is null)
+        {
+            if (!_pdhOpened)
+            {
+                OpenPdh();
+            }
+
+            var (counterLoad, counterMemory, first) = Gpu();
+            measuring = first;
+            if (load is null && counterLoad is not null)
+            {
+                load = counterLoad;
+                loadSource = Counters;
+            }
+
+            if (memory is null && counterMemory is not null)
+            {
+                memory = counterMemory;
+                memorySource = Counters;
+            }
+        }
+        else
+        {
+            ClosePdh(); // the vendor interface has both: don't keep Windows' counters open
+        }
+
+        if (load is null && !measuring)
+        {
+            notes[StatusSample.GpuKey] = GpuNote("load", vendorProblems);
+        }
+
+        if (memory is null && !measuring)
+        {
+            notes[StatusSample.GpuMemoryKey] = GpuNote("memory use", vendorProblems);
+        }
+
+        var source = loadSource == memorySource || memorySource is null ? loadSource : loadSource is null ? memorySource : loadSource + " + " + memorySource;
+        return (load, memory, memoryTotal, source, name);
+    }
+
+    private MetricNote GpuNote(string what, List<string> vendorProblems)
+    {
+        var reason = new StringBuilder();
+        if (vendorProblems.Count > 0)
+        {
+            reason.Append(string.Join(' ', vendorProblems.Distinct())).Append(' ');
+        }
+        else if (_vendors.Count == 0)
+        {
+            reason.Append("No NVIDIA or AMD driver interface was found (Intel and other GPUs use Windows' counters). ");
+        }
+        else
+        {
+            reason.Append(CultureInfo.InvariantCulture, $"The graphics driver didn't report GPU {what}. ");
+        }
+
+        if (GpuError is { } error)
+        {
+            reason.Append(CultureInfo.InvariantCulture, $"Windows' GPU counters aren't working on this PC ({error}).");
+            return MetricNote.Unavailable(reason.ToString().Trim(), CountersFix);
+        }
+
+        reason.Append(CultureInfo.InvariantCulture, $"Windows' GPU counters don't list GPU {what} either.");
+        return MetricNote.Unavailable(reason.ToString().Trim());
+    }
 
     private void OpenPdh()
     {
         ClosePdh();
+        _pdhOpened = true;
         GpuError = null;
-        if (PdhOpenQueryW(null, IntPtr.Zero, out _query) != 0)
+        var status = PdhOpenQueryW(null, IntPtr.Zero, out _query);
+        if (status != 0)
         {
-            GpuError = "no performance counters";
+            GpuError = $"no performance counters, error 0x{status:X8}";
             _query = IntPtr.Zero;
             return;
         }
 
         // English names, whatever language Windows is in. "*" picks up programs that start using the GPU later.
-        if (PdhAddEnglishCounterW(_query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _engineCounter) != 0)
+        status = PdhAddEnglishCounterW(_query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _engineCounter);
+        if (status != 0)
         {
-            GpuError = "no GPU engine counters (old driver or Windows)";
+            GpuError = $"no GPU engine counters, error 0x{status:X8}";
             _engineCounter = IntPtr.Zero;
         }
 
@@ -162,19 +370,28 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
 
         _engineCounter = _memoryCounter = IntPtr.Zero;
         _pdhPrimed = false;
+        _pdhOpened = false;
     }
 
-    private (double? Load, long? MemoryMb) Gpu()
+    /// <summary>Windows' counters; <c>First</c> is true when this was only the starting reading of a rate.</summary>
+    private (double? Load, long? MemoryMb, bool First) Gpu()
     {
-        if (_query == IntPtr.Zero || PdhCollectQueryData(_query) != 0)
+        if (_query == IntPtr.Zero)
         {
-            return (null, null);
+            return (null, null, false);
+        }
+
+        var status = PdhCollectQueryData(_query);
+        if (status != 0)
+        {
+            GpuError = status == PdhNoData ? "PDH_NO_DATA, error 0x800007D5" : $"error 0x{status:X8}";
+            return (null, null, false);
         }
 
         if (!_pdhPrimed)
         {
             _pdhPrimed = true;
-            return (null, null);
+            return (null, null, true);
         }
 
         double? load = null;
@@ -206,7 +423,12 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
             memory = (long)(adapters.Max(a => a.Value) / (1024 * 1024));
         }
 
-        return (load, memory);
+        if (load is not null || memory is not null)
+        {
+            GpuError = null;
+        }
+
+        return (load, memory, false);
     }
 
     private static List<(string Name, double Value)>? Values(IntPtr counter)
@@ -343,16 +565,22 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
         }
     }
 
-    // ---- CPU temperature (LibreHardwareMonitor / HWiNFO) ----
+    // ---- CPU temperature: LibreHardwareMonitor's web server, then WMI / HWiNFO ----
 
-    private (double? Celsius, string? Source) CpuTemperature()
+    private (double? Celsius, string? Source, MetricNote? Note) CpuTemperature()
     {
+        var web = LhmWebCpuTemperature();
+        if (web.Celsius is { } fromWeb)
+        {
+            return (fromWeb, "LibreHardwareMonitor", null);
+        }
+
         // A tool found earlier is read every time; while none is found, look again every 30 s (not every reading).
         if (_wmiNamespace is { } known)
         {
             if (WmiCpuTemperature(known) is { } value)
             {
-                return (value, SourceName(known));
+                return (value, SourceName(known), null);
             }
 
             _wmiNamespace = null;
@@ -362,35 +590,158 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
         {
             if (HwInfoCpuTemperature() is { } value)
             {
-                return (value, "HWiNFO");
+                return (value, "HWiNFO", null);
             }
 
             _hwinfo = false;
         }
 
         var now = Stopwatch.GetTimestamp();
-        if (_sensorsCheckedAt != long.MinValue && Stopwatch.GetElapsedTime(_sensorsCheckedAt, now) < SensorRetry)
+        if (_sensorsCheckedAt == long.MinValue || Stopwatch.GetElapsedTime(_sensorsCheckedAt, now) >= SensorRetry)
         {
-            return (null, null);
-        }
-
-        _sensorsCheckedAt = now;
-        foreach (var ns in new[] { @"root\LibreHardwareMonitor", @"root\OpenHardwareMonitor" })
-        {
-            if (WmiCpuTemperature(ns) is { } value)
+            _sensorsCheckedAt = now;
+            foreach (var ns in new[] { @"root\LibreHardwareMonitor", @"root\OpenHardwareMonitor" })
             {
-                _wmiNamespace = ns;
-                return (value, SourceName(ns));
+                if (WmiCpuTemperature(ns) is { } value)
+                {
+                    _wmiNamespace = ns;
+                    return (value, SourceName(ns), null);
+                }
+            }
+
+            if (HwInfoCpuTemperature() is { } hw)
+            {
+                _hwinfo = true;
+                return (hw, "HWiNFO", null);
             }
         }
 
-        if (HwInfoCpuTemperature() is { } hw)
+        return (null, null, web.Note);
+    }
+
+    /// <summary>
+    /// CPU temperature from LibreHardwareMonitor's "Remote Web Server" (only asked on this PC, 127.0.0.1). When it
+    /// doesn't answer, it's asked again after 15 s, so a missing server never slows the readings down.
+    /// </summary>
+    private (double? Celsius, MetricNote Note) LhmWebCpuTemperature()
+    {
+        var lhm = FindLhm();
+        LhmPort = lhm.Port ?? DefaultLhmPort;
+        var now = Stopwatch.GetTimestamp();
+        var skip = _webFailedAt != long.MinValue && Stopwatch.GetElapsedTime(_webFailedAt, now) < WebRetry;
+        if (!skip)
         {
-            _hwinfo = true;
-            return (hw, "HWiNFO");
+            try
+            {
+                using var response = _http.GetAsync(new Uri($"http://127.0.0.1:{LhmPort}/data.json")).GetAwaiter().GetResult();
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    _webFailedAt = now;
+                    return (null, MetricNote.NeedsSetup(
+                        "LibreHardwareMonitor's web server asks for a password.",
+                        "In LibreHardwareMonitor: Options > Remote Web Server > turn off Authentication."));
+                }
+
+                if (response.IsSuccessStatusCode)
+                {
+                    using var stream = response.Content.ReadAsStream();
+                    using var json = JsonDocument.Parse(stream);
+                    var reading = LhmData.CpuTemperature(json.RootElement);
+                    _webFailedAt = long.MinValue;
+                    if (reading.Celsius is { } celsius)
+                    {
+                        return (celsius, null!);
+                    }
+
+                    return (null, MetricNote.NeedsSetup(
+                        reading.CpuFound
+                            ? "LibreHardwareMonitor sees the CPU but can't read its temperature sensors."
+                            : "LibreHardwareMonitor's web server doesn't list the CPU.",
+                        "Run LibreHardwareMonitor as administrator (it needs that to read the CPU's sensors)."));
+                }
+
+                _webFailedAt = now;
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException or IOException)
+            {
+                _webFailedAt = now;
+                _logger.LogTrace(e, "LibreHardwareMonitor web server: no answer");
+            }
         }
 
-        return (null, null);
+        if (lhm.Running)
+        {
+            var port = LhmPort == DefaultLhmPort ? "" : $" (port {LhmPort})";
+            return (null, MetricNote.NeedsSetup(
+                $"LibreHardwareMonitor is running, but its web server{port} isn't answering.",
+                "In LibreHardwareMonitor: Options > Remote Web Server > Run."));
+        }
+
+        return (null, MetricNote.NeedsSetup(
+            "CPU temperature needs LibreHardwareMonitor: Windows can't read it without a driver, and PocketPC doesn't install one.",
+            "Start LibreHardwareMonitor as administrator and turn on Options > Remote Web Server > Run."));
+    }
+
+    /// <summary>Whether LibreHardwareMonitor runs, and its web server port from its own settings file when readable.</summary>
+    private static (bool Running, int? Port) FindLhm()
+    {
+        var processes = Process.GetProcessesByName("LibreHardwareMonitor");
+        try
+        {
+            if (processes.Length == 0)
+            {
+                return (false, null);
+            }
+
+            // It usually runs as administrator: only the limited query works on it from PocketPC.
+            var path = ImagePath(processes[0].Id);
+            if (path is null)
+            {
+                return (true, null);
+            }
+
+            var config = Path.Combine(Path.GetDirectoryName(path) ?? "", "LibreHardwareMonitor.config");
+            return (true, File.Exists(config) ? ListenerPort(File.ReadAllText(config)) : null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        {
+            return (processes.Length > 0, null);
+        }
+        finally
+        {
+            foreach (var process in processes)
+            {
+                process.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The web server port in LibreHardwareMonitor's settings (<c>&lt;add key="listenerPort" value="8085" /&gt;</c>).</summary>
+    internal static int? ListenerPort(string config)
+    {
+        var match = Regex.Match(config, "key=\"listenerPort\"\\s+value=\"(\\d{1,5})\"", RegexOptions.CultureInvariant);
+        return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            && port is > 0 and < 65536 ? port : null;
+    }
+
+    private static string? ImagePath(int processId)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            var buffer = new StringBuilder(1024);
+            var size = buffer.Capacity;
+            return QueryFullProcessImageName(handle, 0, buffer, ref size) ? buffer.ToString(0, size) : null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
     }
 
     private static string SourceName(string ns) =>
@@ -495,6 +846,8 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
     private const uint PdhFmtDouble = 0x00000200;
     private const uint PdhFmtNoCap100 = 0x00008000;
     private const uint PdhMoreData = 0x800007D2;
+    private const uint PdhNoData = 0x800007D5;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int KmtQaiTypeAdapterPerfData = 62;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -602,6 +955,15 @@ internal sealed class WindowsStatusSampler : IStatusSampler, IDisposable
 
     [DllImport("pdh.dll")]
     private static extern uint PdhCloseQuery(IntPtr query);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     [DllImport("gdi32.dll")]
     private static extern int D3DKMTEnumAdapters2(ref D3DKMT_ENUMADAPTERS2 enumerate);

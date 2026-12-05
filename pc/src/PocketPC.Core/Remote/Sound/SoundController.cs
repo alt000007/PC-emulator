@@ -574,14 +574,20 @@ public sealed class SoundController : IRoomSound, IDisposable
             return RemoteReply.Fail("unknown_app", 404);
         }
 
-        var ok = false;
+        // An app can have several sessions (processes, outputs): it's only "done" when Windows took every one.
+        var failed = 0;
         foreach (var session in sessions)
         {
-            ok |= mute ? _backend.SetSessionMute(session.Id, muted) : _backend.SetSessionVolume(session.Id, value / 100f);
+            if (!(mute ? _backend.SetSessionMute(session.Id, muted) : _backend.SetSessionVolume(session.Id, value / 100f)))
+            {
+                failed++;
+            }
         }
 
         Schedule();
-        return ok ? RemoteReply.Ok() : RemoteReply.Fail("device_error", 502);
+        return failed == 0 ? RemoteReply.Ok()
+            : failed == sessions.Count ? RemoteReply.Fail("device_error", 502)
+            : RemoteReply.Fail("partly_applied", 502, $"Windows refused {failed} of the app's {sessions.Count} sound sessions.");
     }
 
     private async Task<RemoteReply> SonarCommand(RemoteCall call, bool mute)
@@ -637,7 +643,14 @@ public sealed class SoundController : IRoomSound, IDisposable
 
     // ---- Section ----
 
-    private static string AppKey(SoundSession session) => session.IsSystemSounds ? "system" : "p" + session.ProcessId;
+    /// <summary>
+    /// The phone's id for an app: one entry per program (all its processes and outputs together) when the backend
+    /// knows the program, else per process. At most 40 characters (the command's limit).
+    /// </summary>
+    private static string AppKey(SoundSession session) =>
+        session.IsSystemSounds ? "system"
+        : session.AppId is { Length: > 0 } app ? ("a:" + app)[..Math.Min(40, app.Length + 2)]
+        : "p" + session.ProcessId;
 
     private static int Percent(float level) => (int)Math.Round(Math.Clamp(level, 0f, 1f) * 100);
 
@@ -685,6 +698,16 @@ public sealed class SoundController : IRoomSound, IDisposable
                         volume = Percent(g.Max(s => s.Volume)),
                         muted = g.All(s => s.Muted),
                         playing = g.Any(s => s.Playing),
+
+                        // Which outputs it plays on (speakers, a Sonar channel, VB-Cable…), playing ones first.
+                        outputs = g.OrderByDescending(s => s.Playing)
+                            .Select(s => s.OutputId)
+                            .Distinct(StringComparer.Ordinal)
+                            .ToList(),
+                        outputNames = g.OrderByDescending(s => s.Playing)
+                            .Select(s => outputs.FirstOrDefault(o => o.Id == s.OutputId)?.Name ?? "?")
+                            .Distinct(StringComparer.Ordinal)
+                            .ToList(),
                     })
                     .OrderByDescending(a => a.playing)
                     .ThenBy(a => a.id == "system")

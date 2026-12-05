@@ -252,10 +252,22 @@ final class DisplayPanel implements RemotePanel {
                 power.setChecked(true);
                 updatingSwitch = false;
             }
-            if (m.optBoolean("ddc") && has(m, "error")) {
+            if (!m.optBoolean("ddc")) {
+                // The PC asks a silent screen again a few times (it may have been waking up); say so until it gives up.
+                String reason = noDdcText(m.isNull("noDdcReason") ? "" : m.optString("noDdcReason"));
+                note.setText(m.optBoolean("ddcRetrying")
+                        ? context.getString(R.string.pocketpc_remote_ddc_retrying) + "\n" + reason
+                        : reason);
+                note.setVisibility(View.VISIBLE);
+            } else if (has(m, "error")) {
                 note.setText(R.string.pocketpc_remote_monitor_no_reply);
                 note.setVisibility(View.VISIBLE);
-            } else if (m.optBoolean("ddc") && (brightness != null || contrast != null || power != null)) {
+            } else if ("not_confirmed".equals(m.optString("verified"))) {
+                // Verify, don't assume: the screen was asked for the values again and didn't report the change.
+                String detail = m.isNull("verifyDetail") ? "" : m.optString("verifyDetail");
+                note.setText(context.getString(R.string.pocketpc_remote_not_confirmed, detail));
+                note.setVisibility(View.VISIBLE);
+            } else if (brightness != null || contrast != null || power != null) {
                 note.setVisibility(View.GONE);
             }
         }

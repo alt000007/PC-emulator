@@ -228,12 +228,51 @@ final class PrivacyPanel implements RemotePanel {
 
         String appNames = hasApps ? join(apps) : context.getString(R.string.pocketpc_privacy_lights_no_app);
         JSONArray failed = section.optJSONArray("lightsFailed");
+        String summary;
         if (on && section.optBoolean("lightsHeld") && failed != null && failed.length() > 0) {
-            lightsNote.setText(context.getString(R.string.pocketpc_privacy_lights_failed, join(failed)));
+            summary = context.getString(R.string.pocketpc_privacy_lights_failed, join(failed));
         } else if (on && section.optBoolean("lightsHeld")) {
-            lightsNote.setText(context.getString(R.string.pocketpc_privacy_lights_held, appNames));
+            summary = context.getString(R.string.pocketpc_privacy_lights_held, appNames);
         } else {
-            lightsNote.setText(context.getString(R.string.pocketpc_privacy_lights_note, appNames));
+            summary = context.getString(R.string.pocketpc_privacy_lights_note, appNames);
+        }
+
+        // Each lighting app's own state, reason and fix (PocketPC on the PC from the hardware-test fixes on).
+        StringBuilder text = new StringBuilder(summary);
+        JSONArray status = section.optJSONArray("lightsStatus");
+        for (int i = 0; status != null && i < status.length(); i++) {
+            JSONObject app = status.optJSONObject(i);
+            if (app == null) {
+                continue;
+            }
+            text.append('\n').append(context.getString(R.string.pocketpc_privacy_light_line,
+                    app.optString("app"), lightState(app.optString("state"))));
+            String reason = app.isNull("reason") ? null : app.optString("reason", null);
+            String fix = app.isNull("fix") ? null : app.optString("fix", null);
+            if (reason != null && !reason.isEmpty()) {
+                text.append(". ").append(reason);
+            }
+            if (fix != null && !fix.isEmpty()) {
+                text.append(' ').append(context.getString(R.string.pocketpc_privacy_fix, fix));
+            }
+        }
+        lightsNote.setText(text.toString());
+    }
+
+    private String lightState(String state) {
+        switch (state) {
+            case "ready":
+                return context.getString(R.string.pocketpc_privacy_light_ready);
+            case "confirmed":
+                return context.getString(R.string.pocketpc_privacy_light_confirmed);
+            case "sent_not_confirmed":
+                return context.getString(R.string.pocketpc_privacy_light_sent);
+            case "needs_setup":
+                return context.getString(R.string.pocketpc_privacy_light_needs_setup);
+            case "unavailable":
+                return context.getString(R.string.pocketpc_privacy_light_unavailable);
+            default:
+                return context.getString(R.string.pocketpc_privacy_light_failed);
         }
     }
 
@@ -296,6 +335,30 @@ final class PrivacyPanel implements RemotePanel {
         } else if (m.optBoolean("dropsWhenOff") && "auto".equals(choice)) {
             monitorList.addView(text(context.getString(R.string.pocketpc_privacy_drops_note)));
         }
+
+        // While on: what the PC checked for this screen ("verify, never assume").
+        String state = m.isNull("state") ? null : m.optString("state", null);
+        String detail = m.isNull("stateDetail") ? "" : m.optString("stateDetail", "");
+        if (state != null) {
+            String line;
+            switch (state) {
+                case "confirmed":
+                    line = context.getString(R.string.pocketpc_privacy_state_confirmed);
+                    break;
+                case "failed":
+                    line = context.getString(R.string.pocketpc_privacy_state_failed, detail);
+                    break;
+                default:
+                    line = context.getString(R.string.pocketpc_privacy_state_sent, detail);
+                    break;
+            }
+            if (m.has("gammaLevel") && !m.isNull("gammaLevel")) {
+                line += " " + context.getString(R.string.pocketpc_privacy_gamma_level, m.optInt("gammaLevel"));
+            }
+            TextView view = text(line);
+            view.setTextAppearance(android.R.style.TextAppearance_Small);
+            monitorList.addView(view);
+        }
     }
 
     private void chooseMethod(final String monitorId, String name, JSONArray available) {
@@ -325,6 +388,10 @@ final class PrivacyPanel implements RemotePanel {
                 return context.getString(R.string.pocketpc_privacy_method_off);
             case "dim":
                 return context.getString(R.string.pocketpc_privacy_method_dim);
+            case "gamma":
+                return context.getString(R.string.pocketpc_privacy_method_gamma);
+            case "dimGamma":
+                return context.getString(R.string.pocketpc_privacy_method_dim_gamma);
             case "cover":
                 return context.getString(R.string.pocketpc_privacy_method_cover);
             case "dimCover":
@@ -342,6 +409,8 @@ final class PrivacyPanel implements RemotePanel {
                 return context.getString(R.string.pocketpc_privacy_problem_cover_failed);
             case "cannot_hide":
                 return context.getString(R.string.pocketpc_privacy_problem_cannot_hide);
+            case "gamma_refused":
+                return context.getString(R.string.pocketpc_privacy_problem_gamma_refused);
             case "gone":
                 return context.getString(R.string.pocketpc_privacy_problem_gone);
             default:

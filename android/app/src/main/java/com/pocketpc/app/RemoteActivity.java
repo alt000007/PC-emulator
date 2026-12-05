@@ -783,7 +783,10 @@ public class RemoteActivity extends Activity {
             case "nothing_pending":
                 return getString(R.string.pocketpc_remote_err_nothing_pending);
             case "not_applied":
-                return getString(R.string.pocketpc_remote_err_not_applied);
+                // The PC says why when it knows (e.g. "Windows refused PocketPC's power request (error 5).").
+                return e.detail == null ? getString(R.string.pocketpc_remote_err_not_applied) : e.detail;
+            case "partly_applied":
+                return getString(R.string.pocketpc_remote_err_partly_applied, e.detail == null ? "" : e.detail);
             case "unknown_schedule":
                 return getString(R.string.pocketpc_remote_err_unknown_schedule);
             case "too_many_schedules":

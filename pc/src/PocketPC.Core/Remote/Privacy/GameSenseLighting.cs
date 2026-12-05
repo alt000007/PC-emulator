@@ -17,6 +17,11 @@ namespace PocketPC.Core.Remote.Privacy;
 /// SteelSeries device, and sends their events. GG shows that while it keeps hearing from PocketPC (within 15 s).</item>
 /// <item>Handing back: PocketPC stops and removes its "game", so GG shows your own lighting again and nothing of
 /// PocketPC's stays in GG.</item>
+/// <item>Only offered when a SteelSeries device is connected (<c>deviceConnected</c>): GG with only a headset that
+/// has no lights, or nothing plugged in, has nothing to switch off.</item>
+/// <item>A GG that is still starting often refuses the first registration: PocketPC waits a moment and tries again
+/// (twice) within the same round.</item>
+/// <item>GameSense can't read the lighting back, so success is reported as "sent, not confirmed".</item>
 /// </list>
 /// </summary>
 public sealed class GameSenseLighting : ILightingApp, IDisposable
@@ -26,6 +31,8 @@ public sealed class GameSenseLighting : ILightingApp, IDisposable
 
     /// <summary>Silence after which GG gives the lighting back by itself (its own default).</summary>
     public const int DeinitializeMs = 15_000;
+
+    private const string NotConfirmed = "SteelSeries GameSense can't report what the lights show; check them yourself.";
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
 
@@ -46,6 +53,8 @@ public sealed class GameSenseLighting : ILightingApp, IDisposable
     private readonly IReadOnlyList<string> _corePropsPaths;
     private readonly HttpClient _http;
     private readonly ILogger _logger;
+    private readonly Func<bool?>? _deviceConnected;
+    private readonly TimeSpan _retryDelay;
     private readonly object _lock = new();
     private readonly HashSet<string> _bindFailuresLogged = new(StringComparer.Ordinal);
 
@@ -53,7 +62,18 @@ public sealed class GameSenseLighting : ILightingApp, IDisposable
     private string? _registeredAt;
     private List<string> _boundEvents = [];
 
-    public GameSenseLighting(IReadOnlyList<string>? corePropsPaths = null, ILogger? logger = null, HttpMessageHandler? handler = null)
+    /// <param name="corePropsPaths">Where GG writes its address (tests use their own).</param>
+    /// <param name="logger">Log.</param>
+    /// <param name="handler">HTTP handler (tests).</param>
+    /// <param name="deviceConnected">Whether a SteelSeries device is plugged in (true/false), or null when unknown.
+    /// False means GG isn't offered: there's nothing to switch off.</param>
+    /// <param name="retryDelay">The first wait before trying again when GG refuses (the second is three times as long).</param>
+    public GameSenseLighting(
+        IReadOnlyList<string>? corePropsPaths = null,
+        ILogger? logger = null,
+        HttpMessageHandler? handler = null,
+        Func<bool?>? deviceConnected = null,
+        TimeSpan? retryDelay = null)
     {
         var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         _corePropsPaths = corePropsPaths ??
@@ -62,6 +82,8 @@ public sealed class GameSenseLighting : ILightingApp, IDisposable
             Path.Combine(programData, "SteelSeries", "GG", "coreProps.json"),
         ];
         _logger = logger ?? NullLogger.Instance;
+        _deviceConnected = deviceConnected;
+        _retryDelay = retryDelay ?? TimeSpan.FromMilliseconds(500);
         _http = new HttpClient(handler ?? new SocketsHttpHandler { UseProxy = false, ConnectTimeout = Timeout }) { Timeout = Timeout };
     }
 
@@ -70,48 +92,73 @@ public sealed class GameSenseLighting : ILightingApp, IDisposable
     /// <summary>GG (or Engine 3) is installed: its folder with coreProps.json exists.</summary>
     public bool Installed => _corePropsPaths.Any(p => Directory.Exists(Path.GetDirectoryName(p)));
 
-    public async Task<bool> TurnOffAsync(CancellationToken cancellation)
+    public LightingResult? Check()
+    {
+        if (_deviceConnected?.Invoke() == false)
+        {
+            return LightingResult.Unavailable("No SteelSeries device is connected, so there is nothing to switch off.");
+        }
+
+        return ReadAddress() is null
+            ? LightingResult.NeedsSetup("SteelSeries GG isn't running.", "Start SteelSeries GG.")
+            : null;
+    }
+
+    public async Task<LightingResult> TurnOffAsync(CancellationToken cancellation)
     {
         var address = ReadAddress();
         if (address is null)
         {
-            return false; // GG isn't running
+            return LightingResult.NeedsSetup("SteelSeries GG isn't running.", "Start SteelSeries GG.");
         }
 
-        List<string> events;
-        lock (_lock)
+        // A GG that is still starting (or just restarted and forgot PocketPC) refuses at first: wait and try again.
+        for (var attempt = 0; ; attempt++)
         {
-            events = _registeredAt == address ? _boundEvents : [];
-        }
-
-        if (events.Count == 0)
-        {
-            events = await RegisterAsync(address, cancellation);
-            if (events.Count == 0)
-            {
-                return false;
-            }
-        }
-
-        // value_optional: GG runs the handlers on every event, so lighting changed by something else is put back.
-        var sent = 0;
-        foreach (var name in events)
-        {
-            if (await PostAsync(address, "game_event", new { game = Game, @event = name, data = new { value = 1 } }, cancellation))
-            {
-                sent++;
-            }
-        }
-
-        if (sent == 0)
-        {
+            List<string> events;
             lock (_lock)
             {
-                _registeredAt = null; // GG restarted (and forgot us) or moved: register again next time
+                events = _registeredAt == address ? _boundEvents : [];
             }
-        }
 
-        return sent > 0;
+            if (events.Count == 0)
+            {
+                events = await RegisterAsync(address, cancellation);
+            }
+
+            if (events.Count > 0)
+            {
+                // value_optional: GG runs the handlers on every event, so lighting changed by something else is put back.
+                var sent = 0;
+                foreach (var name in events)
+                {
+                    if (await PostAsync(address, "game_event", new { game = Game, @event = name, data = new { value = 1 } }, cancellation))
+                    {
+                        sent++;
+                    }
+                }
+
+                if (sent > 0)
+                {
+                    return LightingResult.SentUnconfirmed(NotConfirmed);
+                }
+
+                lock (_lock)
+                {
+                    _registeredAt = null; // GG restarted (and forgot us) or moved: register again
+                }
+            }
+
+            if (attempt >= 2)
+            {
+                return LightingResult.Failed(
+                    "SteelSeries GG didn't accept PocketPC's lighting events.",
+                    "Make sure SteelSeries GG is running and its Engine is enabled, then try again.");
+            }
+
+            await Task.Delay(attempt == 0 ? _retryDelay : _retryDelay * 3, cancellation);
+            address = ReadAddress() ?? address; // GG may have moved to a new port meanwhile
+        }
     }
 
     public async Task ReleaseAsync(CancellationToken cancellation)

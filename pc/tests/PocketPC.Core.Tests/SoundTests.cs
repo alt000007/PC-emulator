@@ -135,6 +135,52 @@ public sealed class SoundTests : IDisposable
     }
 
     [Fact]
+    public async Task One_app_on_several_outputs_and_processes_is_one_entry_that_says_where_it_plays()
+    {
+        // Like the hardware test: Discord in Sonar's Chat channel and on VB-Cable (for OBS), from two processes,
+        // and a browser whose tabs share one session (process id 0, named from Windows' session id).
+        _sound.Add(new SoundOutput("sonar-chat", "SteelSeries Sonar - Chat", OutputKind.Sonar, false, 1f, false));
+        _sound.Add(new SoundOutput("cable", "CABLE Input (VB-Audio Virtual Cable)", OutputKind.Virtual, false, 1f, false));
+        _sound.Add(new SoundSession("d1", 300, "Discord", false, "cable", 0.5f, false, false, AppId: "discord.exe"));
+        _sound.Add(new SoundSession("d2", 301, "Discord", false, "sonar-chat", 0.7f, false, true, AppId: "discord.exe"));
+        _sound.Add(new SoundSession("o1", 0, "opera", false, "sonar-game", 1f, false, true, AppId: "opera.exe"));
+
+        var apps = (await SectionAsync()).GetProperty("apps").EnumerateArray().ToList();
+
+        var discord = Assert.Single(apps, a => a.GetProperty("id").GetString() == "a:discord.exe");
+        Assert.Equal("Discord", discord.GetProperty("name").GetString());
+        Assert.True(discord.GetProperty("playing").GetBoolean());
+        Assert.Equal(70, discord.GetProperty("volume").GetInt32());
+        Assert.Equal(["sonar-chat", "cable"], discord.GetProperty("outputs").EnumerateArray().Select(o => o.GetString())); // playing first
+        Assert.Equal(["SteelSeries Sonar - Chat", "CABLE Input (VB-Audio Virtual Cable)"], discord.GetProperty("outputNames").EnumerateArray().Select(o => o.GetString()));
+        Assert.Single(apps, a => a.GetProperty("id").GetString() == "a:opera.exe"); // shared session (pid 0) still listed
+
+        // One slider moves every Discord session, on every output.
+        Assert.True((await Run("sound.setAppVolume", new { app = "a:discord.exe", value = 40 })).IsOk);
+        Assert.Equal(0.40f, _sound.Session("d1").Volume, 2);
+        Assert.Equal(0.40f, _sound.Session("d2").Volume, 2);
+        Assert.Equal(0.8f, _sound.Session("s1").Volume, 2); // others untouched
+    }
+
+    [Fact]
+    public async Task An_app_volume_Windows_only_partly_took_is_not_reported_as_done()
+    {
+        _sound.Add(new SoundOutput("cable", "CABLE Input (VB-Audio Virtual Cable)", OutputKind.Virtual, false, 1f, false));
+        _sound.Add(new SoundSession("d1", 300, "Discord", false, "cable", 0.5f, false, false, AppId: "discord.exe"));
+        _sound.Add(new SoundSession("d2", 301, "Discord", false, "sonar-game", 0.5f, false, true, AppId: "discord.exe"));
+        _sound.RefusedSessions.Add("d1");
+
+        var partly = await Run("sound.setAppMute", new { app = "a:discord.exe", muted = true });
+        Assert.False(partly.IsOk);
+        Assert.Equal("partly_applied", partly.Error);
+        Assert.Contains("1 of the app's 2", partly.Detail, StringComparison.Ordinal);
+
+        _sound.RefusedSessions.Add("d2");
+        Assert.Equal("device_error", (await Run("sound.setAppVolume", new { app = "a:discord.exe", value = 10 })).Error);
+        Assert.Equal("unknown_app", (await Run("sound.setAppVolume", new { app = "a:nothere.exe", value = 10 })).Error);
+    }
+
+    [Fact]
     public async Task The_cap_lowers_the_room_and_keeps_it_there_even_after_a_restart()
     {
         Assert.True((await Run("sound.setCap", new { enabled = true, max = 40 })).IsOk);

@@ -300,6 +300,13 @@ public sealed class PowerController : IDisposable
         var on = call.GetBool("on");
         var minutes = call.GetOptionalInt("minutes", 1, MaxKeepAwakeMinutes);
         SetKeepAwake(on, minutes);
+
+        // Verify, don't assume: when the backend can tell, "on" is only OK if Windows took PocketPC's power request.
+        if (_backend.KeepAwake is { } status && status.Active != on)
+        {
+            return RemoteReply.Fail("not_applied", 502, status.Problem);
+        }
+
         return RemoteReply.Ok();
     }
 
@@ -358,6 +365,7 @@ public sealed class PowerController : IDisposable
         {
             bool? nightLight;
             bool? notificationsOff;
+            KeepAwakeStatus? awake;
             try
             {
                 nightLight = _backend.NightLight();
@@ -370,6 +378,16 @@ public sealed class PowerController : IDisposable
                 notificationsOff = null;
             }
 
+            try
+            {
+                awake = _backend.KeepAwake;
+            }
+            catch (Exception e)
+            {
+                _logger.LogDebug(e, "Reading the keep-awake request failed");
+                awake = null;
+            }
+
             object section;
             lock (_lock)
             {
@@ -380,6 +398,10 @@ public sealed class PowerController : IDisposable
                     {
                         on = _settings.KeepAwake,
                         until = _settings.KeepAwakeUntil?.ToOffset(now.Offset),
+
+                        // Verify, never assume: whether Windows accepted PocketPC's own request (null: not known).
+                        active = awake?.Active,
+                        problem = awake?.Problem,
                     },
                     pending = _pending is { } p ? new
                     {

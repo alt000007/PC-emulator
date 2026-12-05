@@ -16,6 +16,11 @@ namespace PocketPC.Companion;
 /// <item>A <b>power request</b> (display required + system required) so Windows doesn't blank the signal, start the
 /// screensaver or lock screen, or sleep. It shows up in <c>powercfg /requests</c> as "PocketPC privacy mode".</item>
 /// <item>The <b>exit hotkey</b> (Ctrl+Alt+Shift+P), registered only while privacy mode is on.</item>
+/// <item><b>Gamma ramps</b> (software dimming): each monitor's colour lookup table, read and written through GDI
+/// (<c>GetDeviceGammaRamp</c>/<c>SetDeviceGammaRamp</c>). The graphics card applies it on the way to the cable, after
+/// the desktop is composed, so screen capture (Sunshine, OBS, screenshots) still sees the normal desktop. Windows
+/// refuses ramps that stray too far from normal, so how dark it gets depends on the PC; the controller finds out by
+/// trying and reading back.</item>
 /// </list>
 /// The windows live on their own thread with its own message loop, separate from the tray UI.
 /// </summary>
@@ -145,6 +150,17 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
             }
         }
     }
+
+    public bool GammaSupported => true;
+
+    public ushort[]? ReadGamma(string gdiDevice) => WithDisplayDc(gdiDevice, "read", dc =>
+    {
+        var ramp = new ushort[GammaRamp.Length];
+        return GetDeviceGammaRamp(dc, ramp) ? ramp : null;
+    });
+
+    public bool WriteGamma(string gdiDevice, ushort[] ramp) =>
+        ramp.Length == GammaRamp.Length && WithDisplayDc(gdiDevice, "write", dc => SetDeviceGammaRamp(dc, ramp));
 
     /// <summary>What Windows says about each cover window (diagnostics and the CI check).</summary>
     public IReadOnlyList<object> DescribeCovers() => Invoke(() => _covers.Select(c =>
@@ -397,6 +413,33 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
         _ => DefWindowProc(hwnd, msg, wParam, lParam),
     };
 
+    // ---- Gamma ----
+
+    /// <summary>Runs <paramref name="use"/> with a device context for one display (e.g. <c>\\.\DISPLAY1</c>, from <see cref="PocketPC.Core.Remote.Display.MonitorScan.GdiDevice"/>).</summary>
+    private T? WithDisplayDc<T>(string gdiDevice, string what, Func<IntPtr, T> use)
+    {
+        if (string.IsNullOrEmpty(gdiDevice))
+        {
+            return default;
+        }
+
+        var dc = CreateDC(gdiDevice, null, null, IntPtr.Zero);
+        if (dc == IntPtr.Zero)
+        {
+            _logger.LogDebug("Gamma {What}: no device context for {Device} (error {Error})", what, gdiDevice, Marshal.GetLastWin32Error());
+            return default;
+        }
+
+        try
+        {
+            return use(dc);
+        }
+        finally
+        {
+            DeleteDC(dc);
+        }
+    }
+
     // ---- Power request ----
 
     private void SetPowerRequest(bool on)
@@ -600,6 +643,18 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
 
     [DllImport("gdi32.dll")]
     private static extern IntPtr GetStockObject(int obj);
+
+    [DllImport("gdi32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "CreateDCW")]
+    private static extern IntPtr CreateDC(string driver, string? device, string? output, IntPtr initData);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr dc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool GetDeviceGammaRamp(IntPtr dc, [Out] ushort[] ramp);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool SetDeviceGammaRamp(IntPtr dc, [In] ushort[] ramp);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandle(string? name);

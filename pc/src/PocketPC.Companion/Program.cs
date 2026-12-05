@@ -88,6 +88,38 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --measure-cycles [minutes] [file]": a test phone connects to the live Remote feed, watches for
+        // 20 s, disconnects and reconnects, for the whole run (default 30 minutes); memory is recorded every minute and
+        // judged flat or not. Close PocketPC first.
+        var cyclesArg = Array.IndexOf(args, "--measure-cycles");
+        if (cyclesArg >= 0)
+        {
+            var rest = args.Skip(cyclesArg + 1).ToList();
+            var minutes = rest.Count > 0 && int.TryParse(rest[0], out var m) && m is >= 1 and <= 600 ? m : 30;
+            CycleTest.Run(minutes, rest.FirstOrDefault(a => !int.TryParse(a, out _)));
+            return;
+        }
+
+        // "PocketPC.exe --self-check [file]": the self-check (sound, keep awake, readings, lights, monitors) as JSON,
+        // without the parts that need your eyes. The PC window's "Self-check…" button runs the same and more.
+        var selfCheck = Array.IndexOf(args, "--self-check");
+        if (selfCheck >= 0)
+        {
+            ApplicationConfiguration.Initialize();
+            Diagnostics.SelfCheck(selfCheck + 1 < args.Length ? args[selfCheck + 1] : null);
+            return;
+        }
+
+        // "PocketPC.exe --test-gamma [file]": dims each monitor through its colour table for about two seconds, checks
+        // that screen capture still sees normal colours and simulated input doesn't undo it, and restores it exactly.
+        var testGamma = Array.IndexOf(args, "--test-gamma");
+        if (testGamma >= 0)
+        {
+            ApplicationConfiguration.Initialize();
+            Diagnostics.TestGamma(testGamma + 1 < args.Length ? args[testGamma + 1] : null);
+            return;
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
         if (!isFirstInstance)
@@ -288,6 +320,10 @@ internal static class Diagnostics
         Write(file, report);
     }
 
+    /// <summary>
+    /// Keep awake checked without administrator rights: passes when Windows accepted PocketPC's own power request
+    /// (and released it again). <c>powercfg /requests</c> is only an optional extra (it needs an administrator).
+    /// </summary>
     public static void TestPower(string? file)
     {
         file ??= Path.Combine(Path.GetTempPath(), "pocketpc-power.json");
@@ -296,18 +332,71 @@ internal static class Diagnostics
         {
             using var backend = new WindowsPowerBackend();
             backend.SetKeepAwake(true);
-            var requests = PowerRequests();
+            var on = backend.KeepAwake;
+            var (exit, requests) = Companion.SelfCheck.PowerRequests();
             backend.SetKeepAwake(false);
-            var after = PowerRequests();
+            var off = backend.KeepAwake;
+            var (exitAfter, after) = Companion.SelfCheck.PowerRequests();
             report = new
             {
                 windowsVersion = Environment.OSVersion.Version.ToString(),
                 nightLight = backend.NightLight(),
                 nightLightBytes = backend.NightLightBytes(),
                 doNotDisturb = backend.NotificationsOff(),
-                keepAwakeListed = requests?.Contains("PocketPC keep awake", StringComparison.Ordinal),
-                keepAwakeClearedAfter = after is null ? (bool?)null : !after.Contains("PocketPC keep awake", StringComparison.Ordinal),
-                powerRequests = requests,
+                keepAwakePass = on.Active && !off.Active,
+                keepAwakeOn = on,
+                keepAwakeOff = off,
+                powercfgRan = exit == 0,
+                powercfgNote = exit == 0 ? null : $"powercfg /requests exited {exit} (it needs an administrator); not needed for keepAwakePass.",
+                keepAwakeListed = exit == 0 ? requests.Contains("PocketPC keep awake", StringComparison.Ordinal) : (bool?)null,
+                keepAwakeClearedAfter = exitAfter == 0 ? !after.Contains("PocketPC keep awake", StringComparison.Ordinal) : (bool?)null,
+                powerRequests = exit == 0 ? requests : null,
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    /// <summary>Everything the self-check does without a window or an answer from you, as JSON.</summary>
+    public static void SelfCheck(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-self-check.json");
+        object report;
+        try
+        {
+            var results = new Companion.SelfCheck(null).RunAsync().GetAwaiter().GetResult();
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                passed = results.Count(r => r.Outcome == CheckOutcome.Pass),
+                failed = results.Count(r => r.Outcome == CheckOutcome.Fail),
+                needsSetup = results.Count(r => r.Outcome == CheckOutcome.NeedsSetup),
+                results = results.Select(r => new { result = r.OutcomeText, r.Area, check = r.Name, r.Detail, r.Fix }),
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    public static void TestGamma(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-gamma.json");
+        object report;
+        try
+        {
+            var results = new Companion.SelfCheck(null).GammaTest();
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                results = results.Select(r => new { result = r.OutcomeText, check = r.Name, r.Detail, r.Fix }),
             };
         }
         catch (Exception e)
@@ -477,36 +566,49 @@ internal static class Diagnostics
         };
     }
 
+    /// <summary>
+    /// Switches the lights off for a few seconds and reports each app's state. No lighting SDK can read the lights
+    /// back, so "sent_not_confirmed" is the best an app can say: you confirm by looking (the note asks).
+    /// </summary>
     public static void TestLights(int seconds, string? file)
     {
         file ??= Path.Combine(Path.GetTempPath(), "pocketpc-lights.json");
         object report;
         try
         {
-            using var gameSense = new Core.Remote.Privacy.GameSenseLighting();
+            using var gameSense = new Core.Remote.Privacy.GameSenseLighting(deviceConnected: () => UsbDevices.AnyFrom(UsbDevices.SteelSeries));
             using var logitech = new WindowsLogitechLighting();
             using var lighting = new Core.Remote.Privacy.RoomLighting([gameSense, logitech]);
+            var before = lighting.Status;
             var apps = lighting.Apps;
             var started = Stopwatch.GetTimestamp();
             lighting.HoldOffAsync().GetAwaiter().GetResult();
             var offMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-            var failedAtFirst = lighting.Failed;
+            var atFirst = lighting.Status;
             Thread.Sleep(TimeSpan.FromSeconds(seconds)); // the keep-alive runs meanwhile, as in privacy mode
-            var failedAtEnd = lighting.Failed;
+            var atEnd = lighting.Status;
             lighting.ReleaseAsync().GetAwaiter().GetResult();
+            static object Describe(IReadOnlyList<Core.Remote.Privacy.LightingAppStatus> list) =>
+                list.Select(s => new { app = s.Name, state = s.Result.StateName, reason = s.Result.Reason, fix = s.Result.Fix }).ToList();
             report = new
             {
                 apps,
                 steelSeriesInstalled = gameSense.Installed,
+                steelSeriesDeviceConnected = UsbDevices.AnyFrom(UsbDevices.SteelSeries),
                 logitechSdk = WindowsLogitechLighting.FindServer(),
+                gHubAllowLedSdk = WindowsLogitechLighting.GHub.AllowLedSdk(),
+                gHubAgentStarted = WindowsLogitechLighting.GHub.AgentStarted(),
+                windowsDynamicLightingOnLogitech = WindowsLogitechLighting.GHub.DynamicLightingInCharge(),
                 seconds,
                 switchOffMs = offMs,
-                switchedOff = apps.Except(failedAtEnd).ToList(),
-                failedAtFirst,
-                failedAtEnd,
+                before = Describe(before),
+                atFirst = Describe(atFirst),
+                atEnd = Describe(atEnd),
+                confirmedOff = atEnd.Where(s => s.Result.State == Core.Remote.Privacy.LightingState.Confirmed).Select(s => s.Name).ToList(),
+                sentNotConfirmed = atEnd.Where(s => s.Result.State == Core.Remote.Privacy.LightingState.SentNotConfirmed).Select(s => s.Name).ToList(),
                 note = apps.Count == 0
-                    ? "No supported lighting app found (SteelSeries GG or Logitech G HUB)."
-                    : "Did the lights go dark for the test and come back afterwards? SteelSeries can take up to 15 s to come back.",
+                    ? "No lighting app can be used right now (see 'before' for why)."
+                    : "Sent, not confirmed: no lighting SDK reads the lights back. Did they go dark for the test and come back afterwards? SteelSeries can take up to 15 s to come back.",
             };
         }
         catch (Exception e)
@@ -608,30 +710,11 @@ internal static class Diagnostics
         }
     }
 
-    /// <summary><c>powercfg /requests</c> output (needs an administrator; null when it can't run).</summary>
+    /// <summary><c>powercfg /requests</c> output, or null when it didn't run (it needs an administrator).</summary>
     private static string? PowerRequests()
     {
-        try
-        {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powercfg", "/requests")
-            {
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            });
-            if (process is null)
-            {
-                return null;
-            }
-
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(10000);
-            return output;
-        }
-        catch (Exception e)
-        {
-            return "error: " + e.Message;
-        }
+        var (exit, output) = Companion.SelfCheck.PowerRequests();
+        return exit == 0 ? output : null;
     }
 
     private static void Write(string file, object report) =>

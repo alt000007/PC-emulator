@@ -61,6 +61,7 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
                         Width = info.rcMonitor.Right - info.rcMonitor.Left,
                         Height = info.rcMonitor.Bottom - info.rcMonitor.Top,
                         Connection = target is null ? null : ConnectionName(target.OutputTechnology),
+                        GdiDevice = device, // \\.\DISPLAYn: privacy mode's gamma dimming works on it
                     };
 
                     if (target is not null && IsBuiltIn(target.OutputTechnology))

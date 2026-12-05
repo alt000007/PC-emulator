@@ -4,8 +4,8 @@ namespace PocketPC.Core.Remote.Privacy;
 public readonly record struct CoverArea(string MonitorId, int Left, int Top, int Width, int Height);
 
 /// <summary>
-/// The Windows side of privacy mode that isn't about DDC/CI: cover windows, the "display required" power request
-/// and the exit hotkey. Tests use a fake.
+/// The Windows side of privacy mode that isn't about DDC/CI: software (gamma) dimming, cover windows, the
+/// "display required" power request and the exit hotkey. Tests use a fake.
 /// </summary>
 public interface IPrivacyBackend
 {
@@ -20,6 +20,18 @@ public interface IPrivacyBackend
 
     /// <summary>Raised (on any thread) when the exit hotkey is pressed while privacy mode is on.</summary>
     event EventHandler? ExitHotkeyPressed;
+
+    /// <summary>Whether software dimming through the graphics card's gamma ramp can be tried on this PC.</summary>
+    bool GammaSupported => false;
+
+    /// <summary>
+    /// The display's current gamma ramp (see <see cref="GammaRamp"/>), read back from the driver; null when it can't
+    /// be read. <paramref name="gdiDevice"/> is Windows' name for the display, e.g. <c>\\.\DISPLAY1</c>.
+    /// </summary>
+    ushort[]? ReadGamma(string gdiDevice) => null;
+
+    /// <summary>Sets the display's gamma ramp. False when Windows or the driver refuses it.</summary>
+    bool WriteGamma(string gdiDevice, ushort[] ramp) => false;
 
     /// <summary>
     /// Shows one black, click-through, capture-hidden window over each area, replacing any shown before, and keeps

@@ -57,7 +57,11 @@ internal sealed class CompanionHost : IAsyncDisposable
         _sonar = new SonarClient(logger: LoggerFactory.CreateLogger<SonarClient>());
         Sound = new SoundController(_soundBackend, _mediaBackend, _sonar, Remote, paths.Sound, LoggerFactory.CreateLogger<SoundController>());
         _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
-        _gameSense = new GameSenseLighting(logger: LoggerFactory.CreateLogger<GameSenseLighting>());
+        // SteelSeries GG is only offered when a SteelSeries device is plugged in (USB vendor 1038): GG itself can't
+        // say whether anything it drives has lights. Checked at most every 10 s (it's asked whenever the phone looks).
+        _gameSense = new GameSenseLighting(
+            logger: LoggerFactory.CreateLogger<GameSenseLighting>(),
+            deviceConnected: Cached(TimeSpan.FromSeconds(10), () => UsbDevices.AnyFrom(UsbDevices.SteelSeries)));
         _logitech = new WindowsLogitechLighting(LoggerFactory.CreateLogger<WindowsLogitechLighting>());
         Lighting = new RoomLighting([_gameSense, _logitech], LoggerFactory.CreateLogger<RoomLighting>());
         Privacy = new PrivacyController(
@@ -131,6 +135,21 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     /// <summary>RGB off for privacy mode (SteelSeries GG, Logitech G HUB).</summary>
     public RoomLighting Lighting { get; }
+
+    /// <summary>Logitech G HUB's lighting, for the self-check (which can restart G HUB on request).</summary>
+    public WindowsLogitechLighting Logitech => _logitech;
+
+    /// <summary>The Windows side of privacy mode (gamma dimming), for the self-check.</summary>
+    public WindowsPrivacyBackend PrivacyBackend => _privacyBackend;
+
+    /// <summary>Keep-awake as Windows took it, for the self-check.</summary>
+    public WindowsPowerBackend PowerBackend => _powerBackend;
+
+    /// <summary>The status readings (CPU/GPU), for the self-check.</summary>
+    public WindowsStatusSampler StatusSampler => _statusSampler;
+
+    /// <summary>Per-app sound, for the self-check.</summary>
+    public WindowsSoundBackend SoundBackend => _soundBackend;
 
     /// <summary>Power: keep awake, lock/sleep/restart/shut down after a countdown, night light, Do Not Disturb.</summary>
     public PowerController Power { get; }
@@ -237,6 +256,27 @@ internal sealed class CompanionHost : IAsyncDisposable
         Sunshine.Dispose();
         _certificate.Dispose();
         LoggerFactory.Dispose();
+    }
+
+    /// <summary>A value worked out at most once per <paramref name="maxAge"/>.</summary>
+    private static Func<T> Cached<T>(TimeSpan maxAge, Func<T> read)
+    {
+        var gate = new object();
+        var at = DateTime.MinValue;
+        T value = default!;
+        return () =>
+        {
+            lock (gate)
+            {
+                if (DateTime.UtcNow - at >= maxAge)
+                {
+                    value = read();
+                    at = DateTime.UtcNow;
+                }
+
+                return value;
+            }
+        };
     }
 
     private void OnClockChanged(object? sender, EventArgs e)
