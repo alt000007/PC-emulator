@@ -248,7 +248,7 @@ internal sealed class SelfCheck
     }
 
     private static void Metric(Action<CheckResult> add, string name, long? value, string unit, string key, IReadOnlyDictionary<string, MetricNote>? notes, string? source) =>
-        Metric(add, name, value is { } v ? v : null, unit, key, notes, source);
+        Metric(add, name, value is { } v ? (double?)v : null, unit, key, notes, source); // (double?): else it calls itself
 
     // ---- Lights ----
 
