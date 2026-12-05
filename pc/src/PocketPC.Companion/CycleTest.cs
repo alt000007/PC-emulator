@@ -11,17 +11,24 @@ namespace PocketPC.Companion;
 
 /// <summary>
 /// "PocketPC.exe --measure-cycles [minutes] [file]": the memory test for phones coming and going. Runs the whole
-/// companion (tray icon, server, every Remote feature) with a throw-away data folder and a free port, then a test
-/// phone connects to the live Remote feed over TLS exactly like the app does (its own client certificate, paired in
-/// the throw-away folder), watches for 20 s, disconnects, and reconnects 2 s later, for the whole run. Memory is
-/// recorded every minute. "Flat" means: after the first 5 minutes (warm-up), private memory grows by less than 8 MB
-/// and the managed heap after a full collection by less than 3 MB.
+/// companion (tray icon, server, every Remote feature) with a throw-away data folder and a free port. A test phone,
+/// in a separate process (<c>--cycle-phone</c>) so its own TLS and HTTP memory isn't counted as PocketPC's, connects
+/// to the live Remote feed over TLS exactly like the app does (its own client certificate, paired in the throw-away
+/// folder), watches for 20 s, disconnects, and reconnects 2 s later, for the whole run.
+/// <para>
+/// Memory is recorded every minute. Every 5 minutes (and at the end) the companion also does a full, compacting
+/// collection first and then reads its private memory and what .NET's collector has committed: those points are
+/// comparable, the others go up and down with garbage that just hasn't been collected yet. "Flat" means: after the
+/// first 5 minutes (warm-up), private memory after a full collection grows by less than 3 MB (endpoints and trend),
+/// the managed heap after a full collection by less than 3 MB, and handles by fewer than 200.
+/// </para>
 /// </summary>
 internal static class CycleTest
 {
     private static readonly TimeSpan Watch = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WarmUp = TimeSpan.FromMinutes(5);
+    private const double FlatLimitMb = 3;
 
     public static void Run(int minutes, string? file)
     {
@@ -42,10 +49,14 @@ internal static class CycleTest
             settings.Port = 0;
             settings.Save(paths.Settings);
 
-            using var phoneCertificate = PhoneCertificate();
+            var (phoneCertificate, pfxBytes) = PhoneCertificate();
+            using var _ = phoneCertificate;
+            var pfx = Path.Combine(folder, "cycle-phone.pfx"); // the test phone's own key, in the throw-away folder
+            File.WriteAllBytes(pfx, pfxBytes);
             var host = new CompanionHost(paths);
             string? failure = null;
             var done = false;
+            Process? phone = null;
             try
             {
                 host.StartAsync().GetAwaiter().GetResult();
@@ -65,32 +76,40 @@ internal static class CycleTest
                     try
                     {
                         Thread.Sleep(TimeSpan.FromSeconds(15)); // start-up: monitor scan, Tailscale, first sections
-                        var deadline = Stopwatch.GetTimestamp() + (long)(TimeSpan.FromMinutes(minutes).TotalSeconds * Stopwatch.Frequency);
-                        var nextSample = Stopwatch.GetTimestamp();
+                        var length = TimeSpan.FromMinutes(minutes);
+                        phone = StartPhone(host.Server.BoundPort, pfx, length, ok => Interlocked.Increment(ref cycles), error =>
+                        {
+                            lock (failures)
+                            {
+                                if (failures.Count < 20)
+                                {
+                                    failures.Add(error);
+                                }
+                            }
+                        });
+
+                        var deadline = Stopwatch.GetTimestamp() + (long)(length.TotalSeconds * Stopwatch.Frequency);
                         var minute = 0;
                         while (Stopwatch.GetTimestamp() < deadline)
                         {
-                            if (Stopwatch.GetTimestamp() >= nextSample)
+                            samples.Add(Measure(minute, Volatile.Read(ref cycles), fullCollect: minute % 5 == 0));
+                            minute++;
+                            var next = started + (long)((15 + minute * 60) * (double)Stopwatch.Frequency);
+                            var wait = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), Math.Min(next, deadline));
+                            if (wait > TimeSpan.Zero)
                             {
-                                samples.Add(Measure(minute, cycles, fullCollect: minute % 5 == 0));
-                                minute++;
-                                nextSample += Stopwatch.Frequency * 60;
+                                Thread.Sleep(wait);
                             }
-
-                            var error = Cycle(host.Server.BoundPort, phoneCertificate);
-                            if (error is null)
-                            {
-                                cycles++;
-                            }
-                            else if (failures.Count < 20)
-                            {
-                                failures.Add(error);
-                            }
-
-                            Thread.Sleep(Pause);
                         }
 
-                        samples.Add(Measure(minute, cycles, fullCollect: true));
+                        // The phone stops at the same deadline; give its last 20 s connection time to end.
+                        if (!phone.WaitForExit(TimeSpan.FromSeconds(40)))
+                        {
+                            phone.Kill();
+                        }
+
+                        phone.WaitForExit(); // all its output read
+                        samples.Add(Measure(minute, Volatile.Read(ref cycles), fullCollect: true));
                     }
                     catch (Exception e)
                     {
@@ -121,6 +140,7 @@ internal static class CycleTest
                     minutes,
                     totalSeconds = Math.Round(Stopwatch.GetElapsedTime(started).TotalSeconds),
                     cycles,
+                    phoneInSeparateProcess = true,
                     failedConnections = failures,
                     verdict = Verdict(samples),
                     samples,
@@ -129,6 +149,19 @@ internal static class CycleTest
             }
             finally
             {
+                try
+                {
+                    if (phone is { HasExited: false })
+                    {
+                        phone.Kill();
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // already gone
+                }
+
+                phone?.Dispose();
                 host.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
         }
@@ -147,6 +180,52 @@ internal static class CycleTest
         }
 
         Write(file, report);
+    }
+
+    /// <summary>
+    /// "PocketPC.exe --cycle-phone port pfx seconds": the test phone, in its own process. Connects, watches 20 s,
+    /// disconnects, pauses 2 s, until the time is up; writes "ok" or "fail reason" per connection.
+    /// </summary>
+    public static void Phone(int port, string pfx, int seconds)
+    {
+        using var certificate = X509CertificateLoader.LoadPkcs12FromFile(pfx, null);
+        var deadline = Stopwatch.GetTimestamp() + (long)(seconds * (double)Stopwatch.Frequency);
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            var error = Cycle(port, certificate);
+            Console.WriteLine(error is null ? "ok" : "fail " + error.ReplaceLineEndings(" "));
+            Console.Out.Flush();
+            Thread.Sleep(Pause);
+        }
+    }
+
+    private static Process StartPhone(int port, string pfx, TimeSpan length, Action<string> ok, Action<string> failed)
+    {
+        var info = new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            CreateNoWindow = true,
+        };
+        info.ArgumentList.Add("--cycle-phone");
+        info.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        info.ArgumentList.Add(pfx);
+        info.ArgumentList.Add(((int)length.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var process = new Process { StartInfo = info };
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is "ok")
+            {
+                ok(e.Data);
+            }
+            else if (e.Data is { Length: > 0 } line)
+            {
+                failed(line.StartsWith("fail ", StringComparison.Ordinal) ? line[5..] : line);
+            }
+        };
+        process.Start();
+        process.BeginOutputReadLine();
+        return process;
     }
 
     /// <summary>One connection: open the live feed, read it for 20 s, close. Null when it worked, else what went wrong.</summary>
@@ -204,55 +283,101 @@ internal static class CycleTest
     private static Sample Measure(int minute, int cycles, bool fullCollect)
     {
         using var process = Process.GetCurrentProcess();
-        return new Sample(
+        var sample = new Sample(
             minute,
             cycles,
             Math.Round(process.WorkingSet64 / 1048576.0, 1),
             Math.Round(process.PrivateMemorySize64 / 1048576.0, 1),
             Math.Round(GC.GetTotalMemory(false) / 1048576.0, 1),
-            fullCollect ? Math.Round(GC.GetTotalMemory(true) / 1048576.0, 1) : null,
+            null,
+            null,
+            null,
             process.Threads.Count,
             process.HandleCount);
+        if (!fullCollect)
+        {
+            return sample;
+        }
+
+        // Comparable points: everything collectable collected and compacted, finalizers run, then read.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        Thread.Sleep(500);
+        process.Refresh();
+        return sample with
+        {
+            ManagedAfterFullGcMb = Math.Round(GC.GetTotalMemory(false) / 1048576.0, 1),
+            PrivateAfterFullGcMb = Math.Round(process.PrivateMemorySize64 / 1048576.0, 1),
+            GcCommittedAfterFullGcMb = Math.Round(GC.GetGCMemoryInfo().TotalCommittedBytes / 1048576.0, 1),
+        };
     }
 
     private static object Verdict(List<Sample> samples)
     {
-        var afterWarmUp = samples.Where(s => s.Minute >= WarmUp.TotalMinutes).ToList();
-        if (afterWarmUp.Count < 2)
+        var points = samples.Where(s => s.Minute >= WarmUp.TotalMinutes && s.PrivateAfterFullGcMb is not null).ToList();
+        if (points.Count < 2)
         {
             return new { flat = (bool?)null, note = "Too short to judge: run at least 10 minutes." };
         }
 
-        var first = afterWarmUp[0];
-        var last = afterWarmUp[^1];
-        var collected = afterWarmUp.Where(s => s.ManagedAfterFullGcMb is not null).ToList();
-        var privateGrowth = Math.Round(last.PrivateMb - first.PrivateMb, 1);
-        double? heapGrowth = collected.Count >= 2 ? Math.Round(collected[^1].ManagedAfterFullGcMb!.Value - collected[0].ManagedAfterFullGcMb!.Value, 1) : null;
+        var first = points[0];
+        var last = points[^1];
+        var privateGrowth = Math.Round(last.PrivateAfterFullGcMb!.Value - first.PrivateAfterFullGcMb!.Value, 1);
+        var heapGrowth = Math.Round(last.ManagedAfterFullGcMb!.Value - first.ManagedAfterFullGcMb!.Value, 1);
+        var gcCommittedGrowth = Math.Round(last.GcCommittedAfterFullGcMb!.Value - first.GcCommittedAfterFullGcMb!.Value, 1);
         var handleGrowth = last.Handles - first.Handles;
-        var flat = privateGrowth < 8 && (heapGrowth ?? 0) < 3 && handleGrowth < 200;
+
+        // Trend (least squares over the comparable points), so one noisy endpoint can't decide.
+        var n = points.Count;
+        double mx = points.Average(p => p.Minute), my = points.Average(p => p.PrivateAfterFullGcMb!.Value);
+        var sxx = points.Sum(p => (p.Minute - mx) * (p.Minute - mx));
+        var slopePerMinute = sxx == 0 ? 0 : points.Sum(p => (p.Minute - mx) * (p.PrivateAfterFullGcMb!.Value - my)) / sxx;
+        var trendGrowth = Math.Round(slopePerMinute * (last.Minute - first.Minute), 1);
+
+        var flat = privateGrowth < FlatLimitMb && trendGrowth < FlatLimitMb && heapGrowth < 3 && handleGrowth < 200;
         return new
         {
             flat,
             fromMinute = first.Minute,
             toMinute = last.Minute,
-            privateGrowthMb = privateGrowth,
+            comparablePoints = n,
+            privateAfterFullGcGrowthMb = privateGrowth,
+            privateAfterFullGcTrendMbPerHour = Math.Round(slopePerMinute * 60, 1),
+            privateAfterFullGcTrendGrowthMb = trendGrowth,
             managedAfterFullGcGrowthMb = heapGrowth,
+            gcCommittedAfterFullGcGrowthMb = gcCommittedGrowth,
             handleGrowth,
             threadGrowth = last.Threads - first.Threads,
+            limitMb = FlatLimitMb,
         };
     }
 
-    /// <summary>A self-signed client certificate like the phone's (loaded through PKCS#12 so Windows' TLS can use its key).</summary>
-    private static X509Certificate2 PhoneCertificate()
+    /// <summary>
+    /// A self-signed client certificate like the phone's (loaded through PKCS#12 so Windows' TLS can use its key), and
+    /// its PKCS#12 bytes for the test phone's process (the loaded copy's key can't be exported again).
+    /// </summary>
+    private static (X509Certificate2 Certificate, byte[] Pfx) PhoneCertificate()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=PocketPC cycle test", key, HashAlgorithmName.SHA256);
         using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(2));
-        return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+        var pfx = certificate.Export(X509ContentType.Pfx);
+        return (X509CertificateLoader.LoadPkcs12(pfx, null), pfx);
     }
 
     private static void Write(string file, object report) =>
         File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true }));
 
-    private sealed record Sample(int Minute, int Cycles, double WorkingSetMb, double PrivateMb, double ManagedHeapMb, double? ManagedAfterFullGcMb, int Threads, int Handles);
+    private sealed record Sample(
+        int Minute,
+        int Cycles,
+        double WorkingSetMb,
+        double PrivateMb,
+        double ManagedHeapMb,
+        double? ManagedAfterFullGcMb,
+        double? PrivateAfterFullGcMb,
+        double? GcCommittedAfterFullGcMb,
+        int Threads,
+        int Handles);
 }

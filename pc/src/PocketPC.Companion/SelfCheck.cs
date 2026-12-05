@@ -259,12 +259,21 @@ internal sealed class SelfCheck
             using var gameSense = new GameSenseLighting(deviceConnected: () => UsbDevices.AnyFrom(UsbDevices.SteelSeries));
             using var logitech = new WindowsLogitechLighting();
             using var lighting = new RoomLighting([gameSense, logitech]);
-            LightsFrom(lighting.Status, add);
+            LightsFrom(WithHolder(lighting.Status), add);
             return;
         }
 
-        LightsFrom(_host.Lighting.Status, add);
+        LightsFrom(WithHolder(_host.Lighting.Status), add);
     }
+
+    /// <summary>
+    /// A G HUB that's "ready" is asked (read-only) whether another app has the Logitech lights: G HUB would ignore
+    /// PocketPC's "off" then (measured: Opera GX's GX Lights kept them), so that's "needs setup", naming the app.
+    /// </summary>
+    private static List<LightingAppStatus> WithHolder(IReadOnlyList<LightingAppStatus> status) =>
+        status.Select(s => s.Result.State == LightingState.Ready && s.Name == "Logitech G HUB" && WindowsLogitechLighting.HeldByAnotherApp() is { } held
+            ? s with { Result = held }
+            : s).ToList();
 
     private static void LightsFrom(IReadOnlyList<LightingAppStatus> status, Action<CheckResult> add)
     {

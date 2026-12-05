@@ -21,7 +21,10 @@ namespace PocketPC.Companion;
 /// <item>Switching off: <c>LogiLedInit</c>, a short wait (G HUB connects in the background), then all devices black.
 /// G HUB shows that while PocketPC holds the SDK.</item>
 /// <item>Verify, never assume: the SDK has no way to read the lighting back, so a command G HUB took is reported as
-/// "sent, not confirmed", never as "off". Things known to get in the way are named with what to do.</item>
+/// "sent, not confirmed", never as "off". After sending, PocketPC asks G HUB (read-only, see
+/// <see cref="GHubLighting"/>) which app it gives the lights to: if that's another app (e.g. Opera GX's GX Lights),
+/// G HUB ignores PocketPC, and that app is named with how to free the lights. Other things known to get in the way
+/// are named with what to do.</item>
 /// <item>Handing back: <c>LogiLedShutdown</c>, and G HUB shows your own lighting again (it does the same if PocketPC
 /// quits or crashes).</item>
 /// </list>
@@ -44,6 +47,9 @@ internal sealed class WindowsLogitechLighting : ILightingApp, IDisposable
 
     /// <summary>G HUB connects to its agent in the background after <c>LogiLedInit</c>: commands sent at once are lost.</summary>
     private static readonly TimeSpan AfterInit = TimeSpan.FromMilliseconds(600);
+
+    /// <summary>How long G HUB's agent gets to say which app has the lights.</summary>
+    private static readonly TimeSpan AskTimeout = TimeSpan.FromSeconds(2);
 
     private readonly ILogger _logger;
     private readonly object _lock = new();
@@ -152,13 +158,40 @@ internal sealed class WindowsLogitechLighting : ILightingApp, IDisposable
                 return LightingResult.Failed("G HUB rejected the lighting command.", RestartFix);
             }
 
-            return Explain();
+            // G HUB says OK even when another app has the lights and it ignores us: ask it who has them.
+            var top = GHubLighting.AskTopAsync(GHubLighting.AgentAddress, AskTimeout, cancellation).GetAwaiter().GetResult();
+            if (top.Integration is { } id && GHub.Integration(id) is { } holder)
+            {
+                return GHubLighting.IsProgram(holder, Environment.ProcessPath)
+                    ? Explain(inCharge: true, problem: null)
+                    : GHubLighting.HeldBy(holder);
+            }
+
+            return Explain(inCharge: false, problem: top.Problem ?? (top.Integration is null ? "G HUB named no app" : "G HUB named an app it has no record of"));
         }
         finally
         {
             Monitor.Exit(_lock);
         }
     }, cancellation);
+
+    /// <summary>
+    /// Read-only, nothing is sent to the lights: the app G HUB gives the Logitech lights to right now when that's
+    /// another app (which would keep them while PocketPC sends "off"), as privacy mode would report it; null when none,
+    /// when it's PocketPC, or when G HUB can't be asked.
+    /// </summary>
+    public static LightingResult? HeldByAnotherApp()
+    {
+        if (GHub.AgentStarted() is null)
+        {
+            return null;
+        }
+
+        var top = Task.Run(() => GHubLighting.AskTopAsync(GHubLighting.AgentAddress, AskTimeout)).GetAwaiter().GetResult();
+        return top.Integration is { } id && GHub.Integration(id) is { } holder && !GHubLighting.IsProgram(holder, Environment.ProcessPath)
+            ? GHubLighting.HeldBy(holder)
+            : null;
+    }
 
     public Task ReleaseAsync(CancellationToken cancellation) => Task.Run(() =>
     {
@@ -284,10 +317,21 @@ internal sealed class WindowsLogitechLighting : ILightingApp, IDisposable
         }
     }
 
-    /// <summary>"Sent, not confirmed", with whatever on this PC is known to keep lights on despite the command.</summary>
-    private static LightingResult Explain()
+    /// <summary>
+    /// "Sent, not confirmed", with whatever on this PC is known to keep lights on despite the command.
+    /// <paramref name="inCharge"/>: G HUB said PocketPC has the lights; else <paramref name="problem"/> says why
+    /// that couldn't be checked.
+    /// </summary>
+    private static LightingResult Explain(bool inCharge, string? problem)
     {
-        var reason = new StringBuilder(NotConfirmed);
+        var reason = new StringBuilder(inCharge
+            ? "G HUB gave PocketPC the Logitech lights (checked with G HUB), but Logitech's SDK can't report what they show."
+            : NotConfirmed);
+        if (!inCharge && problem is not null)
+        {
+            reason.Append(" PocketPC couldn't check which app G HUB gives the lights to (").Append(problem).Append(").");
+        }
+
         string? fix = null;
         if (GHub.DynamicLightingInCharge())
         {
@@ -514,7 +558,9 @@ internal sealed class WindowsLogitechLighting : ILightingApp, IDisposable
 
         /// <summary>
         /// Windows Dynamic Lighting is on and a Logitech device is exposed to it (a LampArray, through Logitech's
-        /// Dynamic Lighting service): Windows may then drive that device's lights instead of G HUB.
+        /// Dynamic Lighting service): Windows may then drive that device's lights instead of G HUB. Not when Dynamic
+        /// Lighting is switched off for every device it knows (each device's own <c>AmbientLightingEnabled</c> = 0
+        /// under <c>Lighting\Devices</c>), as on the test PC, where G HUB showed another app had the lights instead.
         /// </summary>
         public static bool DynamicLightingInCharge()
         {
@@ -524,7 +570,40 @@ internal sealed class WindowsLogitechLighting : ILightingApp, IDisposable
                 return false;
             }
 
+            using (var devices = lighting.OpenSubKey("Devices"))
+            {
+                var names = devices?.GetSubKeyNames() ?? [];
+                if (names.Length > 0 && names.All(name =>
+                {
+                    using var device = devices!.OpenSubKey(name);
+                    return device?.GetValue("AmbientLightingEnabled") is 0;
+                }))
+                {
+                    return false;
+                }
+            }
+
             return UsbDevices.HasLampArray(UsbDevices.Logitech);
+        }
+
+        /// <summary>G HUB's record of an integration (an app using its SDKs), or null when there's none or it can't be read.</summary>
+        public static GHubLighting.IntegrationInfo? Integration(string id, string? folder = null)
+        {
+            if (id.Length is 0 or > 64 || !id.All(char.IsAsciiLetterOrDigit))
+            {
+                return null; // an id is hex; anything else isn't used as a folder name
+            }
+
+            folder ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LGHUB");
+            try
+            {
+                var file = Path.Combine(folder, "integrations_config", id, "config.json");
+                return File.Exists(file) ? GHubLighting.ReadIntegration(Encoding.UTF8.GetString(ReadShared(file))) : null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         /// <summary>G HUB's own start-up entry (its tray app, which starts the agent), or null when not found.</summary>

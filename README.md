@@ -113,7 +113,10 @@ works for a monitor.
   Turning privacy mode off writes back the exact original table, also after a PocketPC or Windows restart.
   An administrator can lift Windows' limit with the registry value `GdiIcmGammaRange` = 256 (DWORD) under
   `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM`; PocketPC never changes it. **Self-check → Test dimming**
-  measures how dark each of your monitors can go.
+  measures how dark each of your monitors can go. Measured on the MAG 242F with the RX 580 (2026-12-05): Windows
+  accepted 50 % and refused anything darker. Capture still showed the normal picture, a simulated mouse move left
+  the dimming in place, and the original table read back unchanged. So gamma alone only halves the brightness here:
+  it's the last resort, not the main method.
 - **Windows' own "turn off the display" message (`SC_MONITORPOWER`) isn't used:** Windows turns the screens back on
   at the next input, and simulated input (automation, remote mouse) counts as input, so the screens would come back
   as soon as anything moved the mouse. DDC/CI standby and gamma happen in the monitor or the graphics card, so input
@@ -161,14 +164,26 @@ PocketPC switches your G502 HERO (and other G HUB lighting) off through G HUB's 
    was started before the setting was switched on (it compares G HUB's start time with the setting) and says
    "needs setup: restart G HUB". **Self-check → Restart G HUB** does a clean restart the way Windows starts it
    (it closes G HUB's tray, agent and window and starts it again; your G HUB settings aren't touched), after asking you.
-3. **Self-check → Test lights…** switches the lights off and asks you whether they're off: Logitech's SDK accepts the
-   command but can't report what the lights show, so only your eyes can confirm it.
+3. **Only one app gets the lights.** G HUB keeps a queue of the apps using its lighting SDK and shows only the first
+   one's lighting. The others get "OK" for every command and are ignored. On your PC, **Opera GX's "GX Lights"** was
+   first and kept the lights. PocketPC's "off" stayed queued behind it, so nothing changed, even with PocketPC's window
+   in front (measured 2026-12-05). To free the lights, open Opera GX's **Settings → GX Lights**
+   (`opera://settings/gx_lights_settings`) and turn off Logitech, or close Opera GX. Games and other apps using
+   Logitech lighting work the same way.
+   PocketPC checks this instead of guessing: after sending "off", it asks G HUB which app has the lights. It asks
+   read-only, the same question G HUB's own window asks its local service (`ws://127.0.0.1:9010`,
+   `GET /api/v1/integrations/active/top`). It never sends G HUB anything else there. Another app on top is "needs
+   setup", naming the app and the step above; the self-check asks before sending anything. If G HUB can't be asked,
+   the result stays "sent, not confirmed" and says so.
+4. **Self-check → Test lights…** switches the lights off and asks you whether they're off. Logitech's SDK can't report
+   what the lights show, so even with PocketPC first in G HUB's queue, only your eyes can confirm it. On your PC,
+   with Opera GX closed, G HUB gave PocketPC the lights, and the G502 went dark and came back afterwards (checked by
+   you, 2026-12-05).
 
 What PocketPC can't do through G HUB, and says so:
-- **Windows Dynamic Lighting:** your G502 also appears in Windows' **Settings → Personalization → Dynamic Lighting**,
-  which is on with "apps in the foreground control lighting". When Dynamic Lighting is in charge, it can override G
-  HUB. If the mouse stays lit, turn off **Use Dynamic Lighting on my devices** (or turn off "Compatible apps in the
-  foreground always control lighting") and test again.
+- **Windows Dynamic Lighting:** your G502 also appears in Windows' **Settings → Personalization → Dynamic Lighting**.
+  When Dynamic Lighting is in charge of a device, it can override G HUB. PocketPC only mentions it when Dynamic
+  Lighting is on and not switched off for every device. On your PC it's off for the G502, so it isn't the cause.
 - **G413 TKL SE keyboard:** G HUB lists it but can't control its lighting (it has no software lighting control), so
   PocketPC can't switch it off. Use the keyboard's own brightness key.
 - PocketPC gives the lighting back to G HUB when privacy mode ends, so your own profile comes back exactly.
@@ -349,12 +364,22 @@ Measured by CI on GitHub's 4-core Windows machine (Windows Server 2025, the same
   | Not compressed (now) | 106 MB | 29 MB | ~38 MB |
 
   The managed heap after a full collection was 1.8 → 2.6 MB. The extra ~9 MB when a phone first watches are the
-  status readers (ADL, counters, TLS), opened once and kept while PocketPC runs.
+  status readers (ADL, counters, TLS), opened once and kept while PocketPC runs. (In these 4-minute runs the test
+  phone still ran inside PocketPC's process, so its own TLS memory is included.)
 - **Connect/disconnect test:** `PocketPC.exe --measure-cycles [minutes] [file]` runs the whole companion with a
-  throw-away data folder and a test phone that opens the live Remote feed over TLS, watches 20 s, disconnects and
-  comes back 2 s later, for the whole run, recording memory every minute. "Flat" means: after a 5-minute warm-up,
-  private memory grows less than 8 MB, the managed heap after a full collection less than 3 MB and handles fewer
-  than 200. Result in `%TEMP%\pocketpc-cycles.json`.
+  throw-away data folder. A test phone opens the live Remote feed over TLS, watches 20 s, disconnects and comes back
+  2 s later, for the whole run. The phone runs as a separate process (`--cycle-phone`), so its memory isn't counted
+  as PocketPC's. Memory is recorded every minute. Every 5 minutes the test first forces a full, compacting garbage
+  collection, then reads private memory and the memory .NET has committed: only those points are comparable, since
+  the others go up and down with garbage that hasn't been collected yet. "Flat" means: after a 5-minute warm-up,
+  private memory at those points grows less than 3 MB (end to end and as a trend; the trend is also given in MB per
+  hour), the managed heap after a full collection less than 3 MB, and handles fewer than 200. Result in
+  `%TEMP%\pocketpc-cycles.json`.
+  The first 30-minute run on your PC used the old version of this test (phone in the same process, private memory
+  read without a collection first). It came out "not flat" (+9.9 MB), but about 5 MB of that was uncollected
+  garbage, so the test itself was changed. With the fixed test (30 minutes, 82 connections, none failed), it is
+  **flat**: private memory after a full collection stayed between 39 and 44 MB (trend +1.4 MB an hour), handles
+  +11, threads +1.
 - Run `PocketPC.exe --measure` on your own PC to compare (about 5 minutes; close PocketPC first).
 
 ### Try it on your PC
@@ -636,6 +661,18 @@ Hardware-test fixes ("verify, never assume"):
     the phone shows how many, instead of OK.
 81. **QR from a photo asks before pairing**, like a pairing link: a picture can come from anywhere. A QR scanned with
     the camera from your own PC screen pairs at once, as before.
+82. **PocketPC asks G HUB's local service which app has the lights.** This is G HUB's own, undocumented interface; it's
+    used read-only, one question, with a 2 s limit. It's the only way to tell "G HUB ignored us because Opera GX has
+    the lights" from "sent". If a G HUB update changes it, PocketPC says it couldn't check and falls back to "sent,
+    not confirmed". PocketPC never pushes itself to the top of G HUB's queue: that would fight the other app, so you
+    choose which app keeps the lights.
+83. **Another app holding G HUB's lights is "needs setup", not "failed"**: your step (Opera GX → GX Lights → Logitech
+    off) fixes it. PocketPC stays in G HUB's queue while privacy mode is on and checks every 5 s, so the phone's state
+    changes by itself once the other app lets go. When privacy mode ends, PocketPC leaves the queue, so its "off" can't
+    take effect later.
+84. **"Flat" memory is judged after a full collection, with a 3 MB limit over 25 minutes.** Raw private memory swings
+    by 10–20 MB with garbage not collected yet, so comparing two raw readings says little. 3 MB in 25 minutes would
+    be about 7 MB an hour, small next to the swings but clearly visible in the trend, which is reported too.
 
 ## Tests
 
@@ -659,7 +696,7 @@ Hardware-test fixes ("verify, never assume"):
 | Idle CPU and memory | **CI on Windows, every change:** `--measure 45` runs the whole companion and must finish without errors; a warning is shown if idle CPU goes above 1 % of one core. Latest numbers in [How much CPU and memory PocketPC uses](#how-much-cpu-and-memory-pocketpc-uses). **Manual:** `PocketPC.exe --measure` on your PC. |
 | Privacy mode: RGB off | Automated (C#): every installed lighting app is switched off and kept off (again every 5 s, nothing after letting go); one app failing never stops the others; GG starting later is picked up and the phone told; both handed back, even one that failed halfway; off by default, on with privacy mode, survives a restart, the option applies at once while on and is refused on a PC without lighting support. **SteelSeries (C#, a fake GameSense server):** registration with solid black handlers for keyboards, mice, headsets and zoned devices; the keep-alive only sends events; letting go stops and removes PocketPC from GG; GG not running, on an old port, restarted, or refusing one kind of device; only loopback addresses. **CI on Windows:** `--test-lights` runs (no lighting apps there). **Manual:** close PocketPC, run `PocketPC.exe --test-lights` and watch the keyboard, mouse and headset go dark for 10 s and come back; then switch **Switch the RGB lighting off too** on and use privacy mode. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
-| Hardware-test fixes (verify, never assume) | Automated (C#): lights are never "off" unless read back; an app needing setup gets nothing sent and the phone gets the reason and fix; an app that throws or hangs is a failure; GG not offered without a SteelSeries device; gamma goes as dark as Windows allows, restores the exact table, is re-applied when reset, survives a restart, and a refusal everywhere leaves the table untouched; "Automatic" never picks the black window; a monitor change is "confirmed" only when the monitor reports it back, and a silent monitor is asked again a few times then left alone; keep-awake refused by Windows is an error with the reason; status notes (needs setup with the fix, unavailable, "No reading yet"), GPU source and card; LibreHardwareMonitor values with a decimal comma and the CPU sensor picked over GPU and disks; one app on several outputs and processes is one entry with its outputs, and a partly applied change is reported. **Java:** a pairing QR is read from a screenshot, also inverted; no QR gives nothing. **On your PC:** **Self-check…** (pass/fail per area), **Test dimming**, **Test lights…**, and `--measure-cycles 30` for the 30-minute connect/disconnect memory test. |
+| Hardware-test fixes (verify, never assume) | Automated (C#): lights are never "off" unless read back; an app needing setup gets nothing sent and the phone gets the reason and fix; G HUB is asked one read-only question (against a fake G HUB agent answering like the real one) and another app on top (Opera GX) is "needs setup" naming it, with an error, a silent agent or no agent reported instead of assumed, and PocketPC still let go when privacy mode ends; an app that throws or hangs is a failure; GG not offered without a SteelSeries device; gamma goes as dark as Windows allows, restores the exact table, is re-applied when reset, survives a restart, and a refusal everywhere leaves the table untouched; "Automatic" never picks the black window; a monitor change is "confirmed" only when the monitor reports it back, and a silent monitor is asked again a few times then left alone; keep-awake refused by Windows is an error with the reason; status notes (needs setup with the fix, unavailable, "No reading yet"), GPU source and card; LibreHardwareMonitor values with a decimal comma and the CPU sensor picked over GPU and disks; one app on several outputs and processes is one entry with its outputs, and a partly applied change is reported. **Java:** a pairing QR is read from a screenshot, also inverted; no QR gives nothing. **On your PC:** **Self-check…** (pass/fail per area), **Test dimming**, **Test lights…**, and `--measure-cycles 30` for the 30-minute connect/disconnect memory test. |
 
 ## Development
 

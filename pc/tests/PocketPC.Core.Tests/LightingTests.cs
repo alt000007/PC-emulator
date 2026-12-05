@@ -291,6 +291,32 @@ public sealed class LightingTests : IDisposable
     }
 
     [Fact]
+    public async Task Lights_another_app_holds_in_G_HUB_are_needs_setup_naming_it_and_still_handed_back()
+    {
+        await StartAsync();
+        await Run("privacy.setOptions", new { lightsOff = true });
+
+        // G HUB took the command but said Opera GX has the lights (as on the test PC): not "sent", and not left held.
+        _logitech.Result = GHubLighting.HeldBy(new GHubLighting.IntegrationInfo("Opera GX", @"C:\Users\me\AppData\Local\Programs\Opera GX\opera.exe"));
+        await _privacy.SetAsync(true, "Pixel");
+        Assert.Equal(1, _logitech.Offs);
+        Assert.Equal(["Logitech G HUB"], _lighting.Failed);
+        var phone = Section.GetProperty("lightsStatus").EnumerateArray().Single(e => e.GetProperty("app").GetString() == "Logitech G HUB");
+        Assert.Equal("needs_setup", phone.GetProperty("state").GetString());
+        Assert.Contains("Opera GX", phone.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Contains("GX Lights", phone.GetProperty("fix").GetString(), StringComparison.Ordinal);
+
+        // Opera GX lets go: the next round finds PocketPC in charge.
+        _logitech.Result = LightingResult.SentUnconfirmed("G HUB gave PocketPC the Logitech lights (checked with G HUB).");
+        _time.Advance(RoomLighting.KeepAliveInterval);
+        await WaitUntil(() => _lighting.Failed.Count == 0);
+
+        // Privacy off: PocketPC leaves G HUB's queue, so its "off" can't show up later.
+        await _privacy.SetAsync(false, "Pixel");
+        Assert.Equal(1, _logitech.Releases);
+    }
+
+    [Fact]
     public void An_app_with_nothing_to_light_is_not_offered_but_says_why()
     {
         // SteelSeries GG is installed, but no SteelSeries device is plugged in (e.g. only Sonar is used).

@@ -100,6 +100,16 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --cycle-phone port pfx seconds": the test phone of --measure-cycles, in its own process so its
+        // memory isn't counted as the companion's. Started by --measure-cycles only.
+        var cyclePhone = Array.IndexOf(args, "--cycle-phone");
+        if (cyclePhone >= 0 && cyclePhone + 3 < args.Length
+            && int.TryParse(args[cyclePhone + 1], out var phonePort) && int.TryParse(args[cyclePhone + 3], out var phoneSeconds))
+        {
+            CycleTest.Phone(phonePort, args[cyclePhone + 2], phoneSeconds);
+            return;
+        }
+
         // "PocketPC.exe --self-check [file]": the self-check (sound, keep awake, readings, lights, monitors) as JSON,
         // without the parts that need your eyes. The PC window's "Self-check…" button runs the same and more.
         var selfCheck = Array.IndexOf(args, "--self-check");
@@ -580,6 +590,7 @@ internal static class Diagnostics
             using var logitech = new WindowsLogitechLighting();
             using var lighting = new Core.Remote.Privacy.RoomLighting([gameSense, logitech]);
             var before = lighting.Status;
+            var heldBefore = WindowsLogitechLighting.HeldByAnotherApp(); // read-only: who G HUB gives the lights to
             var apps = lighting.Apps;
             var started = Stopwatch.GetTimestamp();
             lighting.HoldOffAsync().GetAwaiter().GetResult();
@@ -599,6 +610,7 @@ internal static class Diagnostics
                 gHubAllowLedSdk = WindowsLogitechLighting.GHub.AllowLedSdk(),
                 gHubAgentStarted = WindowsLogitechLighting.GHub.AgentStarted(),
                 windowsDynamicLightingOnLogitech = WindowsLogitechLighting.GHub.DynamicLightingInCharge(),
+                gHubLightsHeldByAnotherAppBefore = heldBefore?.Reason,
                 seconds,
                 switchOffMs = offMs,
                 before = Describe(before),
