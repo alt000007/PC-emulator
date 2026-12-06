@@ -141,6 +141,23 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-touchpad [file]": the touchpad's mouse and keyboard into a test window (clicks, double click,
+        // drag cut off like a dropped connection, scroll, typing), and, run as administrator, the administrator-window check.
+        var testTouchpad = Array.IndexOf(args, "--test-touchpad");
+        if (testTouchpad >= 0)
+        {
+            TouchpadDiagnostics.Run(testTouchpad + 1 < args.Length ? args[testTouchpad + 1] : null);
+            return;
+        }
+
+        // "--touchpad-probe file": the normal-user copy --test-touchpad starts to check the administrator window.
+        var touchpadProbe = Array.IndexOf(args, "--touchpad-probe");
+        if (touchpadProbe >= 0 && touchpadProbe + 1 < args.Length)
+        {
+            TouchpadDiagnostics.Probe(args[touchpadProbe + 1]);
+            return;
+        }
+
         // Safe mode: started with --safe-mode, or while Shift is held (also when starting with Windows). Phone input
         // and the on-screen controller stay off, privacy mode and keep-awake aren't brought back, schedules don't run.
         var safeModeReason = args.Contains("--safe-mode") ? "started with --safe-mode"

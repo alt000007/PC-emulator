@@ -13,8 +13,9 @@ namespace PocketPC.Companion;
 /// "PocketPC.exe --measure-cycles [minutes] [file]": the memory test for phones coming and going. Runs the whole
 /// companion (tray icon, server, every Remote feature) with a throw-away data folder and a free port. A test phone,
 /// in a separate process (<c>--cycle-phone</c>) so its own TLS and HTTP memory isn't counted as PocketPC's, connects
-/// to the live Remote feed over TLS exactly like the app does (its own client certificate, paired in the throw-away
-/// folder), watches for 20 s, disconnects, and reconnects 2 s later, for the whole run.
+/// to the live Remote feed over TLS exactly like the app does (its own client certificate and passkey, paired in the
+/// throw-away folder; it unlocks for a session token each time), watches for 20 s, disconnects, and reconnects 2 s
+/// later, for the whole run.
 /// <para>
 /// Memory is recorded every minute. Every 5 minutes (and at the end) the companion also does a full, compacting
 /// collection first and then reads its private memory and what .NET's collector has committed: those points are
@@ -29,6 +30,8 @@ internal static class CycleTest
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WarmUp = TimeSpan.FromMinutes(5);
     private const double FlatLimitMb = 3;
+    private const string PhoneId = "6379636c65746573";
+    private const string PasskeyFile = "cycle-phone-passkey.bin";
 
     public static void Run(int minutes, string? file)
     {
@@ -53,6 +56,8 @@ internal static class CycleTest
             using var _ = phoneCertificate;
             var pfx = Path.Combine(folder, "cycle-phone.pfx"); // the test phone's own key, in the throw-away folder
             File.WriteAllBytes(pfx, pfxBytes);
+            using var passkey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            File.WriteAllBytes(Path.Combine(folder, PasskeyFile), passkey.ExportPkcs8PrivateKey());
             var host = new CompanionHost(paths);
             string? failure = null;
             var done = false;
@@ -62,11 +67,13 @@ internal static class CycleTest
                 host.StartAsync().GetAwaiter().GetResult();
                 host.Devices.Add(new PairedDevice
                 {
-                    Id = "6379636c65746573",
+                    Id = PhoneId,
                     Name = "Cycle test phone",
                     CertificateFingerprint = Fingerprint.Of(phoneCertificate),
                     PairedAt = DateTimeOffset.UtcNow,
                     RemoteAllowed = true,
+                    PasskeyPublicKey = Convert.ToBase64String(passkey.ExportSubjectPublicKeyInfo()),
+                    PasskeyRegisteredAt = DateTimeOffset.UtcNow,
                 });
 
                 using var context = new TrayContext(host, showWindow: false);
@@ -189,10 +196,12 @@ internal static class CycleTest
     public static void Phone(int port, string pfx, int seconds)
     {
         using var certificate = X509CertificateLoader.LoadPkcs12FromFile(pfx, null);
+        using var passkey = ECDsa.Create();
+        passkey.ImportPkcs8PrivateKey(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(pfx)!, PasskeyFile)), out _);
         var deadline = Stopwatch.GetTimestamp() + (long)(seconds * (double)Stopwatch.Frequency);
         while (Stopwatch.GetTimestamp() < deadline)
         {
-            var error = Cycle(port, certificate);
+            var error = Cycle(port, certificate, passkey);
             Console.WriteLine(error is null ? "ok" : "fail " + error.ReplaceLineEndings(" "));
             Console.Out.Flush();
             Thread.Sleep(Pause);
@@ -229,7 +238,7 @@ internal static class CycleTest
     }
 
     /// <summary>One connection: open the live feed, read it for 20 s, close. Null when it worked, else what went wrong.</summary>
-    private static string? Cycle(int port, X509Certificate2 certificate)
+    private static string? Cycle(int port, X509Certificate2 certificate, ECDsa passkey)
     {
         using var handler = new SocketsHttpHandler
         {
@@ -244,6 +253,25 @@ internal static class CycleTest
         using var stop = new CancellationTokenSource(Watch);
         try
         {
+            // Unlock, as the app does when it opens: sign the PC's challenge with the passkey, get a session token.
+            using var challengeResponse = client.PostAsync(new Uri($"https://127.0.0.1:{port}/v1/auth/challenge"), null, stop.Token).GetAwaiter().GetResult();
+            var challenge = System.Text.Json.JsonDocument.Parse(challengeResponse.Content.ReadAsStringAsync(stop.Token).GetAwaiter().GetResult())
+                .RootElement.GetProperty("challenge").GetString()!;
+            var signature = Convert.ToBase64String(passkey.SignData(
+                SessionAuthority.SignedData("unlock", PhoneId, challenge), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+            using var unlock = client.PostAsync(
+                new Uri($"https://127.0.0.1:{port}/v1/auth/unlock"),
+                new StringContent(System.Text.Json.JsonSerializer.Serialize(new { challenge, signature }), System.Text.Encoding.UTF8, "application/json"),
+                stop.Token).GetAwaiter().GetResult();
+            if (!unlock.IsSuccessStatusCode)
+            {
+                return $"unlock: HTTP {(int)unlock.StatusCode}";
+            }
+
+            var token = System.Text.Json.JsonDocument.Parse(unlock.Content.ReadAsStringAsync(stop.Token).GetAwaiter().GetResult())
+                .RootElement.GetProperty("token").GetString()!;
+            client.DefaultRequestHeaders.Add(SessionAuthority.HeaderName, token);
+
             using var response = client.GetAsync(new Uri($"https://127.0.0.1:{port}/v1/remote/live"), HttpCompletionOption.ResponseHeadersRead, stop.Token)
                 .GetAwaiter().GetResult();
             if (!response.IsSuccessStatusCode)

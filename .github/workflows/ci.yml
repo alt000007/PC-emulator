@@ -158,6 +158,35 @@ jobs:
             Write-Warning "This runner's desktop doesn't take simulated input; the hotkey press and letting go were skipped"
           }
 
+      - name: Touchpad check (clicks, drag cut off, scroll, typing, administrator window)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'touchpad.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-touchpad', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Touchpad check crashed'; exit 1 }
+          if ([math]::Abs($r.afterAbs.X - $r.target.X) -gt 2 -or [math]::Abs($r.afterAbs.Y - $r.target.Y) -gt 2) { Write-Error 'Absolute mode put the pointer somewhere else'; exit 1 }
+          if ($r.afterMove.X -le $r.afterAbs.X -or $r.afterMove.Y -le $r.afterAbs.Y) { Write-Error 'A relative move did not move the pointer'; exit 1 }
+          if ($r.clicks.Left -lt 3) { Write-Error "Left clicks reached the window $($r.clicks.Left) times (expected 3)"; exit 1 }
+          if ($r.clicks.Right -lt 1) { Write-Error 'The right click did not reach the window'; exit 1 }
+          if ($r.clicks.Middle -lt 1) { Write-Error 'The middle click did not reach the window'; exit 1 }
+          if ($r.clicks.DoubleClicks -lt 1) { Write-Error 'The double click did not register as one'; exit 1 }
+          if (-not $r.heldDuringDrag) { Write-Error 'The drag did not hold the left button'; exit 1 }
+          if ($r.heldAfterDrop) { Write-Error 'The left button stayed held after the connection dropped mid-drag'; exit 1 }
+          if ($r.wheel.vertical -ne -240) { Write-Error "Scrolling arrived as $($r.wheel.vertical) (expected -240)"; exit 1 }
+          if ($r.wheel.horizontal -ne 120) { Write-Warning "Sideways scrolling arrived as $($r.wheel.horizontal) (expected 120)" }
+          if ($r.typed -ne 'hi') { Write-Error "Typing arrived as '$($r.typed)' (expected 'hi')"; exit 1 }
+          if ($r.ownWindowProbe) { Write-Error "Our own window read as blocked: $($r.ownWindowProbe)"; exit 1 }
+          if ($r.admin.ran) {
+            if ($r.admin.child.error) { Write-Error "The normal-user copy crashed: $($r.admin.child.error)"; exit 1 }
+            if ($r.admin.child.reason -ne 'admin_window') { Write-Error "An administrator window wasn't detected (got '$($r.admin.child.reason)')"; exit 1 }
+            if ($r.admin.child.status.reason -ne 'admin_window') { Write-Error 'The phone would not have been told about the administrator window'; exit 1 }
+            if ($r.admin.clickReachedAdminWindow) { Write-Warning 'Windows let a normal-user click into an administrator window on this runner (UAC off?)' }
+          } else {
+            Write-Warning "Administrator-window check not run: $($r.admin.note) $($r.admin.error)"
+          }
+
       - name: Idle CPU and memory (the whole companion, 45 s per phase)
         shell: pwsh
         run: |
