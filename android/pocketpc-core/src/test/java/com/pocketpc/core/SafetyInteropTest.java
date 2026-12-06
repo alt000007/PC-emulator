@@ -38,7 +38,7 @@ class SafetyInteropTest {
         PairingUri uri = PairingUri.parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim());
         assertNotNull(uri, "test host wrote an invalid pairing link");
         client = CompanionClient.connectFirstReachable(new TestIdentity("Interop safety phone"), uri.hosts, uri.port, uri.serverFingerprint);
-        client.pair(uri.code, "Safety phone", null);
+        TestPasskey.pairAndRegister(client, uri, "Safety phone");
     }
 
     @AfterEach

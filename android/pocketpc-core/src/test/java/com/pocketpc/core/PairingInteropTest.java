@@ -50,6 +50,10 @@ class PairingInteropTest {
         assertEquals(result.deviceId, status.deviceId);
         assertEquals("Redmi Note 14", status.deviceName);
 
+        // Streaming pairing needs the passkey: registered once right after pairing, like the app does.
+        assertEquals("passkey_not_registered", client.pairSunshine("4821"));
+        client.registerPasskey(result.deviceId, new TestPasskey());
+
         // The test host simulates a Sunshine that accepts the PIN.
         assertNull(client.pairSunshine("4821"));
         assertEquals("invalid_pin", client.pairSunshine("12a4"));

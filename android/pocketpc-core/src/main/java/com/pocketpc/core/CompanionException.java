@@ -35,6 +35,24 @@ public class CompanionException extends Exception {
         return "remote_not_allowed".equals(error);
     }
 
+    /**
+     * True when the app must unlock with the passkey (again): no session yet, or it expired, or the PC forgot it
+     * (restart, lock). Unlock and retry.
+     */
+    public boolean needsUnlock() {
+        return "session_required".equals(error) || "session_expired".equals(error);
+    }
+
+    /** True when this phone has no passkey on the PC yet (just paired, or the PC reset it): register one. */
+    public boolean needsPasskey() {
+        return "passkey_not_registered".equals(error);
+    }
+
+    /** True when this action is risky and the passkey must be used right before it; {@link #detail} says what. */
+    public boolean needsFreshUnlock() {
+        return "fresh_unlock_required".equals(error);
+    }
+
     /** True when the PC runs a PocketPC version without the Remote tab (the route doesn't exist there). */
     public boolean isRemoteUnsupported() {
         return httpStatus == 404 && "http_404".equals(error);

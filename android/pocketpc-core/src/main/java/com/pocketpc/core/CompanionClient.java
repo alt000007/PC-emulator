@@ -7,8 +7,11 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocketFactory;
@@ -19,6 +22,7 @@ import org.json.JSONObject;
 /**
  * Client for the PocketPC companion API on the PC (see docs/PAIRING.md and docs/REMOTE-API.md).
  * Every request uses mutual TLS: the PC is pinned by fingerprint, the phone presents its identity.
+ * Remote requests also carry the session token the PC handed out after a passkey unlock ({@link #unlock}).
  * Calls block; run them off the UI thread.
  */
 public final class CompanionClient {
@@ -27,12 +31,16 @@ public final class CompanionClient {
     /** The PC sends a keep-alive line every 20 s on a quiet live connection; give up after missing a few. */
     public static final int LIVE_READ_TIMEOUT_MS = 65000;
 
+    /** The header that carries the session token. */
+    public static final String SESSION_HEADER = "X-PocketPC-Session";
+
     private final ClientIdentity identity;
     private final String host;
     private final int port;
     private volatile String pinnedFingerprint;
     private volatile String observedFingerprint;
     private volatile SSLSocketFactory socketFactory;
+    private volatile String sessionToken;
     private int connectTimeoutMs = 4000;
     private int readTimeoutMs = 45000;
 
@@ -82,6 +90,15 @@ public final class CompanionClient {
     public void setTimeouts(int connectMs, int readMs) {
         this.connectTimeoutMs = connectMs;
         this.readTimeoutMs = readMs;
+    }
+
+    /** The session token sent with every request (null: none, e.g. after the app locked). */
+    public void setSessionToken(String token) {
+        this.sessionToken = token;
+    }
+
+    public String sessionToken() {
+        return sessionToken;
     }
 
     /** Unauthenticated: who is this PC and is it currently accepting pairings? */
@@ -155,6 +172,73 @@ public final class CompanionClient {
         request("POST", "/v1/unpair", null);
     }
 
+    // ---- Passkey and sessions (docs/REMOTE-API.md, "Passkey and sessions") ----
+
+    /** Whether this phone registered its passkey, and whether the current session token is still good. */
+    public Passkey.Status authStatus() throws IOException, CompanionException {
+        JSONObject json = request("GET", "/v1/auth/status", null);
+        return new Passkey.Status(json.optBoolean("registered"), json.optBoolean("sessionValid"),
+                json.optBoolean("riskyNeedsPasskey", true), json.optInt("idleTimeoutSeconds", 600));
+    }
+
+    /** A one-time challenge to sign (valid about 2 minutes, once). */
+    public String challenge() throws IOException, CompanionException {
+        return request("POST", "/v1/auth/challenge", null).getString("challenge");
+    }
+
+    /**
+     * Registers this phone's passkey (once after pairing, or after the PC reset it) and starts a session.
+     *
+     * @param signature over {@link Passkey#signedData} with {@link Passkey#PURPOSE_REGISTER}, Base64
+     * @throws CompanionException {@code passkey_already_registered} (409): only the PC can reset it;
+     *                            {@code invalid_signature}, {@code challenge_expired}, {@code invalid_key}
+     */
+    public Passkey.Session registerPasskey(String publicKey, String challenge, String signature) throws IOException, CompanionException {
+        JSONObject body = new JSONObject().put("publicKey", publicKey).put("challenge", challenge).put("signature", signature);
+        return startSession(request("POST", "/v1/auth/register", body));
+    }
+
+    /**
+     * Unlocks: proves the passkey and starts a session. The token is kept and sent with every later request.
+     *
+     * @param signature over {@link Passkey#signedData} with {@link Passkey#PURPOSE_UNLOCK}, Base64
+     * @throws CompanionException {@code passkey_not_registered} (409), {@code invalid_signature}, {@code challenge_expired}
+     */
+    public Passkey.Session unlock(String challenge, String signature) throws IOException, CompanionException {
+        JSONObject body = new JSONObject().put("challenge", challenge).put("signature", signature);
+        return startSession(request("POST", "/v1/auth/unlock", body));
+    }
+
+    /** Challenge, sign, register: the whole registration with a signer (tests; the app signs inside the fingerprint prompt). */
+    public Passkey.Session registerPasskey(String deviceId, Passkey.Signer signer) throws IOException, CompanionException, GeneralSecurityException {
+        String challenge = challenge();
+        byte[] signature = signer.sign(Passkey.signedData(Passkey.PURPOSE_REGISTER, deviceId, challenge));
+        return registerPasskey(signer.publicKey(), challenge, Base64Codec.encode(signature));
+    }
+
+    /** Challenge, sign, unlock with a signer. */
+    public Passkey.Session unlock(String deviceId, Passkey.Signer signer) throws IOException, CompanionException, GeneralSecurityException {
+        String challenge = challenge();
+        byte[] signature = signer.sign(Passkey.signedData(Passkey.PURPOSE_UNLOCK, deviceId, challenge));
+        return unlock(challenge, Base64Codec.encode(signature));
+    }
+
+    /** The app locked: the PC ends this phone's sessions and live connections. The token is forgotten here too. */
+    public void lock() throws IOException, CompanionException {
+        try {
+            request("POST", "/v1/auth/lock", null);
+        } finally {
+            sessionToken = null;
+        }
+    }
+
+    private Passkey.Session startSession(JSONObject json) {
+        Passkey.Session session = new Passkey.Session(json.getString("token"), json.optString("expiresAt", null),
+                json.optInt("idleTimeoutSeconds", 600));
+        sessionToken = session.token;
+        return session;
+    }
+
     // ---- Remote tab (docs/REMOTE-API.md) ----
 
     /**
@@ -221,6 +305,26 @@ public final class CompanionClient {
         }
     }
 
+    /**
+     * Opens the touchpad (docs/REMOTE-API.md, "Touchpad"): the phone's mouse and keyboard, typed and clicked on the PC
+     * by PocketPC itself, which also says whether the input reaches the PC.
+     *
+     * @param debug ask the PC for a timed trace of every event (shown in the app's debug view)
+     * @throws CompanionException {@code fresh_unlock_required} (403) when the passkey must be used again first;
+     *                            {@code not_supported} (501) on a PC whose PocketPC can't type and click;
+     *                            {@code session_required} / {@code session_expired} (401)
+     */
+    public TouchpadConnection openTouchpad(TouchpadConnection.Listener listener, boolean debug) throws IOException, CompanionException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        String token = sessionToken;
+        if (token != null) {
+            headers.put(SESSION_HEADER, token);
+        }
+        WebSocketClient socket = WebSocketClient.connect(socketFactory, host, port, "/v1/remote/input", headers,
+                connectTimeoutMs, TouchpadConnection.READ_TIMEOUT_MS);
+        return new TouchpadConnection(socket, listener, debug);
+    }
+
     private void setPin(String fingerprint) {
         pinnedFingerprint = fingerprint;
         socketFactory = PinnedTls.socketFactory(identity, fingerprint, fp -> observedFingerprint = fp);
@@ -245,6 +349,10 @@ public final class CompanionClient {
         conn.setReadTimeout(readTimeoutMs);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
+        String token = sessionToken;
+        if (token != null) {
+            conn.setRequestProperty(SESSION_HEADER, token);
+        }
         conn.setUseCaches(false);
         return conn;
     }
@@ -276,7 +384,7 @@ public final class CompanionClient {
     }
 
     /** Turns an error answer into a CompanionException with the PC's error code (or http_NNN if it sent none). */
-    private static CompanionException errorFrom(int status, String text) {
+    static CompanionException errorFrom(int status, String text) {
         String error = "http_" + status;
         String detail = null;
         try {

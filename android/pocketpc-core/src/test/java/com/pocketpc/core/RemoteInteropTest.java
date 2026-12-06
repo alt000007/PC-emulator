@@ -20,7 +20,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /**
  * The Remote tab's API between this Java client and the real C# companion (pc/tools/PocketPC.TestHost):
- * state, commands, the live connection and what revoking does to it. CI starts the host.
+ * state, commands, the live connection and what revoking does to it. Each phone registers its passkey right after
+ * pairing, like the app. CI starts the host.
  */
 @EnabledIfEnvironmentVariable(named = "POCKETPC_TESTHOST_URI_FILE", matches = ".+")
 class RemoteInteropTest {
@@ -37,7 +38,7 @@ class RemoteInteropTest {
     void stateCommandsLiveUpdatesAndRevoke() throws Exception {
         CompanionClient client = CompanionClient.connectFirstReachable(
                 new TestIdentity("Interop remote phone"), uri.hosts, uri.port, uri.serverFingerprint);
-        client.pair(uri.code, "Remote phone", null);
+        TestPasskey.pairAndRegister(client, uri, "Remote phone");
 
         RemoteState state = client.remoteState();
         assertEquals(RemoteState.SUPPORTED_API, state.apiVersion);
@@ -85,7 +86,7 @@ class RemoteInteropTest {
     void closingTheLiveConnectionFromAnotherThreadUnblocksTheReader() throws Exception {
         CompanionClient client = CompanionClient.connectFirstReachable(
                 new TestIdentity("Interop closing phone"), uri.hosts, uri.port, uri.serverFingerprint);
-        client.pair(uri.code, "Closing phone", null);
+        TestPasskey.pairAndRegister(client, uri, "Closing phone");
         try {
             LiveStream live = client.openLive();
             assertEquals(LiveEvent.SNAPSHOT, live.next().name);
