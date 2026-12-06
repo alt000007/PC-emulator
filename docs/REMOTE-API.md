@@ -16,7 +16,7 @@ the PC). JSON is camelCase.
 |---|---|
 | `GET /v1/remote/state` | `{"remoteApi":1,"sections":{…}}`: every section the PC offers right now |
 | `POST /v1/remote/command` with `{"action":"…","args":{…}}` | `{"ok":true,"result":{…}}`, or an error (below) |
-| `GET /v1/remote/live` | A live connection (Server-Sent Events, `text/event-stream`), below |
+| `GET /v1/remote/live` | A live connection (Server-Sent Events, `text/event-stream`), below. `?stream=1` while the phone streams, `&overlay=1` when its on-screen controller is shown |
 
 ### Sections
 
@@ -32,6 +32,7 @@ Each feature publishes one section. A feature the PC doesn't offer (yet) has **n
 | `presets` | 6 | Away / Night / Normal and schedules |
 | `status` | 7 | CPU, RAM, GPU, temperatures, OBS live / recording, StreamPilot, whether Peek is allowed. Only measured while a phone has the Remote tab open. |
 | `access` | 8 | Away from home: Tailscale on the PC (connected or why not), its Tailscale address and key expiry, every address phones can use |
+| `input` | 11 | Phone control and the ways out: whether phones may send input, the on-screen controller, "your own input wins", the screens' auto-restore, safe mode, the emergency hotkey, changes waiting to be kept |
 
 ### Commands
 
@@ -71,6 +72,12 @@ actions; this document lists them as they arrive.
 | `presets.deleteSchedule` | `{"id":"…"}` | none | step 6 |
 | `access.check` | none | `{"tailscale":"running"}`: asks Tailscale on the PC again; the new `access` section follows | step 8 |
 | `status.peek` | `{"maxWidth"?:160-1280}` | `{"image":"<base64 JPEG>","width":640,"height":360,"at":"…"}`: one screenshot of all the screens (default 640 wide) | step 7 |
+| `input.set` | any of `{"phoneInput":bool,"overlayAllowed":bool,"localInputWins":bool,"localPauseSeconds":1-30,"idleReleaseSeconds":1-60,"displayAutoRestoreMinutes":0 \| 5-1440}` | `{}`, or for a riskier change `{"confirmId":"…","seconds":15,"what":"phone input on"}`: keep it within 15 s or it goes back | step 11 |
+| `confirm.keep` | `{"id":"…"}` | none (the change stays) | step 11 |
+| `confirm.revert` | `{"id":"…"}` | none (the change goes back now) | step 11 |
+| `settings.reset` | `{"scope":"input" \| "everything","forgetPairing"?:bool}` | `{"restart":true \| false}`: whether PocketPC restarts for it | step 11 |
+| `settings.backups` | none | `{"folder":"C:\\Users\\…\\PocketPC","backupsFolder":"…","backups":[{"id":"20261206-142233-123","createdAt":"…","reason":"before input reset","files":["safety.json"]}]}` (newest first) | step 11 |
+| `settings.restore` | `{"id":"20261206-142233-123"}` | `{"restart":true \| false}` | step 11 |
 
 `"all"` changes every monitor that can do it and skips the others; it fails only if none can.
 `display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
@@ -103,6 +110,13 @@ command log gets a line `PC (countdown) | - | power.shutdown | done (asked by Pi
 - `privacy_on` (409): `presets.saveNormal` while privacy mode hides the screens and sound
 - `unknown_schedule` (404), `too_many_schedules` (409, 20 at most)
 - `invalid_args`: an unknown preset, a time that isn't `HH:mm`, a day outside 0–6 (0 = Sunday), a value out of range
+
+`input.*`, `confirm.*` and `settings.*` errors:
+- `safe_mode` (409): turning phone input or the controller on while PocketPC runs in safe mode
+- `not_pending` (404): `confirm.keep`/`confirm.revert` for a change already kept, undone, or gone back by itself
+- `unknown_backup` (404): no backup with that id
+- `not_supported` (501): `settings.reset` of everything on a PC that can't reset its files
+- `invalid_args`: an unknown scope, a backup id that isn't `yyyyMMdd-HHmmss-fff`, a value out of range
 
 `presets.apply` runs the same commands the phone would, in this order: privacy mode off (if the preset turns it off),
 cap, volume, keep awake, night light, Do Not Disturb, brightness of all screens, brightness per screen, privacy mode
@@ -373,6 +387,53 @@ roles: console, multimedia, communications).
   `access.check`, and 3 s after the PC's addresses change while a phone watches. Nothing is polled. Only the PC's own
   state, address, name and key expiry are taken from Tailscale's answer: never the account name or other devices.
 
+#### The `input` section
+
+```json
+{
+  "phoneInput": true,
+  "overlayAllowed": true,
+  "localInputWins": true,
+  "localActive": false,
+  "localPauseSeconds": 3,
+  "idleReleaseSeconds": 5,
+  "displayAutoRestoreMinutes": 60,
+  "autoRestoreAt": null,
+  "safeMode": false,
+  "safeModeReason": null,
+  "notice": null,
+  "noticeId": null,
+  "emergencyHotkey": "Ctrl+Alt+Shift+P",
+  "hotkeyRegistered": true,
+  "settingsFolder": "C:\\Users\\you\\AppData\\Local\\PocketPC",
+  "resetSupported": true,
+  "streaming": 1,
+  "overlayInUse": 0,
+  "pending": [{"id": "a1b2c3d4", "what": "phone input on", "by": "Pixel", "seconds": 12}]
+}
+```
+
+- `phoneInput`: whether phones may send mouse, keyboard, touch and controller input while streaming. `false` after
+  the emergency stop, in safe mode, or when switched off. The phone pauses its input while it's `false`.
+- `overlayAllowed`: whether the phone may show its on-screen controller. `false` after a crash while it was in use.
+- `localActive`: someone is using the PC's own mouse or keyboard right now (`localInputWins` on). The phone pauses
+  its input and lets go of everything it holds until this is `false` again (`localPauseSeconds` after the last real
+  input).
+- `idleReleaseSeconds`: the phone lets go of held input after this long without a touch. The PC does the same 2 s
+  later if nothing more arrives.
+- `displayAutoRestoreMinutes`: dark screens come back this long after the last phone left (0 = never).
+  `autoRestoreAt` is when that will happen, while it's armed.
+- `notice` / `noticeId`: why something is off (an emergency stop, a crash, safe mode, a change not kept). The phone
+  shows each `noticeId` once. Any change made with `input.set` clears it.
+- `streaming` / `overlayInUse`: how many phones stream right now, and how many of them show the on-screen controller
+  (from the live connection's `stream`/`overlay` query). A streaming phone that disconnects makes the PC let go of
+  what it held.
+- `pending`: changes waiting to be kept, with the seconds left when the section was sent. The PC counts; the phone
+  only shows it.
+
+The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only be done at the PC. It's logged as
+`PC (hotkey) | - | emergency.stop | 1 stream ended; privacy mode off; …`.
+
 ### Live connection
 
 `GET /v1/remote/live` stays open while the Remote tab is on screen. The phone closes it when the tab leaves the screen.
@@ -382,6 +443,10 @@ roles: console, multimedia, communications).
 | `snapshot` (always first) | `{"remoteApi":1,"sections":{…}}` |
 | `state` (one per change) | `{"section":"sound","value":{…}}`. `value` is `null` when the section went away. |
 | `bye` (just before the PC closes it) | `{"reason":"revoked" \| "remote_not_allowed" \| "shutting_down"}` |
+
+The stream screen opens its own live connection with `?stream=1` (and `&overlay=1` when the on-screen controller is
+shown), only to follow the `input` section. That's how the PC knows a phone streams, and lets go of what it held when
+the connection ends. It's logged as `remote.live (streaming)` or `remote.live (streaming, on-screen controller)`.
 
 - If nothing changed for 20 s, the PC sends a keep-alive comment line (`: ping`). The phone gives up after 65 s of
   silence and reconnects.

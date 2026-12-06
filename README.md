@@ -47,7 +47,8 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
 | 7. Status (CPU, RAM, GPU, temperatures, OBS live, StreamPilot, Peek) | ✅ |
 | 8. Remote access away from home (Tailscale) | ✅ |
 | 9. Polish (measured idle CPU/RAM, RGB off, a checklist for your PC) | ✅ |
-| 10. Fixes from your hardware test (verify, never assume; self-check) | ✅ this version, live tests on your PC pending |
+| 10. Fixes from your hardware test (verify, never assume; self-check) | ✅ live tests on your PC pending |
+| 11. Controller lockout fix: your own input always wins, emergency hotkey, safe mode, reset and backups ([ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out)) | ✅ this version |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -66,6 +67,8 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
   - **Power:** see [Power](#power) below
   - **Status:** see [Status](#status) below
   - **Away from home:** see [Away from home (Tailscale)](#away-from-home-tailscale) below
+  - **Phone control & safety:** whether the phone may use the PC's mouse and keyboard, the on-screen controller,
+    the emergency hotkey, **Reset settings…** and **Restore a backup…**: see [ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out) below
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -140,8 +143,11 @@ works for a monitor.
 - **Verified, not assumed:** each monitor shows **Checked** (the monitor reported the new values, or the driver
   reported the gamma table back), **Sent, not confirmed** with the reason (e.g. a monitor in standby doesn't answer),
   or **Didn't work** with the reason.
-- **At the PC:** press **Ctrl+Alt+Shift+P** to end privacy mode. The tray menu has **Privacy mode** and **Test privacy
-  mode (15 s)**, which hides the screens for 15 seconds and then restores them. **Quit PocketPC** turns it off first.
+- **At the PC:** press **Ctrl+Alt+Shift+P**, the [emergency hotkey](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out): it ends privacy mode (and lets go of
+  everything a phone held). The tray menu has **Privacy mode** and **Test privacy mode (15 s)**, which hides the
+  screens for 15 seconds and then restores them. **Quit PocketPC** turns it off first.
+- **If the phone disconnects while the screens are dark,** they come back by themselves after 60 minutes (you can
+  change it, or choose Never).
 - **Command log:** turning it on or off from the phone, the tray, the hotkey or the test is logged.
 - **What the black window can't hide:** the Start menu, notifications, admin (UAC) prompts and full-screen games can
   appear on top of it. It goes back on top whenever another window comes to the front.
@@ -397,6 +403,7 @@ Tailscale. Quit PocketPC from the tray first, then open a terminal in PocketPC's
 | `PocketPC.exe --test-access` (after installing Tailscale) | Tailscale on the PC | `pocketpc-access.json` |
 | `PocketPC.exe --test-lights` | SteelSeries and Logitech lighting go dark for 10 s, then come back | `pocketpc-lights.json` |
 | `PocketPC.exe --measure` (about 5 minutes) | PocketPC's CPU and memory on your PC | `pocketpc-measure.json` |
+| `PocketPC.exe --test-safety` (PocketPC must be closed: it owns the hotkey) | the emergency hotkey fires; the phone's simulated input isn't taken for yours; held buttons and Shift are let go of | `pocketpc-safety.json` |
 
 Then start PocketPC again and, on the phone:
 1. Tray → **Test privacy mode (15 s)** first, then **Hide the screens** on the phone. While hidden, take a screenshot
@@ -408,6 +415,12 @@ Then start PocketPC again and, on the phone:
 6. Tray → **Allow Peek (phone sees a screenshot)**, then **Peek at the screens** on the phone.
 7. After the Tailscale setup above: **Test through Tailscale**, then switch the phone's Wi-Fi off and use the Remote
    screen on mobile data. With auto-Away on, the PC should go to Away about 5 minutes after you leave.
+8. The controller lockout, safely ([ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out)):
+   - Stream the desktop with the on-screen controller on. Within 15 s, press **Keep**.
+   - Move the PC's real mouse while touching the phone: the phone pauses and the PC's mouse is yours.
+   - Press **Ctrl+Alt+Shift+P**: the stream ends and the tray says phone input is off. Turn it on again in tray ›
+     **Phone control**, and press **Keep**.
+   - On the phone, **✕ Exit › Disconnect** in the middle of a drag: nothing stays held on the PC.
 
 **Hardware check (on the PC).** It's read-only, except for two short monitor tests that ask first and undo themselves.
 You ran version 1; please run it once more (version 2 reports why your monitor doesn't answer DDC/CI):
@@ -416,6 +429,173 @@ irm https://raw.githubusercontent.com/alt000007/PC-emulator/claude/pcremote-phon
 powershell -ExecutionPolicy Bypass -File .\check.ps1
 ```
 The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied to the clipboard.
+
+## If the phone takes over your PC's mouse: safety and ways out
+
+### What happened (the controller lockout)
+Turning on the phone's **on-screen controller** (Moonlight's touch gamepad) made the PC's mouse unusable until
+PocketPC was killed. The cause was on the **phone side**, and the PC had nothing to stop it:
+- **No hook, cursor clipping or topmost window was involved.** Nothing on the PC captured your mouse. The phone kept
+  sending input, and Sunshine played it on the PC as simulated input, which fought your real mouse.
+- **A held mouse button with no release:** tapping the controller's ⚙ switched it into layout editing, which swallowed
+  the finger's "up". A touch that had just started a drag (held for 650 ms) left the PC's **left mouse button held
+  down**, so every move of your real mouse became a drag.
+- **Resting thumbs became mouse movement**, and the controller added a virtual Xbox pad on the PC.
+- **It survived restarts:** the on-screen controller setting was saved on the phone and came back with every stream.
+  Sunshine only lets go of held input when the streaming session ends.
+
+### What's different now
+- **Your own mouse and keyboard always win.** While a phone streams, PocketPC watches the PC's real mouse and keyboard
+  through Raw Input. That's a passive copy Windows sends: no hook, no cursor clipping, nothing blocked or delayed.
+  The moment you move the real mouse or press a key:
+  - the PC lets go of every button and modifier key the phone held;
+  - the phone pauses its input and shows why;
+  - the phone takes over again 3 s after you stop.
+  Simulated input (what the phone sends) is told apart from yours by Windows itself: it has no device behind it.
+- **Nothing stays held:**
+  - The phone lets go of every key, button, touch and the controller's sticks and triggers when it pauses for any
+    reason: the app leaves the screen, the phone sleeps, the stream ends, you edit the layout, or the PC says so.
+  - It also lets go when you haven't touched the phone for 5 s.
+  - The PC does the same on its side: when a streaming phone disconnects, and when held input has had nothing sent
+    for 7 s.
+  - The emergency stop also ends the stream, and Sunshine then removes the virtual gamepad.
+- **The on-screen controller is less invasive:**
+  - It only appears while you stream, and only if the PC allows it.
+  - Editing its layout needs a **long press** on ⚙, and touches never reach the PC while you edit.
+  - When you turn it on, it must be **kept within 15 seconds** in the stream, or it switches itself off.
+  - If the last stream with it didn't end normally (the app was killed or crashed), it starts **off**.
+- **An always-visible ✕ Exit button** on the stream screen offers:
+  - **Disconnect**
+  - **Turn off the on-screen controller**
+  - **Finish editing the layout**
+  - **Let go of all keys and buttons**
+
+### Emergency hotkey: Ctrl+Alt+Shift+P
+Press **Ctrl+Alt+Shift+P** on the PC at any time. Within a second or two it:
+1. lets go of every mouse button and Windows key that reads as held;
+2. undoes any change still waiting for "Keep these settings?";
+3. switches **phone input and the on-screen controller off** (they stay off until you turn them on again);
+4. ends every stream (Sunshine lets go of everything the phone held and removes the virtual gamepad);
+5. brings back the screens (privacy mode off, monitors on), the sound (room unmuted, volume cap off) and normal power
+   (keep-awake off, a shutdown/sleep/lock countdown cancelled).
+
+It's logged in the command log as `emergency.stop`, and a notice says what was done.
+
+- **It works when the PocketPC window is broken or hung.** The hotkey runs on its own thread, not in the tray app. It's
+  not a keyboard hook: Windows only tells PocketPC about this one combination.
+- **The tray menu has the same thing** at the top: **Emergency stop (Ctrl+Alt+Shift+P)**.
+- **If another program already uses the combination,** the tray item says so, the self-check shows it as failed, and
+  PocketPC tries to take it again every 30 seconds.
+- **If PocketPC isn't running,** it can't hold anything on the PC. Ending the stream on the phone (✕ Exit ›
+  Disconnect) or Ctrl+Alt+Del still works.
+- **To turn phone input on again:** tray › **Phone control**, or the phone's Remote tab › **Phone control & safety**.
+
+### "Keep these settings?"
+After a change that makes the phone more powerful or the screens less likely to come back, a dialog counts down from
+15 seconds: the tray shows it on the PC, the phone shows it when the phone made the change. If nobody presses
+**Keep**, the PC changes it back by itself, even if the phone has gone away or the dialog was closed. This applies to:
+- phone input on
+- the on-screen controller allowed
+- "my own mouse and keyboard pause the phone" switched off
+- a longer wait before dark screens come back, or "never"
+
+Changes in the safe direction (switching something off) apply without asking. Quitting PocketPC with a change still
+waiting undoes it.
+
+### Safe mode
+Hold **Shift** while you start PocketPC (Start menu or shortcut), or start it with `PocketPC.exe --safe-mode`. If it
+already started with Windows and something is wrong, press Ctrl+Alt+Shift+P, or quit it (tray › **Quit PocketPC**, or
+Task Manager) and start it again while holding Shift.
+
+In safe mode:
+- phone input and the on-screen controller are off;
+- privacy mode isn't brought back (the screens come back if they were dark);
+- keep-awake starts off;
+- presets' schedules don't run.
+
+Nothing is changed in your saved settings. The tray icon says **PocketPC (safe mode)**. Tray › **Restart normally**
+leaves safe mode, and tray › **Restart in safe mode** enters it.
+
+### If PocketPC crashed or was killed
+PocketPC keeps a small marker file while it runs (`session.json`). If it finds the marker at the next start, the
+last run didn't end normally:
+- **If a phone was streaming with the on-screen controller,** the on-screen controller is switched **off**. A notice on
+  the PC and on the phone explains why.
+- **In any case,** privacy mode brings the screens back instead of hiding them again, and keep-awake starts off. A
+  notice says so.
+- **A clean Windows restart or sign-out isn't a crash:** privacy mode then stays on as before.
+
+### Reset settings
+Reset from the tray (**Reset settings…**) or from the phone (Remote tab › **Phone control & safety** ›
+**Reset settings…**). There are two choices:
+
+| Choice | What it resets |
+|---|---|
+| **Input and controller settings only** | **On the PC:** phone input on, on-screen controller allowed, your mouse and keyboard pause the phone (3 s), held input let go after 5 s, dark screens back after 60 min. This applies at once. **On the phone:** the on-screen controller off and its layout back to the default. |
+| **Everything** | The above, plus privacy mode, sound, power, presets and status settings on the PC (PocketPC restarts), and the phone app's stream settings. |
+
+- **Pairing is kept** unless you also tick **forget pairing**. Then every phone must pair again.
+- **The PC backs up its settings first.**
+- **When the PC can't be reached,** the phone still resets its own settings, and says that only the phone was reset.
+
+### Settings backups
+PocketPC keeps the **last 5 versions** of its settings in `%LOCALAPPDATA%\PocketPC\backups\`. It takes one when it
+starts with changed settings, and before every reset and restore.
+
+- **To restore:** tray › **Restore a settings backup…**, or the phone's **Restore a backup…**. PocketPC restarts with
+  those settings.
+- **Running states are never brought back:** privacy mode, a muted room and keep-awake stay off.
+- **Pairing and passwords are never in a backup.**
+
+### Where the settings are (to delete them by hand)
+Quit PocketPC first (tray › **Quit PocketPC**, or end `PocketPC.exe` in Task Manager). Then open
+`%LOCALAPPDATA%\PocketPC\` (tray › **Open settings folder**). A file you delete comes back with its defaults.
+
+| File | What's in it |
+|---|---|
+| `safety.json` | phone input, on-screen controller, real-input pause, dark screens' auto-restore (**delete this one to undo a lockout by hand**) |
+| `settings.json` | the PC's id and port, start with Windows |
+| `privacy.json`, `sound.json`, `power.json`, `presets.json`, `status.json` | each feature's settings (privacy mode's saved brightness values are in `privacy.json`) |
+| `devices.json`, `server-identity.bin`, `sunshine-login.bin` | pairing (deleting them unpairs every phone) |
+| `session.json` | the "is PocketPC running" marker for crash detection |
+| `backups\` | the last 5 settings backups |
+| `commands.log`, `companion.log` | the logs |
+
+On the phone, **Settings › Clear saved on-screen controls layout** resets the controller layout too.
+
+### Dark screens come back by themselves
+Privacy mode or a monitor switched off from the phone could leave you in front of dark screens if the phone
+disconnects or its battery dies. If the **last phone goes away while the screens are dark**, PocketPC turns them back
+on after **60 minutes**:
+- privacy mode ends, which also brings back the room's sound and lights;
+- monitors switched off are switched on.
+
+A phone coming back cancels it. You can choose 15 minutes to 24 hours, or **Never**, in tray › **Phone control** or
+on the phone. It's only armed when a phone leaves while the screens are dark, so dark screens from a schedule or
+auto-Away (no phone connected) are left alone. The emergency hotkey brings them back at any time.
+
+### Softlock audit
+Every way PocketPC could leave you unable to control or see your PC, how it's prevented now, and the way out. ✅ =
+fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windows.
+
+| Area | What could go wrong | How it's prevented now | Way out | Status |
+|---|---|---|---|---|
+| Input: on-screen controller | Phone input fights your real mouse (the lockout) | Your real input pauses the phone and lets go of what it held; long-press to edit the layout; must be kept within 15 s; off after a crash | Move your mouse, Ctrl+Alt+Shift+P, ✕ Exit | ✅ |
+| Input: held keys/buttons | A button or key held down after a disconnect, sleep, crash or layout edit | The phone lets go on every pause and after 5 s idle; the PC lets go when a streaming phone disconnects and after 7 s with nothing sent; Sunshine lets go at session end | Ctrl+Alt+Shift+P, ✕ Exit › Let go of all keys and buttons | ✅ |
+| Input: cursor clipping | The cursor locked to an area | PocketPC never clips or locks the cursor | Ctrl+Alt+Shift+P (also lets go of buttons) | ✅ (none used) |
+| Input: hooks | A global hook swallowing input | None: Raw Input (passive copy, only while a phone streams) and RegisterHotKey (one combination) | Not needed; quitting PocketPC removes both | ✅ CI checks simulated input isn't read as yours |
+| Input: virtual devices | A virtual gamepad left plugged in | It belongs to the Sunshine session; it's centred on every pause; the emergency stop ends the session | Ctrl+Alt+Shift+P, ✕ Exit › Disconnect | ✅ |
+| Input: focus stealing | A PocketPC window taking the keyboard from a game | The power countdown and privacy cover never take the focus; "Keep these settings?" only appears for a change you just made in the tray | Not needed | 🖐 (CI checks the cover is never focused) |
+| Display: privacy mode, dimming, monitor off | Screens left dark when the phone disconnects | Dark screens come back 60 min after the last phone leaves; after a crash or in safe mode the screens come back | Ctrl+Alt+Shift+P, tray › Privacy mode, wait for the auto-restore | ✅ |
+| Audio | Room muted or volume capped after a disconnect | The mute belongs to privacy mode and ends with it (also by the auto-restore); the emergency stop lifts the cap | Ctrl+Alt+Shift+P, phone or tray | ✅ |
+| Power: keep-awake | Stuck on | Off in safe mode and after a crash; the emergency stop switches it off | Ctrl+Alt+Shift+P, phone | ✅ |
+| Power: shutdown/sleep/lock countdown | A countdown that can't be cancelled | Cancel on the phone and in the PC's countdown window; the emergency stop cancels it | Ctrl+Alt+Shift+P, Cancel | ✅ |
+| Power: lock screen loops | Locking again and again | Lock only runs once, from a confirmed phone command; presets and schedules never run a power action; schedules don't run in safe mode | Safe mode | ✅ |
+| Lighting | RGB left off | The lights belong to privacy mode and are handed back with it (emergency stop, auto-restore, tray, phone) | Ctrl+Alt+Shift+P | ✅ |
+| Startup | Starting with Windows into a broken state | Crash detection; safe mode (Shift or `--safe-mode`); settings backups; a damaged `safety.json` gives the safe defaults (a copy is kept as `safety.json.bad`) | Ctrl+Alt+Shift+P; quit and start again holding Shift; delete `safety.json` | ✅ |
+| Settings | A change that makes things worse | "Keep these settings?" with automatic undo; reset (input only or everything); restore a backup | Wait 15 s; tray or phone › Reset settings / Restore a backup | ✅ |
+| Phone: stuck in a fullscreen controller | No visible way out of the stream | The ✕ Exit button is always on top of the stream and the controller, also while editing the layout | ✕ Exit › Disconnect | 🖐 |
+| Phone: PC unreachable | Can't reset the phone's own settings | Reset works without the PC (phone only) | Remote tab › Reset settings | 🖐 |
 
 ## Quick start
 
@@ -496,8 +676,9 @@ The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied 
 22. **The cover window is 99.6 % opaque (alpha 254), not 100 %.** It looks black, but Chrome, Edge and other
     Chromium-based apps stop drawing windows they think are fully covered by an opaque window, which would freeze
     what screen capture sees of them.
-23. **Ctrl+Alt+Shift+P ends privacy mode at the PC.** It's registered only while privacy mode is on, so it doesn't take
-    the combination away from other programs the rest of the time.
+23. **Ctrl+Alt+Shift+P ends privacy mode at the PC.** Since step 11 it's the emergency hotkey, registered for as long
+    as PocketPC runs (it used to be registered only while privacy mode was on). A way out that only exists sometimes
+    isn't a way out.
 24. **Phone screen controls are paused while privacy mode is on** (`privacy_on`). Otherwise a change made meanwhile
     would be overwritten by the restore, or the restore would be wrong.
 25. **Quitting PocketPC from the tray turns privacy mode off**: you're at the PC. A Windows restart or a crash keeps it
@@ -673,6 +854,38 @@ Hardware-test fixes ("verify, never assume"):
 84. **"Flat" memory is judged after a full collection, with a 3 MB limit over 25 minutes.** Raw private memory swings
     by 10–20 MB with garbage not collected yet, so comparing two raw readings says little. 3 MB in 25 minutes would
     be about 7 MB an hour, small next to the swings but clearly visible in the trend, which is reported too.
+85. **Your own mouse and keyboard win by default, and the phone takes over again 3 s after you stop.** Held input is
+    let go of after 5 s without a touch on the phone, and on the PC after 7 s with nothing sent (5 s plus 2 s for a
+    slow network, so the phone's own release normally comes first). Both times can be changed through the Remote API
+    (`localPauseSeconds` 1–30, `idleReleaseSeconds` 1–60); the tray and the phone offer the on/off switch only.
+86. **"Real" input means input from a device.** Windows marks simulated input (Sunshine playing the phone's input)
+    with no device, and only input with a device pauses the phone. A touchscreen on the PC and input through Remote
+    Desktop are seen as simulated too, so they don't pause the phone. Raw Input is only registered while a phone
+    streams.
+87. **The emergency stop leaves phone input and the on-screen controller off** until you turn them on again. Turning
+    them on must be kept within 15 s. It lets go of mouse buttons and the Windows keys. Ctrl, Alt and Shift are the
+    keys you're holding for the hotkey, and letting go of them clears them.
+88. **Ending a stream:** Sunshine has no "end this session" command, so PocketPC disables each streaming phone in
+    Sunshine for half a second and enables it again. If PocketPC stops in between, the next start enables them
+    again. Sunshine versions without that command get the running app closed instead.
+89. **Dark screens come back after 60 minutes by default** (choices: 15 min to 24 h, or never; the API takes 5–1440).
+    It's only armed when the last phone leaves while the screens are dark, so a schedule or auto-Away that darkens
+    them with no phone connected isn't undone.
+90. **After a crash, and in safe mode, privacy mode brings the screens back instead of hiding them again.** After a
+    clean Windows restart it stays on as before. A crash with the on-screen controller in use switches the controller
+    off; any crash also starts keep-awake off.
+91. **"Keep these settings?" is asked only for riskier changes:** phone input on, the controller allowed, real input
+    no longer pausing the phone, a shorter pause, a longer idle release, and a longer (or no) screens' auto-restore.
+    Safer changes apply at once.
+92. **Reset everything keeps the PC's id, port and "start with Windows"**, so phones stay paired, unless you choose
+    to forget pairing (then the PC gets a new id). A reset or restore happens at a fresh start: PocketPC saves what to
+    do, restarts, and applies it before anything is loaded. It then runs normally, also if it was in safe mode, since
+    the risky settings were just reset.
+93. **Backups keep the last 5 versions** of `settings.json`, `safety.json`, `privacy.json`, `sound.json`, `power.json`,
+    `presets.json` and `status.json`: never pairing, keys or passwords. A new one is only made when something changed.
+    Restoring never brings back a running state (privacy mode, a muted room, keep-awake) and keeps the PC's id and port.
+94. **The phone's "Reset everything"** also sets the app's stream settings back to their defaults. It keeps the PC
+    list and pairing, and auto-Away stays as it is.
 
 ## Tests
 
@@ -697,6 +910,14 @@ Hardware-test fixes ("verify, never assume"):
 | Privacy mode: RGB off | Automated (C#): every installed lighting app is switched off and kept off (again every 5 s, nothing after letting go); one app failing never stops the others; GG starting later is picked up and the phone told; both handed back, even one that failed halfway; off by default, on with privacy mode, survives a restart, the option applies at once while on and is refused on a PC without lighting support. **SteelSeries (C#, a fake GameSense server):** registration with solid black handlers for keyboards, mice, headsets and zoned devices; the keep-alive only sends events; letting go stops and removes PocketPC from GG; GG not running, on an old port, restarted, or refusing one kind of device; only loopback addresses. **CI on Windows:** `--test-lights` runs (no lighting apps there). **Manual:** close PocketPC, run `PocketPC.exe --test-lights` and watch the keyboard, mouse and headset go dark for 10 s and come back; then switch **Switch the RGB lighting off too** on and use privacy mode. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
 | Hardware-test fixes (verify, never assume) | Automated (C#): lights are never "off" unless read back; an app needing setup gets nothing sent and the phone gets the reason and fix; G HUB is asked one read-only question (against a fake G HUB agent answering like the real one) and another app on top (Opera GX) is "needs setup" naming it, with an error, a silent agent or no agent reported instead of assumed, and PocketPC still let go when privacy mode ends; an app that throws or hangs is a failure; GG not offered without a SteelSeries device; gamma goes as dark as Windows allows, restores the exact table, is re-applied when reset, survives a restart, and a refusal everywhere leaves the table untouched; "Automatic" never picks the black window; a monitor change is "confirmed" only when the monitor reports it back, and a silent monitor is asked again a few times then left alone; keep-awake refused by Windows is an error with the reason; status notes (needs setup with the fix, unavailable, "No reading yet"), GPU source and card; LibreHardwareMonitor values with a decimal comma and the CPU sensor picked over GPU and disks; one app on several outputs and processes is one entry with its outputs, and a partly applied change is reported. **Java:** a pairing QR is read from a screenshot, also inverted; no QR gives nothing. **On your PC:** **Self-check…** (pass/fail per area), **Test dimming**, **Test lights…**, and `--measure-cycles 30` for the 30-minute connect/disconnect memory test. |
+| Controller lockout: your own input wins | Automated (C#, a stand-in for the PC's real mouse and keyboard): real input pauses phone input at once and lets go of what the phone held; the phone takes over again 3 s after it stops; nothing is watched while no phone streams; switching it off must be kept. **Java:** the phone's input gate drops presses and movement while paused but never a release. **CI on Windows:** `--test-safety` checks that simulated input is never taken for the real mouse and keyboard, and that a held mouse button and Shift are let go of. |
+| Nothing stays held | Automated: a streaming phone that disconnects, sleeps or is killed has everything let go of at once on the PC; held input with nothing sent is let go of after 7 s. **Java:** pausing for any reason, the idle time, the app leaving the screen, layout editing and disconnecting let go of every key, button, touch and the controller's sticks and triggers. |
+| Emergency hotkey | Automated, through the real controllers: lets go of held buttons, switches phone input and the controller off (kept after a restart), undoes a change waiting to be kept, ends the stream in Sunshine (also an older Sunshine, and a stop interrupted halfway is repaired at the next start), brings back the screens (privacy mode, a monitor switched off from the phone), the sound (unmuted, cap off), power (keep-awake off, countdown cancelled) and the lighting; works in every state (each step on its own: a failing or hanging one doesn't stop the others). **CI on Windows:** the hotkey registers and fires. |
+| Keep these settings? | Automated (C# with a fake clock, and Java ↔ C# interop against the real companion in real time): a riskier change goes back by itself after 15 s; **Keep** keeps it; **Undo now** undoes it at once; safer changes need no answer; tray changes too; quitting with a change waiting undoes it; a reset undoes a change nobody kept. |
+| Crash, safe mode, startup | Automated: killed with the on-screen controller in use, the next start has it off and says why; a crash without it still starts safely and says so; a normal exit isn't a crash; a damaged marker or safety file; privacy mode brings the screens back after a crash; safe mode starts with phone input, the controller and keep-awake off and schedules not armed, and refuses to turn phone input on. **Java:** the phone's controller stays off after a stream that didn't end normally. |
+| Reset and backups | Automated (C#, and Java ↔ C# interop): input-only reset from the phone applies at once; everything from the tray restarts and keeps pairing; from the phone it can also forget pairing; in place without a restart; backups keep 5, skip duplicates and never bring back a running state; restoring from the phone; unknown and invalid backup ids are refused. **Manual:** the phone's reset dialog, and resetting the phone alone with the PC off. |
+| Dark screens come back | Automated: armed when the last phone leaves while the screens are dark, and fires after the set time; a phone coming back, or "never", cancels it; screens darkened with no phone connected are left alone; the lighting comes back with them. |
+| Phone: exit button and layout editing | **Manual** (Android screen): ✕ Exit is visible over the controller, also while editing the layout; ⚙ needs a long press; the banner says why input is paused. |
 
 ## Development
 

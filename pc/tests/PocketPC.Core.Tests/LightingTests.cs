@@ -4,6 +4,7 @@ using PocketPC.Core.Devices;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Privacy;
+using PocketPC.Core.Remote.Safety;
 
 namespace PocketPC.Core.Tests;
 
@@ -193,6 +194,34 @@ public sealed class LightingTests : IDisposable
         Assert.Equal(1, _steelSeries.Releases);
         Assert.False(Section.GetProperty("lightsHeld").GetBoolean());
         Assert.True(Section.GetProperty("lightsOff").GetBoolean()); // the option stays
+    }
+
+    [Fact]
+    public async Task Emergency_stop_and_the_screens_auto_restore_hand_the_lighting_back()
+    {
+        // Softlock audit, lighting: switched off with privacy mode, it can't be left off with no way back.
+        await StartAsync();
+        await Run("privacy.setOptions", new { lightsOff = true });
+        await _privacy.SetAsync(true, "Pixel");
+        Assert.True(_lighting.Holding);
+
+        var actions = new CompanionSafetyActions(_privacy, _display, null, null, null);
+        using (var safety = new SafetyController(_remote, _dir.Paths.Safety, actions, time: _time))
+        {
+            await safety.EmergencyStopAsync("hotkey");
+        }
+
+        Assert.False(_privacy.IsOn);
+        Assert.False(_lighting.Holding);
+        Assert.Equal(1, _steelSeries.Releases);
+        Assert.Equal(1, _logitech.Releases);
+
+        // The auto-restore takes the same path (privacy mode off), so the lights come back with the screens too.
+        await _privacy.SetAsync(true, "Pixel");
+        Assert.True(_lighting.Holding);
+        Assert.Equal("privacy mode off", await actions.RestoreDisplayAsync("automatic"));
+        Assert.False(_lighting.Holding);
+        Assert.Equal(2, _steelSeries.Releases);
     }
 
     [Fact]

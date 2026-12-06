@@ -134,6 +134,30 @@ jobs:
           $r = Get-Content $out -Raw | ConvertFrom-Json
           if ($r.error) { Write-Error 'Lighting check crashed'; exit 1 }
 
+      # The ways out of a lockout: Ctrl+Alt+Shift+P registers and fires, simulated input (what Sunshine plays from the
+      # phone) never reads as the person's own mouse and keyboard, and simulated buttons/keys left held are let go of.
+      - name: Safety net check (emergency hotkey, real vs simulated input, letting go)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'safety.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-safety', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Safety check crashed'; exit 1 }
+          if (-not $r.hotkeyRegistered) { Write-Error 'The emergency hotkey could not be registered'; exit 1 }
+          if (-not $r.rawInputWatching) { Write-Error 'Raw Input could not be registered'; exit 1 }
+          if ($r.simulatedReadAsReal -gt 0 -or $r.realInputEvents -gt 0) { Write-Error 'Simulated input was read as the real mouse/keyboard'; exit 1 }
+          if (-not $r.stoppedWatching) { Write-Error 'Raw Input could not be removed'; exit 1 }
+          if ($r.inputAvailable) {
+            if (-not $r.hotkeyFired) { Write-Error 'The emergency hotkey did not fire'; exit 1 }
+            if ($r.held.before.backButton -and $r.held.after.backButton) { Write-Error 'A held mouse button was not let go of'; exit 1 }
+            if ($r.held.before.leftShift -and $r.held.after.leftShift) { Write-Error 'A held Shift was not let go of'; exit 1 }
+            if ($r.emergency.forwardHeld -and $r.emergency.forwardAfter) { Write-Error 'The emergency release missed a mouse button'; exit 1 }
+            if (-not $r.simulatedSeen) { Write-Warning 'Raw Input saw no simulated input on this runner' }
+          } else {
+            Write-Warning "This runner's desktop doesn't take simulated input; the hotkey press and letting go were skipped"
+          }
+
       - name: Idle CPU and memory (the whole companion, 45 s per phase)
         shell: pwsh
         run: |
