@@ -4,6 +4,7 @@ using PocketPC.Core.Devices;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
+using PocketPC.Core.Remote.Input;
 using PocketPC.Core.Remote.Safety;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
@@ -16,6 +17,10 @@ using PocketPC.TestHost;
 // section, so interop tests can watch a live update arrive. The real companion has no such action.
 // The "input" section and its commands (input.set, confirm.keep/revert, settings.reset/backups/restore) are the real
 // ones; with no screens, sound or power here, the emergency stop only ends streams on the simulated Sunshine.
+// The touchpad (/v1/remote/input) and the passkey lock are the real ones too; the touchpad's mouse and keyboard are a
+// recorder. Test-only actions: "test.input" (what the recorder holds, and {"block": "admin_window" | "secure_desktop" |
+// "none"} to answer like a PC with that in front), "test.realInput" (the person at the PC moves the mouse) and
+// "test.emergency" (Ctrl+Alt+Shift+P).
 
 var port = IntArg("--port") ?? CompanionSettings.DefaultPort;
 var uriFile = StringArg("--uri-file");
@@ -41,13 +46,53 @@ remote.Commands.Register("test.publish", call =>
 });
 
 var sunshine = new SimulatedSunshine { SupportsPendingList = false, AutoCreatePendingRequests = true };
+var localInput = new SimulatedLocalInput();
 using var safety = new SafetyController(
     remote,
     paths.Safety,
     new CompanionSafetyActions(null, null, null, null, sunshine, paths.SunshineReenable, loggerFactory.CreateLogger<CompanionSafetyActions>()),
     new SafetyStartup { SettingsFolder = paths.Root, Paths = paths },
+    localInput: localInput,
     backups: new SettingsBackups(paths),
     logger: loggerFactory.CreateLogger<SafetyController>());
+
+var injector = new RecordingInputInjector();
+remote.Touchpad = new TouchpadService(remote, injector, safety, loggerFactory);
+safety.SetEnvironment(new InputEnvironment { TouchpadSupported = true, GamepadDriver = "unknown" });
+remote.Commands.Register("test.input", call =>
+{
+    if (call.Has("block"))
+    {
+        injector.Block = call.GetString("block", 30) switch
+        {
+            "admin_window" => new InputProbe("admin_window", "Task Manager (test)"),
+            "secure_desktop" => new InputProbe("secure_desktop", null),
+            _ => InputProbe.Clear,
+        };
+    }
+
+    if (call.Has("clear") && call.GetBool("clear"))
+    {
+        injector.Clear();
+    }
+
+    var (x, y) = injector.Position;
+    return Task.FromResult(RemoteReply.Ok(new
+    {
+        x,
+        y,
+        screen = new { w = injector.Screen.Width, h = injector.Screen.Height },
+        heldButtons = injector.HeldButtons.Select(b => b.ToString().ToLowerInvariant()).ToList(),
+        heldKeys = injector.HeldKeys.Count,
+        wheelVertical = injector.WheelVertical,
+        wheelHorizontal = injector.WheelHorizontal,
+        typed = injector.Typed,
+        events = injector.Events.TakeLast(300).ToList(),
+        touchpadOpen = remote.Touchpad.OpenSessions,
+    }));
+});
+remote.Commands.Register("test.realInput", _ => Task.FromResult(RemoteReply.Ok(new { reported = localInput.UseRealMouse() })));
+remote.Commands.Register("test.emergency", async _ => RemoteReply.Ok(new { summary = await safety.EmergencyStopAsync("hotkey") }));
 var pairing = new PairingWindow();
 var server = new CompanionServer(
     new CompanionServerOptions
@@ -58,6 +103,7 @@ var server = new CompanionServer(
         Port = port,
         Sunshine = () => new SunshineInfo(true, SunshineInstallation.DefaultBasePort, null),
         LiveHeartbeat = TimeSpan.FromSeconds(2),
+        RiskyNeedsPasskey = () => safety.Settings.RiskyNeedsPasskey,
     },
     devices,
     pairing,

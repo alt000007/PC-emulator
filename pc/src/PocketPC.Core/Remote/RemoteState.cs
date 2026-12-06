@@ -138,6 +138,19 @@ public sealed class RemoteStateHub : IDisposable
         return subscription;
     }
 
+    /// <summary>Ends one phone's live connections (it locked, or its passkey was reset).</summary>
+    public int CloseDevice(string deviceId, string reason)
+    {
+        var closed = 0;
+        foreach (var subscription in Current().Where(s => s.DeviceId == deviceId))
+        {
+            subscription.Close(reason);
+            closed++;
+        }
+
+        return closed;
+    }
+
     /// <summary>Ends every live connection (companion shutting down).</summary>
     public void CloseAll(string reason)
     {

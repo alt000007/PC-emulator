@@ -75,7 +75,12 @@ public sealed class RemoteServerTests : IAsyncLifetime
         var proof = PairingProof.ForClient(session.Code, Fingerprint.Of(cert), _server.ServerFingerprint);
         var response = await client.PostAsJsonAsync("v1/pair", new PairRequest(name, "Model X", proof));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return (client, (await response.ReadJson<PairResponse>()).DeviceId);
+        var deviceId = (await response.ReadJson<PairResponse>()).DeviceId;
+
+        // Pairing + passkey + session: every Remote request carries the session token from here on.
+        using var passkey = new TestPasskey();
+        await passkey.RegisterAsync(client, deviceId);
+        return (client, deviceId);
     }
 
     private static Task<HttpResponseMessage> Command(HttpClient client, string action, object? args = null) =>
@@ -138,11 +143,13 @@ public sealed class RemoteServerTests : IAsyncLifetime
         var echo = await Command(client, "test.echo", new { value = 42 });
         Assert.Equal(42, (await echo.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("result").GetProperty("value").GetInt32());
 
+        // The passkey registration after pairing is in the log too.
         var lines = File.ReadAllLines(_log.FilePath);
-        Assert.Equal(2, lines.Length);
-        Assert.Contains($"Redmi [{deviceId[..8]}] | 127.0.0.1 | ping | ok |", lines[0]);
-        Assert.Contains("test.echo {\"value\":42} | ok |", lines[1]);
-        Assert.EndsWith(" ms", lines[1]);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains($"Redmi [{deviceId[..8]}] | 127.0.0.1 | auth.register | passkey registered", lines[0]);
+        Assert.Contains($"Redmi [{deviceId[..8]}] | 127.0.0.1 | ping | ok |", lines[1]);
+        Assert.Contains("test.echo {\"value\":42} | ok |", lines[2]);
+        Assert.EndsWith(" ms", lines[2]);
     }
 
     [Fact]

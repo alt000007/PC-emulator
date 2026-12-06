@@ -18,6 +18,9 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ToolStripMenuItem _overlayAllowed;
     private readonly ToolStripMenuItem _localWins;
     private readonly ToolStripMenuItem _autoRestore;
+    private readonly ToolStripMenuItem _riskyPasskey;
+    private readonly ToolStripMenuItem _runAsAdmin;
+    private readonly ToolStripMenuItem _resetPasskey;
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showWait;
     private readonly SynchronizationContext _ui;
@@ -75,7 +78,18 @@ internal sealed class TrayContext : ApplicationContext
                 ChangeSafety(new SafetyEdit { DisplayAutoRestoreMinutes = minutes })) { Tag = minutes });
         }
 
-        phoneControl.DropDownItems.AddRange([_phoneInput, _overlayAllowed, _localWins, _autoRestore]);
+        _riskyPasskey = new ToolStripMenuItem("Ask for the phone's passkey again for risky actions", null, (_, _) =>
+            ChangeSafety(new SafetyEdit { RiskyNeedsPasskey = !_host.Safety.Settings.RiskyNeedsPasskey }))
+        {
+            ToolTipText = "Shutting down, restarting, Peek, the touchpad and turning phone input on ask for the phone's " +
+                "fingerprint, face or screen lock again when the last unlock is more than 2 minutes old.",
+        };
+        _runAsAdmin = new ToolStripMenuItem("Run PocketPC as administrator…", null, (_, _) => ToggleRunAsAdmin());
+
+        // A lost or replaced passkey is reset here only, never from the phone: the phone then asks for a new one.
+        _resetPasskey = new ToolStripMenuItem("Reset a phone's passkey");
+        phoneControl.DropDownItems.AddRange([_phoneInput, _overlayAllowed, _localWins, _autoRestore, new ToolStripSeparator(),
+            _riskyPasskey, _resetPasskey, _runAsAdmin]);
         menu.Items.Add(phoneControl);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open PocketPC", null, (_, _) => ShowMain());
@@ -117,6 +131,10 @@ internal sealed class TrayContext : ApplicationContext
             _overlayAllowed.Checked = _host.Safety.PhoneInputEffective && safety.OverlayAllowed;
             _overlayAllowed.Enabled = !_host.Safety.SafeMode;
             _localWins.Checked = safety.LocalInputWins;
+            _riskyPasskey.Checked = safety.RiskyNeedsPasskey;
+            _runAsAdmin.Checked = safety.RunAsAdmin;
+            _runAsAdmin.Text = _host.Elevated ? "Run PocketPC as administrator (running as administrator now)…" : "Run PocketPC as administrator…";
+            FillPasskeyMenu();
             foreach (ToolStripMenuItem item in _autoRestore.DropDownItems)
             {
                 item.Checked = (int)item.Tag! == safety.DisplayAutoRestoreMinutes;
@@ -136,15 +154,22 @@ internal sealed class TrayContext : ApplicationContext
 
         // Why things are off: a crash, safe mode, a reset or restore at this start; later an emergency stop, the
         // screens coming back by themselves, or a change that wasn't kept.
-        if (_host.Safety.StartupNotices.Count > 0)
+        var startNotices = _host.Safety.StartupNotices.ToList();
+        if (_host.Options.Notice is { } startNotice)
         {
-            var text = string.Join("\n\n", _host.Safety.StartupNotices);
+            startNotices.Add(startNotice);
+        }
+
+        if (startNotices.Count > 0)
+        {
+            var text = string.Join("\n\n", startNotices);
             _tray.ShowBalloonTip(15000, "PocketPC", text, ToolTipIcon.Warning);
             _host.Log.LogInformation("Shown at start: {Notices}", text);
         }
 
         _host.Safety.Notice += (_, text) => _ui.Post(_ => _tray.ShowBalloonTip(8000, "PocketPC", text, ToolTipIcon.Info), null);
         _host.RestartRequested += (_, _) => _ui.Post(_ => Restart(safeMode: false), null);
+        _host.ElevationRequested += (_, _) => _ui.Post(_ => RestartElevated(), null);
 
         _host.Power.PendingChanged += (_, pending) => _ui.Post(_ => ShowCountdown(pending), null);
         if (_host.Power.Pending is { } waiting)
@@ -316,6 +341,121 @@ internal sealed class TrayContext : ApplicationContext
             _keep.Show();
             _keep.Activate();
         }
+    }
+
+    private void FillPasskeyMenu()
+    {
+        _resetPasskey.DropDownItems.Clear();
+        foreach (var device in _host.Devices.All)
+        {
+            var label = device.Name + (device.PasskeyPublicKey is null ? " (no passkey yet)" : "");
+            var id = device.Id;
+            var name = device.Name;
+            _resetPasskey.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => ResetPasskey(id, name))
+            {
+                Enabled = device.PasskeyPublicKey is not null,
+            });
+        }
+
+        if (_resetPasskey.DropDownItems.Count == 0)
+        {
+            _resetPasskey.DropDownItems.Add(new ToolStripMenuItem("No paired phones") { Enabled = false });
+        }
+    }
+
+    private void ResetPasskey(string deviceId, string name)
+    {
+        if (MessageBox.Show(
+                $"Reset the passkey of \"{name}\"?\n\nThe phone is locked out of PocketPC right away. It stays paired: the next " +
+                "time the app opens, it asks its owner to set up a new passkey with the phone's fingerprint, face or screen lock.",
+                "Reset passkey", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var done = _host.ResetPasskey(deviceId);
+        _tray.ShowBalloonTip(4000, "PocketPC", done ? $"The passkey of {name} was reset." : $"{name} isn't paired any more.", ToolTipIcon.Info);
+    }
+
+    /// <summary>
+    /// Off by default. On: PocketPC asks Windows to run it as administrator (a UAC prompt here at every start), so the
+    /// touchpad also reaches administrator windows. The trade-off is explained before anything changes.
+    /// </summary>
+    private void ToggleRunAsAdmin()
+    {
+        if (_host.Safety.Settings.RunAsAdmin)
+        {
+            _host.SetRunAsAdmin(false);
+            _tray.ShowBalloonTip(6000, "PocketPC", _host.Elevated
+                ? "\"Run as administrator\" is off. PocketPC stays administrator until you quit it and start it again."
+                : "\"Run as administrator\" is off.", ToolTipIcon.Info);
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            "Windows doesn't let normal programs send mouse and keyboard input into windows that run as administrator " +
+            "(Task Manager, installers, some games and tools). Running PocketPC as administrator lets the phone's touchpad " +
+            "reach them too.\n\n" +
+            "The trade-off: PocketPC gets full control of this PC. A bug in PocketPC, or someone who has your unlocked, paired " +
+            "phone, could then do more than now, such as changing system settings through those windows. Windows also asks " +
+            "you (a UAC prompt) every time PocketPC starts.\n\n" +
+            "Neither mode reaches the UAC prompts themselves or the lock screen: Windows keeps those for the real mouse and " +
+            "keyboard. Streaming with the on-screen controller isn't affected either way (Sunshine runs as a service).\n\n" +
+            "Run PocketPC as administrator now?",
+            "Run PocketPC as administrator",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes)
+        {
+            return;
+        }
+
+        _host.SetRunAsAdmin(true);
+        if (!_host.Elevated)
+        {
+            RestartElevated();
+        }
+    }
+
+    /// <summary>Starts PocketPC again as administrator once the UAC prompt is answered; keeps running as is if it's declined.</summary>
+    private void RestartElevated()
+    {
+        if (_restarting || _host.Elevated)
+        {
+            return;
+        }
+
+        _restarting = true;
+        _ = Task.Run(() =>
+        {
+            bool started;
+            try
+            {
+                started = AppRestart.Start(safeMode: false, elevate: true);
+            }
+            catch (Exception e)
+            {
+                _host.Log.LogError(e, "Couldn't restart PocketPC as administrator");
+                started = false;
+            }
+
+            _ui.Post(_ =>
+            {
+                if (!started)
+                {
+                    _restarting = false;
+                    _host.Remote.Commands.LogLocal("tray", "input.adminMode", "Windows' administrator prompt was declined; running as a normal user");
+                    _tray.ShowBalloonTip(6000, "PocketPC", "Windows' administrator prompt was declined: PocketPC keeps running as a normal user.", ToolTipIcon.Info);
+                    return;
+                }
+
+                _keep?.Close();
+                _main?.AllowClose();
+                _main?.Close();
+                ExitThread();
+            }, null);
+        });
     }
 
     private void ResetSettings()

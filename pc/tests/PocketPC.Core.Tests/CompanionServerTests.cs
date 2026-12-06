@@ -62,7 +62,12 @@ public sealed class CompanionServerTests : IAsyncLifetime
         var proof = PairingProof.ForClient(session.Code, Fingerprint.Of(cert), _server.ServerFingerprint);
         var response = await client.PostAsJsonAsync("v1/pair", new PairRequest(name, "Model X", proof));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return (client, await response.ReadJson<PairResponse>(), cert);
+        var paired = await response.ReadJson<PairResponse>();
+
+        // Sunshine pairing needs the passkey session, like the Remote tab.
+        using var passkey = new TestPasskey();
+        await passkey.RegisterAsync(client, paired.DeviceId);
+        return (client, paired, cert);
     }
 
     [Fact]

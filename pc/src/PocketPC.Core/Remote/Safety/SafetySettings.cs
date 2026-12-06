@@ -42,6 +42,18 @@ public sealed class SafetySettings
     /// <summary>Minutes after the last phone disconnected with the screens dark before they come back by themselves (0 = never).</summary>
     public int DisplayAutoRestoreMinutes { get; set; } = DefaultDisplayAutoRestoreMinutes;
 
+    /// <summary>
+    /// Shutting down, restarting, Peek, the touchpad and turning phone input on ask for the passkey again when the last
+    /// unlock is more than 2 minutes old.
+    /// </summary>
+    public bool RiskyNeedsPasskey { get; set; } = true;
+
+    /// <summary>
+    /// PocketPC asks Windows to run it as administrator at start (a UAC prompt on the PC), so the touchpad also reaches
+    /// administrator windows. Off by default: see the README for the trade-off.
+    /// </summary>
+    public bool RunAsAdmin { get; set; }
+
     /// <summary>Why something was switched off by itself (emergency hotkey, crash), shown once on the PC and the phone.</summary>
     public string? Notice { get; set; }
 

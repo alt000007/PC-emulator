@@ -25,6 +25,7 @@ internal sealed class MainForm : Form
 
     private readonly Button _revoke = new() { Text = "Revoke selected phone", AutoSize = true, Enabled = false };
     private readonly Button _toggleRemote = new() { Text = "Turn off Remote control", AutoSize = true, Enabled = false };
+    private readonly Button _resetPasskey = new() { Text = "Reset passkey", AutoSize = true, Enabled = false };
     private readonly Button _commandLog = new() { Text = "Command log…", AutoSize = true };
     private readonly CheckBox _autoStart = new() { Text = "Start PocketPC with Windows", AutoSize = true };
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 10_000 };
@@ -77,15 +78,17 @@ internal sealed class MainForm : Form
         _devices.Columns.Add("Last seen", 130);
         _devices.Columns.Add("Streaming", 90);
         _devices.Columns.Add("Remote", 90);
+        _devices.Columns.Add("Passkey", 90);
         _devices.SelectedIndexChanged += (_, _) => UpdateDeviceButtons();
         _revoke.Click += async (_, _) => await RevokeSelectedAsync();
         _toggleRemote.Click += (_, _) => ToggleRemoteForSelected();
+        _resetPasskey.Click += (_, _) => ResetPasskeyForSelected();
         _commandLog.Click += (_, _) => TrayContext.OpenCommandLog(this, _host);
 
         var devicesLabel = new Label { Text = "Paired phones", Font = new Font(Font, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 12, 0, 4) };
 
         var bottom = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        bottom.Controls.AddRange([_revoke, _toggleRemote, _commandLog, _autoStart]);
+        bottom.Controls.AddRange([_revoke, _toggleRemote, _resetPasskey, _commandLog, _autoStart]);
         _autoStart.Margin = new Padding(24, 8, 3, 3);
         _autoStart.CheckedChanged += (_, _) => OnAutoStartChanged();
 
@@ -233,6 +236,7 @@ internal sealed class MainForm : Form
             item.SubItems.Add(d.LastSeenAt?.ToLocalTime().ToString("g") ?? "never");
             item.SubItems.Add(d.SunshineClientUuid is not null ? "✔ paired" : "not yet");
             item.SubItems.Add(d.RemoteAllowed ? "✔ allowed" : "off");
+            item.SubItems.Add(d.PasskeyPublicKey is not null ? "✔ set" : "not yet");
             _devices.Items.Add(item);
             if (d.Id == selectedId)
             {
@@ -250,6 +254,27 @@ internal sealed class MainForm : Form
         _revoke.Enabled = selected is not null;
         _toggleRemote.Enabled = selected is not null;
         _toggleRemote.Text = selected is { RemoteAllowed: false } ? "Allow Remote control" : "Turn off Remote control";
+        _resetPasskey.Enabled = selected is { PasskeyPublicKey: not null };
+    }
+
+    /// <summary>A lost or replaced phone passkey: reset here (never from the phone); the phone asks for a new one.</summary>
+    private void ResetPasskeyForSelected()
+    {
+        if (SelectedDevice() is not { } device)
+        {
+            return;
+        }
+
+        if (MessageBox.Show(
+                this,
+                $"Reset the passkey of \"{device.Name}\"?\n\nThe phone is locked out of PocketPC right away. It stays paired: the next " +
+                "time the app opens, it asks its owner to set up a new passkey with the phone's fingerprint, face or screen lock.",
+                "Reset passkey",
+                MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Question) == DialogResult.OK)
+        {
+            _host.ResetPasskey(device.Id);
+        }
     }
 
     private PairedDevice? SelectedDevice() =>

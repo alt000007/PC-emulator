@@ -8,6 +8,7 @@ using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Access;
 using PocketPC.Core.Remote.Display;
+using PocketPC.Core.Remote.Input;
 using PocketPC.Core.Remote.Power;
 using PocketPC.Core.Remote.Presets;
 using PocketPC.Core.Remote.Privacy;
@@ -23,7 +24,8 @@ namespace PocketPC.Companion;
 /// <summary>How PocketPC was started.</summary>
 /// <param name="SafeMode">--safe-mode, or Shift held while it started.</param>
 /// <param name="SafeModeReason">Why, for the notice: "--safe-mode", "Shift was held".</param>
-internal sealed record StartupOptions(bool SafeMode = false, string? SafeModeReason = null);
+/// <param name="Notice">Something to tell the person at start (e.g. the administrator prompt was declined).</param>
+internal sealed record StartupOptions(bool SafeMode = false, string? SafeModeReason = null, string? Notice = null);
 
 /// <summary>Owns everything that runs in the background: settings, devices, Sunshine, the Remote tab and the phone API.</summary>
 internal sealed class CompanionHost : IAsyncDisposable
@@ -43,6 +45,7 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     private readonly WindowsEmergencyHotkey _hotkey;
     private readonly WindowsLocalInput _localInput;
+    private readonly WindowsInputInjector _injector;
 
     public CompanionHost(CompanionPaths paths, StartupOptions? options = null)
     {
@@ -136,6 +139,23 @@ internal sealed class CompanionHost : IAsyncDisposable
             Marker,
             Backups,
             LoggerFactory.CreateLogger<SafetyController>());
+        // The touchpad: the phone's mouse and keyboard, sent here (SendInput) rather than through Sunshine.
+        _injector = new WindowsInputInjector(LoggerFactory.CreateLogger<WindowsInputInjector>());
+        Remote.Touchpad = new TouchpadService(Remote, _injector, Safety, LoggerFactory);
+        Safety.SetEnvironment(new InputEnvironment
+        {
+            Elevated = _injector.Elevated,
+            AdminMode = Safety.Settings.RunAsAdmin,
+            AdminModeSupported = true,
+            TouchpadSupported = true,
+            GamepadDriver = WindowsInputInjector.GamepadDriverState(),
+        });
+        Remote.Commands.Register("input.adminMode", call => Task.FromResult(AdminModeCommand(call)));
+        if (_injector.Elevated)
+        {
+            Log.LogWarning("PocketPC runs as administrator: the touchpad also reaches administrator windows");
+        }
+
         Safety.SetHotkeyRegistered(_hotkey.Registered);
         _hotkey.RegisteredChanged += (_, registered) => Safety.SetHotkeyRegistered(registered);
         _hotkey.Pressed += (_, _) => _ = Safety.EmergencyStopAsync("hotkey");
@@ -156,6 +176,7 @@ internal sealed class CompanionHost : IAsyncDisposable
                 PcName = () => Environment.MachineName,
                 Port = Settings.Port,
                 Sunshine = () => new SunshineInfo(Sunshine.Installation is not null, Sunshine.BasePort, Sunshine.CertificateFingerprint),
+                RiskyNeedsPasskey = () => Safety.Settings.RiskyNeedsPasskey,
             },
             Devices,
             Pairing,
@@ -188,6 +209,15 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     /// <summary>Raised (on any thread) when a reset or restore needs PocketPC to start again.</summary>
     public event EventHandler? RestartRequested;
+
+    /// <summary>Raised (on any thread) when a phone switched "Run as administrator" on: restart elevated (UAC prompt on the PC).</summary>
+    public event EventHandler? ElevationRequested;
+
+    /// <summary>PocketPC runs as administrator now.</summary>
+    public bool Elevated => _injector.Elevated;
+
+    /// <summary>Passkeys and session tokens of the paired phones.</summary>
+    public SessionAuthority Sessions => Server.Sessions;
 
     public ILoggerFactory LoggerFactory { get; }
 
@@ -309,6 +339,26 @@ internal sealed class CompanionHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// Forgets a phone's passkey (tray menu, PocketPC window): the phone stays paired, its sessions end at once, and it
+    /// asks its owner to register a new passkey the next time the app opens. Only possible here, never from the phone.
+    /// </summary>
+    public bool ResetPasskey(string deviceId)
+    {
+        var device = Devices.FindById(deviceId);
+        if (device is null || !Sessions.ResetPasskey(deviceId))
+        {
+            return false;
+        }
+
+        Remote.State.CloseDevice(deviceId, "passkey_reset");
+        Remote.Commands.LogLocal("tray", "auth.resetPasskey", device.LogLabel);
+        return true;
+    }
+
+    /// <summary>"Run as administrator" switched on or off on the PC (tray). Restarting is the caller's business.</summary>
+    public void SetRunAsAdmin(bool on) => Safety.SetRunAsAdmin(on, "tray");
+
+    /// <summary>
     /// Quitting from the tray means you're at the PC: privacy mode is turned off first. (A Windows restart or a crash
     /// doesn't come through here, so privacy mode stays on then.)
     /// </summary>
@@ -385,6 +435,24 @@ internal sealed class CompanionHost : IAsyncDisposable
     }
 
     private void OnSessionEnding(object? sender, Microsoft.Win32.SessionEndingEventArgs e) => Marker.End();
+
+    /// <summary>
+    /// <c>input.adminMode {"enabled": bool}</c> from a phone (asks for a fresh passkey unlock). Switching it on restarts
+    /// PocketPC as administrator, which Windows asks the person at the PC to allow (a UAC prompt): nothing changes
+    /// unless someone at the PC says yes.
+    /// </summary>
+    private RemoteReply AdminModeCommand(RemoteCall call)
+    {
+        var enabled = call.GetBool("enabled");
+        Safety.SetRunAsAdmin(enabled, call.Device.Name);
+        if (enabled && !_injector.Elevated && !Options.SafeMode)
+        {
+            ElevationRequested?.Invoke(this, EventArgs.Empty);
+            return RemoteReply.Ok(new { restart = true, pcMustApprove = true });
+        }
+
+        return RemoteReply.Ok(new { restart = false, pcMustApprove = false, effectiveNow = enabled == _injector.Elevated });
+    }
 
     /// <summary>Reset with "forget pairing": every phone is revoked here and in Sunshine (as if revoked one by one).</summary>
     private async Task ForgetAllPhonesAsync()

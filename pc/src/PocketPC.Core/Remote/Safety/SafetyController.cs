@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PocketPC.Core.Remote.Input;
 
 namespace PocketPC.Core.Remote.Safety;
 
@@ -49,6 +50,8 @@ public sealed record SafetyEdit
     public int? IdleReleaseSeconds { get; init; }
 
     public int? DisplayAutoRestoreMinutes { get; init; }
+
+    public bool? RiskyNeedsPasskey { get; init; }
 }
 
 /// <summary>What a safety change did: refused (<see cref="Error"/>), applied, or applied and waiting for "Keep?".</summary>
@@ -75,7 +78,7 @@ public sealed record SafetyChangeResult(string? Error, PendingConfirmation? Conf
 /// with phone input off.</item>
 /// </list>
 /// </summary>
-public sealed class SafetyController : IDisposable
+public sealed class SafetyController : IDisposable, ITouchpadGate
 {
     public const string Section = "input";
     public const string EmergencyHotkey = "Ctrl+Alt+Shift+P";
@@ -107,6 +110,8 @@ public sealed class SafetyController : IDisposable
     private int _listeners;
     private int _streaming;
     private int _overlay;
+    private int _touchpad;
+    private InputEnvironment _environment = new();
     private bool _localActive;
     private DateTimeOffset _localUntil;
     private DateTimeOffset? _restoreAt;
@@ -262,6 +267,56 @@ public sealed class SafetyController : IDisposable
 
     public SettingsBackups? Backups => _backups;
 
+    /// <summary>Why phone input can't be used now (the touchpad's own reasons come on top), or null.</summary>
+    public string? TouchpadBlocked()
+    {
+        lock (_lock)
+        {
+            return _startup.SafeMode ? "safe_mode"
+                : !_settings.PhoneInput ? "phone_input_off"
+                : _localActive ? "local_input"
+                : null;
+        }
+    }
+
+    /// <summary>A touchpad connection opened: watch the PC's own mouse and keyboard while it's open.</summary>
+    public IDisposable BeginTouchpad()
+    {
+        lock (_lock)
+        {
+            _touchpad++;
+        }
+
+        OnListenersChanged(this, EventArgs.Empty);
+        return new TouchpadLease(this);
+    }
+
+    /// <summary>The PC's input setup for the phone: administrator, the gamepad driver.</summary>
+    public void SetEnvironment(InputEnvironment environment)
+    {
+        lock (_lock)
+        {
+            _environment = environment;
+        }
+
+        Publish();
+    }
+
+    /// <summary>"Run as administrator" on or off (takes effect at the next start). Logged; the caller restarts.</summary>
+    public void SetRunAsAdmin(bool on, string by)
+    {
+        lock (_lock)
+        {
+            _settings.RunAsAdmin = on;
+            _environment = _environment with { AdminMode = on };
+            Save();
+        }
+
+        _logger.LogInformation("Run as administrator {State} by {By}", on ? "on" : "off", by);
+        LogFromPc(by, "input.adminMode", on ? "on" : "off");
+        Publish();
+    }
+
     /// <summary>The emergency hotkey's registration (another program may own the combination).</summary>
     public void SetHotkeyRegistered(bool registered)
     {
@@ -311,6 +366,7 @@ public sealed class SafetyController : IDisposable
             after.LocalPauseSeconds = edit.LocalPauseSeconds ?? after.LocalPauseSeconds;
             after.IdleReleaseSeconds = edit.IdleReleaseSeconds ?? after.IdleReleaseSeconds;
             after.DisplayAutoRestoreMinutes = edit.DisplayAutoRestoreMinutes ?? after.DisplayAutoRestoreMinutes;
+            after.RiskyNeedsPasskey = edit.RiskyNeedsPasskey ?? after.RiskyNeedsPasskey;
             riskier = Riskier(before, after);
             after.Notice = null;
             after.NoticeId = null;
@@ -498,6 +554,11 @@ public sealed class SafetyController : IDisposable
             riskier.Add($"held input let go after {after.IdleReleaseSeconds} s");
         }
 
+        if (!after.RiskyNeedsPasskey && before.RiskyNeedsPasskey)
+        {
+            riskier.Add("risky actions without asking for the passkey again");
+        }
+
         var oldRestore = before.DisplayAutoRestoreMinutes == 0 ? int.MaxValue : before.DisplayAutoRestoreMinutes;
         var newRestore = after.DisplayAutoRestoreMinutes == 0 ? int.MaxValue : after.DisplayAutoRestoreMinutes;
         if (newRestore > oldRestore)
@@ -530,6 +591,7 @@ public sealed class SafetyController : IDisposable
         Add("localPauseSeconds", edit.LocalPauseSeconds);
         Add("idleReleaseSeconds", edit.IdleReleaseSeconds);
         Add("displayAutoRestoreMinutes", edit.DisplayAutoRestoreMinutes);
+        Add("riskyNeedsPasskey", edit.RiskyNeedsPasskey);
         return parts.Count == 0 ? "nothing" : string.Join(", ", parts);
     }
 
@@ -578,6 +640,11 @@ public sealed class SafetyController : IDisposable
             if (edit.DisplayAutoRestoreMinutes is { } d && _settings.DisplayAutoRestoreMinutes == d)
             {
                 _settings.DisplayAutoRestoreMinutes = before.DisplayAutoRestoreMinutes;
+            }
+
+            if (edit.RiskyNeedsPasskey is { } r && _settings.RiskyNeedsPasskey == r)
+            {
+                _settings.RiskyNeedsPasskey = before.RiskyNeedsPasskey;
             }
 
             Save();
@@ -676,6 +743,7 @@ public sealed class SafetyController : IDisposable
             LocalPauseSeconds = call.GetOptionalInt("localPauseSeconds", SafetySettings.MinLocalPauseSeconds, SafetySettings.MaxLocalPauseSeconds),
             IdleReleaseSeconds = call.GetOptionalInt("idleReleaseSeconds", SafetySettings.MinIdleReleaseSeconds, SafetySettings.MaxIdleReleaseSeconds),
             DisplayAutoRestoreMinutes = call.GetOptionalInt("displayAutoRestoreMinutes", 0, SafetySettings.MaxDisplayAutoRestoreMinutes),
+            RiskyNeedsPasskey = call.Has("riskyNeedsPasskey") ? call.GetBool("riskyNeedsPasskey") : null,
         };
 
         var result = Change(edit, call.Device.Name);
@@ -763,12 +831,12 @@ public sealed class SafetyController : IDisposable
             _listeners = listeners;
             _streaming = streaming;
             _overlay = overlay;
-            if (streaming == 0)
+            if (streaming == 0 && _touchpad == 0)
             {
                 _localActive = false;
             }
 
-            watch = streaming > 0;
+            watch = streaming > 0 || _touchpad > 0;
             UpdateTimer();
         }
 
@@ -796,7 +864,7 @@ public sealed class SafetyController : IDisposable
         bool started;
         lock (_lock)
         {
-            if (_disposed || _streaming == 0 || !_settings.LocalInputWins)
+            if (_disposed || (_streaming == 0 && _touchpad == 0) || !_settings.LocalInputWins)
             {
                 return;
             }
@@ -955,6 +1023,13 @@ public sealed class SafetyController : IDisposable
                     resetSupported = _startup.Paths is not null,
                     streaming = _streaming,
                     overlayInUse = _overlay,
+                    touchpadOpen = _touchpad,
+                    touchpadSupported = _environment.TouchpadSupported,
+                    riskyNeedsPasskey = _settings.RiskyNeedsPasskey,
+                    elevated = _environment.Elevated,
+                    adminMode = _settings.RunAsAdmin,
+                    adminModeSupported = _environment.AdminModeSupported,
+                    gamepadDriver = _environment.GamepadDriver,
                     pending = _confirmations.Pending.Select(p => new
                     {
                         id = p.Id,
@@ -967,6 +1042,16 @@ public sealed class SafetyController : IDisposable
 
             _state.Publish(Section, section);
         }
+    }
+
+    private void EndTouchpad()
+    {
+        lock (_lock)
+        {
+            _touchpad = Math.Max(0, _touchpad - 1);
+        }
+
+        OnListenersChanged(this, EventArgs.Empty);
     }
 
     private void RaiseNotice(string text)
@@ -1007,6 +1092,19 @@ public sealed class SafetyController : IDisposable
         {
             _logger.LogError(e, "Safety: {What} failed", what);
             return what + ": failed (" + e.Message + ")";
+        }
+    }
+
+    private sealed class TouchpadLease(SafetyController owner) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                owner.EndTouchpad();
+            }
         }
     }
 }

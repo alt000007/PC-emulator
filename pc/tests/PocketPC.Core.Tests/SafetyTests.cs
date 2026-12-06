@@ -172,6 +172,69 @@ public sealed class SafetyTests : IDisposable
         _dir.Dispose();
     }
 
+    [Fact]
+    public void Touchpad_open_watches_the_real_mouse_and_real_input_wins()
+    {
+        Assert.Null(_safety.TouchpadBlocked());
+        Assert.False(_input.Watching);
+
+        using (_safety.BeginTouchpad())
+        {
+            Assert.True(_input.Watching);
+            Assert.Equal(1, Section.GetProperty("touchpadOpen").GetInt32());
+
+            _input.UseRealMouse();
+            Assert.Equal("local_input", _safety.TouchpadBlocked());
+
+            // The pause ends a few seconds after the person stops.
+            _time.Advance(TimeSpan.FromSeconds(SafetySettings.DefaultLocalPauseSeconds + 1));
+            Assert.Null(_safety.TouchpadBlocked());
+        }
+
+        Assert.False(_input.Watching);
+        Assert.Equal(0, Section.GetProperty("touchpadOpen").GetInt32());
+    }
+
+    [Fact]
+    public async Task Emergency_stop_blocks_the_touchpad_until_phone_input_is_on_again()
+    {
+        using var touchpad = _safety.BeginTouchpad();
+        await _safety.EmergencyStopAsync("hotkey");
+        Assert.Equal("phone_input_off", _safety.TouchpadBlocked());
+
+        var on = _safety.Change(new SafetyEdit { PhoneInput = true }, "tray");
+        Assert.NotNull(on.Confirmation);
+        Assert.Null(_safety.TouchpadBlocked());
+    }
+
+    [Fact]
+    public void Safe_mode_blocks_the_touchpad()
+    {
+        _safety.Dispose();
+        _remote.Dispose();
+        Create(new SafetyStartup { SafeMode = true, SafeModeReason = "test" });
+        Assert.Equal("safe_mode", _safety.TouchpadBlocked());
+    }
+
+    [Fact]
+    public void Risky_actions_without_the_passkey_must_be_kept_and_admin_mode_is_saved()
+    {
+        Assert.True(Section.GetProperty("riskyNeedsPasskey").GetBoolean());
+        var off = _safety.Change(new SafetyEdit { RiskyNeedsPasskey = false }, "tray");
+        Assert.Contains("without asking for the passkey", off.Confirmation!.What);
+        Assert.False(_safety.Settings.RiskyNeedsPasskey);
+
+        // Nobody keeps it: back on by itself.
+        _time.Advance(TimeSpan.FromSeconds(16));
+        Assert.True(_safety.Settings.RiskyNeedsPasskey);
+
+        Assert.False(Section.GetProperty("adminMode").GetBoolean());
+        _safety.SetRunAsAdmin(true, "tray");
+        Assert.True(SafetySettings.Load(_dir.Paths.Safety).RunAsAdmin);
+        Assert.True(Section.GetProperty("adminMode").GetBoolean());
+        Assert.Contains("input.adminMode | on", Log);
+    }
+
     private string Log => File.Exists(_dir.Paths.CommandLog) ? File.ReadAllText(_dir.Paths.CommandLog) : "";
 
     private JsonElement Section => _remote.State.Snapshot()[SafetyController.Section];

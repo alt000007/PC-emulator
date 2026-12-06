@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PocketPC.Core;
+using PocketPC.Core.Remote.Safety;
 
 namespace PocketPC.Companion;
 
@@ -146,9 +147,37 @@ internal static class Program
             : (Control.ModifierKeys & Keys.Shift) != 0 ? "Shift was held while PocketPC started"
             : null;
 
+        // "Run as administrator" (off by default; README "Run as administrator"): ask Windows to start PocketPC elevated.
+        // The person at the PC answers the UAC prompt; if they say no, PocketPC carries on as a normal user.
+        string? startNotice = null;
+        if (safeModeReason is null && !args.Contains(AppRestart.NoElevateFlag) && !WindowsIdentityIsElevated()
+            && SafetySettings.Load(CompanionPaths.Default.Safety).RunAsAdmin)
+        {
+            if (AppRestart.Start(safeMode: false, elevate: true, background: args.Contains("--background")))
+            {
+                return;
+            }
+
+            startNotice = "\"Run as administrator\" is on, but Windows' prompt was declined, so PocketPC runs as a normal user: " +
+                "the touchpad can't reach administrator windows. (Tray menu → Phone control to switch it off.)";
+        }
+
         // One companion per Windows user; a second launch just shows the running one's window. A restart (tray menu,
         // reset, restoring a backup) waits for the old one to finish closing.
-        using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
+        Mutex mutex;
+        bool isFirstInstance;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out isFirstInstance);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // The running PocketPC is an administrator one: a normal launch can't even open its lock.
+            SingleInstance.SignalShowWindow();
+            return;
+        }
+
+        using var mutexLease = mutex;
         if (!isFirstInstance && !(args.Contains(AppRestart.Flag) && WaitForPrevious(mutex)))
         {
             SingleInstance.SignalShowWindow();
@@ -161,7 +190,7 @@ internal static class Program
         CompanionHost host;
         try
         {
-            host = new CompanionHost(CompanionPaths.Default, new StartupOptions(safeModeReason is not null, safeModeReason));
+            host = new CompanionHost(CompanionPaths.Default, new StartupOptions(safeModeReason is not null, safeModeReason, startNotice));
             host.StartAsync().GetAwaiter().GetResult();
         }
         catch (Exception e)
@@ -189,6 +218,12 @@ internal static class Program
         host.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
+    private static bool WindowsIdentityIsElevated()
+    {
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        return new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+    }
+
     private static bool WaitForPrevious(Mutex mutex)
     {
         try
@@ -207,16 +242,48 @@ internal static class AppRestart
 {
     public const string Flag = "--restarted";
 
+    /// <summary>Started by an elevation attempt: don't try again (no loop if the setting can't be read as off).</summary>
+    public const string NoElevateFlag = "--no-elevate";
+
     /// <summary>How long the new PocketPC waits for the old one to finish closing.</summary>
     public static readonly TimeSpan WaitForPrevious = TimeSpan.FromSeconds(30);
 
-    public static void Start(bool safeMode)
+    /// <summary>
+    /// Starts the new PocketPC. With <paramref name="elevate"/>, Windows asks the person at the PC first (UAC); this
+    /// blocks until they answer and returns false if they said no.
+    /// </summary>
+    public static bool Start(bool safeMode, bool elevate = false, bool background = true)
     {
         var exe = Environment.ProcessPath ?? throw new InvalidOperationException("PocketPC's own path is unknown");
-        var arguments = new List<string> { Flag, "--background" };
+        var arguments = new List<string> { Flag };
+        if (background)
+        {
+            arguments.Add("--background");
+        }
+
         if (safeMode)
         {
             arguments.Add("--safe-mode");
+        }
+
+        if (elevate)
+        {
+            arguments.Add(NoElevateFlag);
+            var elevated = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                Arguments = string.Join(' ', arguments),
+            };
+            try
+            {
+                Process.Start(elevated)?.Dispose();
+                return true;
+            }
+            catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+            {
+                return false; // ERROR_CANCELLED: the UAC prompt was declined
+            }
         }
 
         var start = new ProcessStartInfo(exe) { UseShellExecute = false };
@@ -226,6 +293,7 @@ internal static class AppRestart
         }
 
         Process.Start(start)?.Dispose();
+        return true;
     }
 }
 

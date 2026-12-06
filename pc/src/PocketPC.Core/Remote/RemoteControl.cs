@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PocketPC.Core.Devices;
+using PocketPC.Core.Remote.Input;
 
 namespace PocketPC.Core.Remote;
 
@@ -27,6 +28,9 @@ public sealed class RemoteControl : IDisposable
     public RemoteCommandRouter Commands { get; }
 
     public RemoteStateHub State { get; }
+
+    /// <summary>The touchpad (<c>/v1/remote/input</c>), when this PC offers one.</summary>
+    public TouchpadService? Touchpad { get; set; }
 
     public void Dispose() => State.Dispose();
 }

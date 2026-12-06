@@ -35,3 +35,14 @@ public sealed record RemoteCommandRequest(string? Action, JsonElement? Args);
 public sealed record RemoteCommandResponse(bool Ok, JsonElement? Result);
 
 public sealed record RemoteErrorResponse(string Error, string? Detail);
+
+// Passkey lock (/v1/auth/*)
+
+public sealed record AuthStatusResponse(bool Registered, bool SessionValid, bool RiskyNeedsPasskey, int IdleTimeoutSeconds);
+
+public sealed record ChallengeResponse(string Challenge, int ExpiresInSeconds);
+
+/// <summary>Register: all three. Unlock: challenge and signature.</summary>
+public sealed record PasskeyRequest(string? PublicKey, string? Challenge, string? Signature);
+
+public sealed record SessionResponse(string Token, DateTimeOffset ExpiresAt, int IdleTimeoutSeconds);

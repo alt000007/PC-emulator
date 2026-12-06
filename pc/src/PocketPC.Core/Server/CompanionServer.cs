@@ -36,11 +36,16 @@ public sealed class CompanionServerOptions
 
     /// <summary>How long a live Remote connection may stay silent before a keep-alive line is sent.</summary>
     public TimeSpan LiveHeartbeat { get; init; } = LiveStream.DefaultHeartbeat;
+
+    /// <summary>"Ask for the passkey again for risky actions" (safety.json); on when not given.</summary>
+    public Func<bool>? RiskyNeedsPasskey { get; init; }
 }
 
 /// <summary>
 /// The phone-facing HTTPS API. Every connection must present a TLS client certificate;
 /// only <c>/v1/hello</c> and <c>/v1/pair</c> accept certificates we don't know yet.
+/// The Remote tab, the touchpad and Sunshine pairing also need a session token from a passkey unlock
+/// (<c>/v1/auth/*</c>, <see cref="SessionAuthority"/>): pairing + passkey + session, on the home network and remotely.
 /// </summary>
 public sealed class CompanionServer : IAsyncDisposable
 {
@@ -54,6 +59,7 @@ public sealed class CompanionServer : IAsyncDisposable
     private readonly SunshinePairing _sunshinePairing;
     private readonly DeviceRevoker _revoker;
     private readonly RemoteControl _remote;
+    private readonly SessionAuthority _sessions;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _log;
     private readonly TimeProvider _time;
@@ -68,7 +74,8 @@ public sealed class CompanionServer : IAsyncDisposable
         DeviceRevoker revoker,
         RemoteControl remote,
         ILoggerFactory? loggerFactory = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        SessionAuthority? sessions = null)
     {
         _options = options;
         _devices = devices;
@@ -79,10 +86,14 @@ public sealed class CompanionServer : IAsyncDisposable
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _log = _loggerFactory.CreateLogger<CompanionServer>();
         _time = time ?? TimeProvider.System;
+        _sessions = sessions ?? new SessionAuthority(devices, _loggerFactory.CreateLogger<SessionAuthority>(), _time);
         _serverFingerprint = Fingerprint.Of(options.Certificate);
     }
 
     public string ServerFingerprint => _serverFingerprint;
+
+    /// <summary>Passkeys and session tokens (the tray resets a phone's passkey here).</summary>
+    public SessionAuthority Sessions => _sessions;
 
     /// <summary>The port actually bound (useful when <see cref="CompanionServerOptions.Port"/> is 0).</summary>
     public int BoundPort { get; private set; }
@@ -131,6 +142,7 @@ public sealed class CompanionServer : IAsyncDisposable
         });
 
         var app = builder.Build();
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
         MapEndpoints(app);
         await app.StartAsync(ct);
 
@@ -187,6 +199,11 @@ public sealed class CompanionServer : IAsyncDisposable
         device.MapPost("/sunshine/pair", async (SunshinePairRequest request, HttpContext http) =>
         {
             var d = (PairedDevice)http.Items[DeviceItemKey]!;
+            if (RequireSession(http, d) is { } refused)
+            {
+                return refused;
+            }
+
             var address = RemoteAddress(http);
             if (address is null)
             {
@@ -207,7 +224,98 @@ public sealed class CompanionServer : IAsyncDisposable
             return Results.NoContent();
         });
 
+        MapAuthEndpoints(device);
         MapRemoteEndpoints(device);
+    }
+
+    /// <summary>The passkey lock (docs/REMOTE-API.md, "Passkey and sessions").</summary>
+    private void MapAuthEndpoints(RouteGroupBuilder device)
+    {
+        var auth = device.MapGroup("/auth");
+
+        auth.MapGet("/status", (HttpContext http) =>
+        {
+            var d = Device(http);
+            var check = _sessions.Check(d, SessionToken(http));
+            return Results.Ok(new AuthStatusResponse(
+                _devices.FindById(d.Id)?.PasskeyPublicKey is not null,
+                check == SessionCheck.Ok,
+                _options.RiskyNeedsPasskey?.Invoke() ?? true,
+                (int)SessionAuthority.IdleTimeout.TotalSeconds));
+        });
+
+        auth.MapPost("/challenge", (HttpContext http) =>
+            Results.Ok(new ChallengeResponse(_sessions.NewChallenge(Device(http)), (int)SessionAuthority.ChallengeLifetime.TotalSeconds)));
+
+        auth.MapPost("/register", (PasskeyRequest request, HttpContext http) =>
+        {
+            var d = Device(http);
+            var (grant, error) = _sessions.Register(d, request.PublicKey, request.Challenge, request.Signature);
+            _remote.Commands.LogEvent(d, RemoteAddress(http), "auth.register", error is null ? "passkey registered" : "refused: " + error);
+            return grant is not null
+                ? Results.Ok(Session(grant))
+                : Results.Json(new ErrorResponse(error!), statusCode: error == "passkey_already_registered" ? StatusCodes.Status409Conflict : StatusCodes.Status401Unauthorized);
+        });
+
+        auth.MapPost("/unlock", (PasskeyRequest request, HttpContext http) =>
+        {
+            var d = Device(http);
+            var (grant, error) = _sessions.Unlock(d, request.Challenge, request.Signature);
+            _remote.Commands.LogEvent(d, RemoteAddress(http), "auth.unlock", error is null ? "unlocked" : "refused: " + error);
+            return grant is not null
+                ? Results.Ok(Session(grant))
+                : Results.Json(new ErrorResponse(error!), statusCode: error == "passkey_not_registered" ? StatusCodes.Status409Conflict : StatusCodes.Status401Unauthorized);
+        });
+
+        // The app locked (background too long, or the person locked it): the PC forgets its sessions and ends its connections.
+        auth.MapPost("/lock", (HttpContext http) =>
+        {
+            var d = Device(http);
+            var ended = _sessions.Lock(d.Id);
+            _remote.State.CloseDevice(d.Id, "locked");
+            _remote.Commands.LogEvent(d, RemoteAddress(http), "auth.lock", ended == 1 ? "1 session ended" : $"{ended} sessions ended");
+            return Results.NoContent();
+        });
+    }
+
+    private static SessionResponse Session(SessionGrant grant) =>
+        new(grant.Token, grant.ExpiresAt, (int)grant.IdleTimeout.TotalSeconds);
+
+    private static PairedDevice Device(HttpContext http) => (PairedDevice)http.Items[DeviceItemKey]!;
+
+    private static string? SessionToken(HttpContext http) =>
+        http.Request.Headers[SessionAuthority.HeaderName] is { Count: > 0 } values ? values[0] : null;
+
+    /// <summary>Null when the request carries a good session token; otherwise the 401 to answer (and it's logged).</summary>
+    private IResult? RequireSession(HttpContext http, PairedDevice device)
+    {
+        var error = _sessions.Check(device, SessionToken(http)) switch
+        {
+            SessionCheck.Ok => null,
+            SessionCheck.NotRegistered => "passkey_not_registered",
+            SessionCheck.Missing => "session_required",
+            _ => "session_expired",
+        };
+
+        if (error is null)
+        {
+            return null;
+        }
+
+        _remote.Commands.LogRefused(device.LogLabel, RemoteAddress(http), DescribeRequest(http), error);
+        return Results.Json(new ErrorResponse(error), statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    /// <summary>Null when the action isn't risky, the setting is off, or the phone unlocked recently; otherwise the 403.</summary>
+    private IResult? RequireFreshUnlock(HttpContext http, PairedDevice device, string? risk)
+    {
+        if (risk is null || !(_options.RiskyNeedsPasskey?.Invoke() ?? true) || _sessions.IsFresh(device, SessionToken(http)))
+        {
+            return null;
+        }
+
+        _remote.Commands.LogRefused(device.LogLabel, RemoteAddress(http), DescribeRequest(http) + " (" + risk + ")", "fresh_unlock_required");
+        return Results.Json(new RemoteErrorResponse("fresh_unlock_required", risk), statusCode: StatusCodes.Status403Forbidden);
     }
 
     /// <summary>The Remote tab (docs/REMOTE-API.md). Needs a paired phone whose "Allow Remote control" is on.</summary>
@@ -223,7 +331,7 @@ public sealed class CompanionServer : IAsyncDisposable
                 return Results.Json(new ErrorResponse("remote_not_allowed"), statusCode: StatusCodes.Status403Forbidden);
             }
 
-            return await next(context);
+            return RequireSession(http, d) ?? await next(context);
         });
 
         remote.MapGet("/state", () =>
@@ -232,6 +340,11 @@ public sealed class CompanionServer : IAsyncDisposable
         remote.MapPost("/command", async (RemoteCommandRequest request, HttpContext http) =>
         {
             var d = (PairedDevice)http.Items[DeviceItemKey]!;
+            if (RequireFreshUnlock(http, d, RiskyActions.Describe(request.Action, request.Args)) is { } refused)
+            {
+                return refused;
+            }
+
             var reply = await _remote.Commands.ExecuteAsync(d, RemoteAddress(http), request.Action, request.Args, http.RequestAborted);
             return reply.IsOk
                 ? Results.Ok(new RemoteCommandResponse(true, reply.Result))
@@ -241,7 +354,28 @@ public sealed class CompanionServer : IAsyncDisposable
         remote.MapGet("/live", async (HttpContext http) =>
         {
             var d = (PairedDevice)http.Items[DeviceItemKey]!;
-            await LiveStream.RunAsync(http, _remote, d, RemoteAddress(http), _options.LiveHeartbeat);
+            var token = SessionToken(http);
+            await LiveStream.RunAsync(http, _remote, d, RemoteAddress(http), _options.LiveHeartbeat,
+                () => _sessions.Check(d, token) == SessionCheck.Ok);
+            return Results.Empty;
+        });
+
+        // The touchpad: a WebSocket of mouse and keyboard events (docs/REMOTE-API.md, "Touchpad").
+        remote.MapGet("/input", async (HttpContext http) =>
+        {
+            var d = (PairedDevice)http.Items[DeviceItemKey]!;
+            if (_remote.Touchpad is not { } touchpad)
+            {
+                return Results.Json(new ErrorResponse("not_supported"), statusCode: StatusCodes.Status501NotImplemented);
+            }
+
+            if (RequireFreshUnlock(http, d, RiskyActions.Touchpad) is { } refused)
+            {
+                return refused;
+            }
+
+            var token = SessionToken(http);
+            await touchpad.RunAsync(http, d, RemoteAddress(http), () => _sessions.Check(d, token) == SessionCheck.Ok);
             return Results.Empty;
         });
     }

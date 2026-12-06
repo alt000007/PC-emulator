@@ -12,7 +12,7 @@ namespace PocketPC.Core.Remote;
 /// <list type="bullet">
 /// <item><c>event: snapshot</c> first, with every section: <c>{"remoteApi":1,"sections":{…}}</c></item>
 /// <item><c>event: state</c> for each change: <c>{"section":"sound","value":{…}}</c> (value null = section gone)</item>
-/// <item><c>event: bye</c> just before the PC ends it: <c>{"reason":"revoked"|"remote_not_allowed"|"shutting_down"}</c></item>
+/// <item><c>event: bye</c> just before the PC ends it: <c>{"reason":"revoked"|"remote_not_allowed"|"shutting_down"|"session_expired"|"locked"}</c></item>
 /// <item>a <c>: ping</c> comment line when nothing happened for a while, so both sides notice a dead connection.</item>
 /// </list>
 /// While a phone streams, its stream opens one too, with <c>?stream=1&amp;overlay=0|1</c>: the safety rules (local
@@ -24,7 +24,11 @@ public static class LiveStream
 
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-    public static async Task RunAsync(HttpContext http, RemoteControl remote, PairedDevice device, string? address, TimeSpan heartbeat)
+    /// <param name="sessionValid">Checked at every keep-alive: the phone's session token is still good (an open live
+    /// connection keeps it alive). When it isn't (locked, reset, too old), the PC ends the connection with
+    /// <c>session_expired</c>.</param>
+    public static async Task RunAsync(
+        HttpContext http, RemoteControl remote, PairedDevice device, string? address, TimeSpan heartbeat, Func<bool>? sessionValid = null)
     {
         // "?stream=1&overlay=1": a phone's stream holds this connection open while it streams (its safety link), so
         // the PC knows a phone is controlling it and whether its on-screen controller is shown.
@@ -50,6 +54,12 @@ public static class LiveStream
             while (true)
             {
                 var changed = await subscription.WaitAsync(heartbeat, aborted);
+                if (sessionValid is not null && !sessionValid())
+                {
+                    subscription.Close("session_expired");
+                    break;
+                }
+
                 if (!changed)
                 {
                     await WriteRawAsync(response, ": ping\n\n", stop.Token);

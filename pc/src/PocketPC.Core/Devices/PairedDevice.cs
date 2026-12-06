@@ -34,6 +34,15 @@ public sealed record PairedDevice
     /// </summary>
     public bool RemoteAllowed { get; init; } = true;
 
+    /// <summary>
+    /// The phone's passkey: the public half (X.509 SubjectPublicKeyInfo, base64) of an ECDSA P-256 key kept in the
+    /// phone's secure hardware, usable only after the phone's fingerprint, face or screen lock. Null until the phone
+    /// registered it after pairing, or after the PC reset it. Not a secret.
+    /// </summary>
+    public string? PasskeyPublicKey { get; init; }
+
+    public DateTimeOffset? PasskeyRegisteredAt { get; init; }
+
     /// <summary>"Pixel 9 [3f9a1c2b]": the name plus the start of the id, for logs.</summary>
     [JsonIgnore]
     public string LogLabel => $"{Name} [{(Id.Length > 8 ? Id[..8] : Id)}]";
