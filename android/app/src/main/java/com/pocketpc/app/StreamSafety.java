@@ -19,6 +19,7 @@ import android.widget.TextView;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.InputGuard;
 import com.pocketpc.core.InputPolicy;
@@ -138,6 +139,36 @@ public final class StreamSafety {
                 .putBoolean(PREF_OVERLAY_CONFIRMED, false)
                 .apply();
         LimeLog.info("PocketPC: on-screen controller setting changed to " + nowOn + "; it will be confirmed in the next stream");
+    }
+
+    /**
+     * The Remote tab's "Reset settings" (and the way out when the PC can't be reached): the on-screen controller off
+     * and unconfirmed, its layout back to the default, and the PCs' input rules learned so far forgotten (they are
+     * learned again at the next connection). Pairing is kept.
+     */
+    public static void resetInputSettings(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences.Editor editor = prefs.edit()
+                .putBoolean(PREF_OVERLAY, false)
+                .putBoolean(PREF_OVERLAY_CONFIRMED, false)
+                .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false)
+                .remove(PREF_LAST_NOTICE);
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith(PREF_POLICY_PREFIX)) {
+                editor.remove(key);
+            }
+        }
+        editor.commit();
+        context.getSharedPreferences(VirtualControllerConfigurationLoader.OSC_PREFERENCE, Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        LimeLog.info("PocketPC: input and on-screen controller settings reset");
+    }
+
+    /** "Reset everything": also every stream setting back to the app's defaults. Pairing is kept. */
+    public static void resetAllSettings(Context context) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit();
+        resetInputSettings(context);
+        LimeLog.info("PocketPC: all stream settings reset");
     }
 
     /** Whether a decision means the controller is shown in this stream. */

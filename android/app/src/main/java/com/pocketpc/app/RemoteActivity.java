@@ -63,7 +63,7 @@ public class RemoteActivity extends Activity {
     private static final long SAME_TOAST_GAP_MS = 3000;
 
     /** Known sections, in screen order, with their titles. */
-    private static final String[] SECTION_KEYS = {"privacy", "presets", "display", "sound", "power", "status", "access"};
+    private static final String[] SECTION_KEYS = {"privacy", "presets", "display", "sound", "power", "status", "access", "input"};
     private static final int[] SECTION_TITLES = {
             R.string.pocketpc_remote_privacy,
             R.string.pocketpc_remote_presets,
@@ -72,6 +72,7 @@ public class RemoteActivity extends Activity {
             R.string.pocketpc_remote_power,
             R.string.pocketpc_remote_status,
             R.string.pocketpc_remote_access,
+            R.string.pocketpc_remote_input,
     };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -533,7 +534,24 @@ public class RemoteActivity extends Activity {
                 }
             });
         }
+        if ("input".equals(key)) {
+            return new SafetyPanel(this, view, this::request, this::onPairingForgotten);
+        }
         return null;
+    }
+
+    /** A reset from this phone forgot every phone on the PC: forget the PC here too and move on. */
+    private void onPairingForgotten() {
+        if (pc != null) {
+            PairedPcStore.remove(this, pc.pcId);
+        }
+        disconnect();
+        pc = pickPc();
+        forgetState();
+        showPc();
+        if (pc != null) {
+            connect();
+        }
     }
 
     private void renderSections() {
@@ -791,6 +809,12 @@ public class RemoteActivity extends Activity {
                 return getString(R.string.pocketpc_remote_err_unknown_schedule);
             case "too_many_schedules":
                 return getString(R.string.pocketpc_remote_err_too_many_schedules);
+            case "safe_mode":
+                return getString(R.string.pocketpc_remote_err_safe_mode);
+            case "unknown_backup":
+                return getString(R.string.pocketpc_remote_err_unknown_backup);
+            case "not_pending":
+                return getString(R.string.pocketpc_remote_err_not_pending);
             case "peek_off":
                 return getString(R.string.pocketpc_remote_err_peek_off);
             case "capture_failed":

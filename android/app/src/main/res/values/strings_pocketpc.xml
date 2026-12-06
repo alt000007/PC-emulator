@@ -71,6 +71,7 @@
     <string name="pocketpc_remote_power">Power</string>
     <string name="pocketpc_remote_status">Status</string>
     <string name="pocketpc_remote_access">Away from home</string>
+    <string name="pocketpc_remote_input">Phone control &amp; safety</string>
     <string name="pocketpc_remote_coming">Coming in a later update.</string>
     <string name="pocketpc_remote_available_on_pc">Available on the PC. Update this app to use it.</string>
     <string name="pocketpc_remote_waiting">Waiting for the PC…</string>
@@ -373,6 +374,9 @@
     <string name="pocketpc_status_peek_bad_image">The PC sent a picture this phone can\'t show.</string>
     <string name="pocketpc_status_peek_description">Screenshot of the PC\'s screens</string>
     <string name="pocketpc_remote_err_peek_off">Peek is off. Allow it at the PC: PocketPC tray icon › Allow Peek.</string>
+    <string name="pocketpc_remote_err_safe_mode">PocketPC on the PC started in safe mode: phone input stays off until it\'s started normally (tray menu › Restart normally).</string>
+    <string name="pocketpc_remote_err_unknown_backup">That backup is gone; nothing was changed.</string>
+    <string name="pocketpc_remote_err_not_pending">That change was already kept or undone.</string>
     <string name="pocketpc_remote_err_capture_failed">The PC couldn\'t take a screenshot (a UAC prompt or the lock screen may be showing).</string>
     <string name="pocketpc_privacy_obs_live">OBS is live: privacy mode hides the screens from the room only. The stream still shows the desktop.</string>
     <string name="pocketpc_privacy_obs_recording">OBS is recording: privacy mode hides the screens from the room only. The recording still shows the desktop.</string>
@@ -434,4 +438,64 @@
     <string name="pocketpc_osc_editing_move">Editing the layout: drag the buttons to move them. Tap ⚙ for their sizes.</string>
     <string name="pocketpc_osc_editing_resize">Editing the layout: drag the buttons to resize them. Tap ⚙ to finish.</string>
     <string name="pocketpc_osc_editing_done">Layout saved; the controller works again.</string>
+
+    <!-- Phone control & safety (the PC's "input" section) -->
+    <string name="pocketpc_safety_phone_input">This phone can use the PC\'s mouse and keyboard</string>
+    <string name="pocketpc_safety_overlay">Allow the on-screen controller</string>
+    <string name="pocketpc_safety_local_wins">The PC\'s own mouse and keyboard pause the phone</string>
+    <string name="pocketpc_safety_local_wins_note">When someone moves the PC\'s mouse or presses a key there, the phone\'s input pauses and everything it held is let go of; it takes over again %1$d s after they stop.</string>
+    <string name="pocketpc_safety_local_wins_off_note">Off: the phone keeps control while someone uses the PC. The PC\'s own mouse and keyboard still work, and the emergency hotkey still stops the phone.</string>
+    <string name="pocketpc_safety_local_active">Paused right now: someone is using the PC\'s own mouse or keyboard.</string>
+    <string name="pocketpc_safety_safe_mode">PocketPC on the PC started in safe mode (%1$s): phone input and the on-screen controller stay off until it\'s started normally (tray menu › Restart normally).</string>
+    <string name="pocketpc_safety_safe_mode_asked">asked for</string>
+    <string name="pocketpc_safety_auto_restore">Dark screens come back after no phone for: %1$s</string>
+    <string name="pocketpc_safety_auto_restore_title">Dark screens come back by themselves after</string>
+    <string name="pocketpc_safety_auto_restore_note">If the last phone goes away while privacy mode is on or the screens are off, the PC turns them back on after this long.</string>
+    <string name="pocketpc_safety_auto_restore_never_note">Never: dark screens stay dark until privacy mode is turned off, from a phone, the tray menu or the emergency hotkey.</string>
+    <string name="pocketpc_safety_auto_restore_at">No phone is connected: the screens come back by themselves at %1$s.</string>
+    <string name="pocketpc_safety_never">Never</string>
+    <plurals name="pocketpc_safety_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <plurals name="pocketpc_safety_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <string name="pocketpc_safety_pending_other">Waiting to be kept on the PC: %1$s. It goes back by itself unless kept there.</string>
+    <string name="pocketpc_safety_hotkey">Emergency stop on the PC: %1$s. It lets go of every key and button, turns phone input and the on-screen controller off, ends the stream, and brings back the screens and the sound.</string>
+    <string name="pocketpc_safety_hotkey_taken">Emergency stop on the PC: %1$s is taken by another program right now; use Emergency stop in the PocketPC tray menu instead.</string>
+    <string name="pocketpc_safety_keep_title">Keep these settings?</string>
+    <plurals name="pocketpc_safety_keep_message">
+        <item quantity="one">Changed: %1$s. It goes back by itself in %2$d second unless you press Keep.</item>
+        <item quantity="other">Changed: %1$s. It goes back by itself in %2$d seconds unless you press Keep.</item>
+    </plurals>
+    <string name="pocketpc_safety_keep">Keep</string>
+    <string name="pocketpc_safety_undo">Undo now</string>
+    <string name="pocketpc_safety_not_kept">Not kept in time, so the PC changed it back.</string>
+    <string name="pocketpc_safety_reset">Reset settings…</string>
+    <string name="pocketpc_safety_restore">Restore a backup…</string>
+    <string name="pocketpc_safety_folder">Settings on the PC: %1$s (quit PocketPC there before deleting files by hand).</string>
+    <string name="pocketpc_safety_reset_title">Reset settings</string>
+    <string name="pocketpc_safety_reset_input">Input and controller settings only</string>
+    <string name="pocketpc_safety_reset_input_note">On the PC: phone input, the on-screen controller, the pause for the PC\'s own mouse and keyboard, and the screens\' auto-restore. On this phone: the on-screen controller off and its layout back to the default.</string>
+    <string name="pocketpc_safety_reset_everything">Everything</string>
+    <string name="pocketpc_safety_reset_everything_note">Also privacy mode, sound, power, presets and status settings on the PC (PocketPC restarts there), and this app\'s stream settings. Pairing is kept.</string>
+    <string name="pocketpc_safety_reset_forget">Also forget pairing (every phone must pair again)</string>
+    <string name="pocketpc_safety_reset_backup_note">The PC backs its settings up first: Restore a backup… brings them back.</string>
+    <string name="pocketpc_safety_reset_offline_note">The PC can\'t be reached right now: only this phone\'s settings will be reset.</string>
+    <string name="pocketpc_safety_reset_go">Reset</string>
+    <string name="pocketpc_safety_forget_confirm">Every phone paired with this PC, this one included, will be forgotten and must pair again. Continue?</string>
+    <string name="pocketpc_safety_reset_done_input">Input and controller settings were reset on the PC and on this phone.</string>
+    <string name="pocketpc_safety_reset_done_everything">Settings were reset on this phone, and on the PC, where PocketPC restarts with them.</string>
+    <string name="pocketpc_safety_reset_done_forgot">Settings were reset and pairing was forgotten. Pair again to use the Remote tab and to stream.</string>
+    <string name="pocketpc_safety_reset_phone_only">%1$s Only this phone\'s settings were reset.</string>
+    <string name="pocketpc_safety_reset_pc_failed">The PC didn\'t reset its settings: %1$s\n\nReset this phone\'s settings anyway?</string>
+    <string name="pocketpc_safety_reset_phone_anyway">Reset this phone</string>
+    <string name="pocketpc_safety_reset_phone_done">This phone\'s settings were reset.</string>
+    <string name="pocketpc_safety_restore_title">Restore a backup</string>
+    <string name="pocketpc_safety_restore_none">The PC has no settings backups yet. One is taken each time PocketPC starts with changed settings, and before every reset.</string>
+    <string name="pocketpc_safety_restore_confirm">Go back to the settings from %1$s? PocketPC on the PC restarts; privacy mode, a muted room and keep-awake stay off, and pairing is kept.</string>
+    <string name="pocketpc_safety_restore_go">Restore</string>
+    <string name="pocketpc_safety_restored">Restored: PocketPC on the PC restarts with those settings.</string>
 </resources>
