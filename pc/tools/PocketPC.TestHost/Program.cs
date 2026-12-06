@@ -4,6 +4,7 @@ using PocketPC.Core.Devices;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
+using PocketPC.Core.Remote.Safety;
 using PocketPC.Core.Security;
 using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
@@ -13,6 +14,8 @@ using PocketPC.TestHost;
 // Prints "PAIRING_URI=pocketpc://pair?..." and keeps a pairing window open (re-opened after each pairing).
 // Remote API: besides the built-in actions it has "test.publish", which publishes its args as the "test"
 // section, so interop tests can watch a live update arrive. The real companion has no such action.
+// The "input" section and its commands (input.set, confirm.keep/revert, settings.reset/backups/restore) are the real
+// ones; with no screens, sound or power here, the emergency stop only ends streams on the simulated Sunshine.
 
 var port = IntArg("--port") ?? CompanionSettings.DefaultPort;
 var uriFile = StringArg("--uri-file");
@@ -38,6 +41,13 @@ remote.Commands.Register("test.publish", call =>
 });
 
 var sunshine = new SimulatedSunshine { SupportsPendingList = false, AutoCreatePendingRequests = true };
+using var safety = new SafetyController(
+    remote,
+    paths.Safety,
+    new CompanionSafetyActions(null, null, null, null, sunshine, paths.SunshineReenable, loggerFactory.CreateLogger<CompanionSafetyActions>()),
+    new SafetyStartup { SettingsFolder = paths.Root, Paths = paths },
+    backups: new SettingsBackups(paths),
+    logger: loggerFactory.CreateLogger<SafetyController>());
 var pairing = new PairingWindow();
 var server = new CompanionServer(
     new CompanionServerOptions

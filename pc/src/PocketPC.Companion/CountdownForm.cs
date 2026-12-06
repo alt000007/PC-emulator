@@ -41,6 +41,9 @@ internal sealed class CountdownForm : Form
         UpdateText();
     }
 
+    /// <summary>Shown without taking the focus: whatever you're typing or playing keeps the keyboard and mouse.</summary>
+    protected override bool ShowWithoutActivation => true;
+
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);

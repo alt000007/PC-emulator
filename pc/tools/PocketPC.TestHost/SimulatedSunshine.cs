@@ -39,6 +39,18 @@ public sealed class SimulatedSunshine : ISunshineApi
         }
     }
 
+    /// <summary>A client Sunshine already trusts (tests).</summary>
+    public void AddClient(SunshineClient client)
+    {
+        lock (_lock)
+        {
+            _clients.Add(client);
+        }
+    }
+
+    /// <summary>Every enable/disable asked for, in order: "uuid:on" or "uuid:off" (tests).</summary>
+    public List<string> EnableCalls { get; } = [];
+
     public void AddPendingRequest(string address)
     {
         lock (_lock)
@@ -103,6 +115,7 @@ public sealed class SimulatedSunshine : ISunshineApi
 
         lock (_lock)
         {
+            EnableCalls.Add(uuid + (enabled ? ":on" : ":off"));
             var index = _clients.FindIndex(c => c.Uuid == uuid);
             if (index < 0)
             {

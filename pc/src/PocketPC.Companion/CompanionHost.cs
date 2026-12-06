@@ -11,6 +11,7 @@ using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Power;
 using PocketPC.Core.Remote.Presets;
 using PocketPC.Core.Remote.Privacy;
+using PocketPC.Core.Remote.Safety;
 using PocketPC.Core.Remote.Sound;
 using PocketPC.Core.Remote.Status;
 using PocketPC.Core.Security;
@@ -18,6 +19,11 @@ using PocketPC.Core.Server;
 using PocketPC.Core.Sunshine;
 
 namespace PocketPC.Companion;
+
+/// <summary>How PocketPC was started.</summary>
+/// <param name="SafeMode">--safe-mode, or Shift held while it started.</param>
+/// <param name="SafeModeReason">Why, for the notice: "--safe-mode", "Shift was held".</param>
+internal sealed record StartupOptions(bool SafeMode = false, string? SafeModeReason = null);
 
 /// <summary>Owns everything that runs in the background: settings, devices, Sunshine, the Remote tab and the phone API.</summary>
 internal sealed class CompanionHost : IAsyncDisposable
@@ -35,12 +41,40 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly ObsClient _obs;
     private readonly WindowsTailscaleProbe _tailscale;
 
-    public CompanionHost(CompanionPaths paths)
+    private readonly WindowsEmergencyHotkey _hotkey;
+    private readonly WindowsLocalInput _localInput;
+
+    public CompanionHost(CompanionPaths paths, StartupOptions? options = null)
     {
         Paths = paths;
+        Options = options ?? new StartupOptions();
         LoggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(b =>
             b.AddProvider(new FileLoggerProvider(paths.Log)).SetMinimumLevel(LogLevel.Information));
         Log = LoggerFactory.CreateLogger("Companion");
+
+        // The emergency hotkey first: it works even if something below fails to start.
+        _hotkey = new WindowsEmergencyHotkey(LoggerFactory.CreateLogger<WindowsEmergencyHotkey>());
+
+        // Before anything is loaded: a reset or restore asked for before a restart, then how the last run ended.
+        Directory.CreateDirectory(paths.Root);
+        Backups = new SettingsBackups(paths);
+        var settingsChanged = PendingSettingsChange.ApplyAtStartup(paths, Backups);
+        Marker = SessionMarker.Begin(paths.Session);
+        var unclean = Marker.Previous;
+        Backups.Create(unclean is null ? "start" : "start after a crash");
+        if (unclean is not null)
+        {
+            Log.LogWarning("PocketPC didn't close normally last time (streaming: {Streaming}, on-screen controller: {Overlay}); starting safely",
+                unclean.Streaming, unclean.Overlay);
+        }
+
+        if (Options.SafeMode)
+        {
+            Log.LogWarning("Safe mode ({Reason}): phone input, the on-screen controller, privacy mode, keep-awake and schedules are off", Options.SafeModeReason);
+        }
+
+        // Safe mode or a crash: bring the screens back instead of hiding them again, and keep-awake starts off.
+        var restoreReason = Options.SafeMode ? "safe mode" : unclean is not null ? "PocketPC didn't close normally last time" : null;
 
         var protector = new DpapiSecretProtector();
         Settings = CompanionSettings.LoadOrCreate(paths.Settings);
@@ -66,19 +100,52 @@ internal sealed class CompanionHost : IAsyncDisposable
         Lighting = new RoomLighting([_gameSense, _logitech], LoggerFactory.CreateLogger<RoomLighting>());
         Privacy = new PrivacyController(
             Display, _privacyBackend, Remote, paths.Privacy, LoggerFactory.CreateLogger<PrivacyController>(), sound: Sound,
-            lighting: Lighting);
+            lighting: Lighting, restoreOnStart: restoreReason);
         _powerBackend = new WindowsPowerBackend(LoggerFactory.CreateLogger<WindowsPowerBackend>());
-        Power = new PowerController(_powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>());
-        Presets = new PresetController(Remote, paths.Presets, LoggerFactory.CreateLogger<PresetController>());
+        Power = new PowerController(
+            _powerBackend, Remote, paths.Power, LoggerFactory.CreateLogger<PowerController>(), restoreKeepAwake: restoreReason is null);
+        Presets = new PresetController(Remote, paths.Presets, LoggerFactory.CreateLogger<PresetController>(), armSchedules: !Options.SafeMode);
         _statusSampler = new WindowsStatusSampler(LoggerFactory.CreateLogger<WindowsStatusSampler>());
         _obs = new ObsClient(() => ObsClient.ReadSettings(ObsConfigDirectory), logger: LoggerFactory.CreateLogger<ObsClient>());
         Status = new StatusController(
             _statusSampler, _obs, new WindowsPeekSource(LoggerFactory.CreateLogger<WindowsPeekSource>()), Remote, paths.Status,
             LoggerFactory.CreateLogger<StatusController>());
 
+        // Phone input and the ways back: real input wins, nothing left held, the emergency stop, resets, auto-restore.
+        _localInput = new WindowsLocalInput(LoggerFactory.CreateLogger<WindowsLocalInput>());
+        Safety = new SafetyController(
+            Remote,
+            paths.Safety,
+            new CompanionSafetyActions(Privacy, Display, Sound, Power, Sunshine, paths.SunshineReenable, LoggerFactory.CreateLogger<CompanionSafetyActions>()),
+            new SafetyStartup
+            {
+                SafeMode = Options.SafeMode,
+                SafeModeReason = Options.SafeModeReason,
+                UncleanExit = unclean,
+                SettingsChanged = settingsChanged,
+                SettingsFolder = paths.Root,
+                Paths = paths,
+                Restart = () =>
+                {
+                    RestartRequested?.Invoke(this, EventArgs.Empty);
+                    return Task.CompletedTask;
+                },
+                ForgetAllPhones = ForgetAllPhonesAsync,
+            },
+            _localInput,
+            Marker,
+            Backups,
+            LoggerFactory.CreateLogger<SafetyController>());
+        Safety.SetHotkeyRegistered(_hotkey.Registered);
+        _hotkey.RegisteredChanged += (_, registered) => Safety.SetHotkeyRegistered(registered);
+        _hotkey.Pressed += (_, _) => _ = Safety.EmergencyStopAsync("hotkey");
+
         // Schedules are planned in PC time: plan again when the clock or time zone changes, or the PC wakes up.
         Microsoft.Win32.SystemEvents.TimeChanged += OnClockChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        // Windows signing out or shutting down ends PocketPC normally (privacy mode then stays on, as asked).
+        Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
         _certificate = ServerCertificate.LoadOrCreate(paths.ServerCertificate, protector, Environment.MachineName);
 
         Server = new CompanionServer(
@@ -104,6 +171,23 @@ internal sealed class CompanionHost : IAsyncDisposable
     }
 
     public CompanionPaths Paths { get; }
+
+    public StartupOptions Options { get; }
+
+    /// <summary>Tells the next start whether this run ended normally.</summary>
+    public SessionMarker Marker { get; }
+
+    /// <summary>The last few versions of the settings files.</summary>
+    public SettingsBackups Backups { get; }
+
+    /// <summary>Phone input and the ways back (emergency stop, keep-confirmations, resets, auto-restore).</summary>
+    public SafetyController Safety { get; }
+
+    /// <summary>Whether Ctrl+Alt+Shift+P is registered (another program may own it).</summary>
+    public bool EmergencyHotkeyRegistered => _hotkey.Registered;
+
+    /// <summary>Raised (on any thread) when a reset or restore needs PocketPC to start again.</summary>
+    public event EventHandler? RestartRequested;
 
     public ILoggerFactory LoggerFactory { get; }
 
@@ -174,11 +258,27 @@ internal sealed class CompanionHost : IAsyncDisposable
         await Server.StartAsync();
 
         // Talking to monitors takes a few seconds; the tray icon shouldn't wait for it. If privacy mode was on when
-        // PocketPC stopped, the first scan re-applies it.
+        // PocketPC stopped, the first scan re-applies it (or restores the screens in safe mode and after a crash).
         _ = Task.Run(Display.StartAsync);
 
         // Asks Tailscale once now (a few seconds at most, in the background); then again when a phone looks.
         _ = Access.RefreshAsync();
+
+        // An emergency stop interrupted mid-way may have left a phone disabled in Sunshine: enable it again.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (await SunshineStreams.RecoverAsync(Sunshine, Paths.SunshineReenable, Log) is > 0 and var count)
+                {
+                    Log.LogInformation("Enabled {Count} Sunshine client(s) again after an interrupted emergency stop", count);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning(e, "Couldn't check Sunshine clients after an interrupted emergency stop");
+            }
+        });
     }
 
     public void SaveSettings() => Settings.Save(Paths.Settings);
@@ -230,9 +330,13 @@ internal sealed class CompanionHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Server.DisposeAsync();
+        await Server.DisposeAsync(); // phones' streams' links close: nothing they held stays held
+        Safety.Dispose();
+        _localInput.Dispose();
+        _hotkey.Dispose();
         Microsoft.Win32.SystemEvents.TimeChanged -= OnClockChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
         Status.Dispose();
         _obs.Dispose();
         _statusSampler.Dispose();
@@ -255,6 +359,7 @@ internal sealed class CompanionHost : IAsyncDisposable
         Remote.Dispose();
         Sunshine.Dispose();
         _certificate.Dispose();
+        Marker.End(); // ended normally
         LoggerFactory.Dispose();
     }
 
@@ -277,6 +382,18 @@ internal sealed class CompanionHost : IAsyncDisposable
                 return value;
             }
         };
+    }
+
+    private void OnSessionEnding(object? sender, Microsoft.Win32.SessionEndingEventArgs e) => Marker.End();
+
+    /// <summary>Reset with "forget pairing": every phone is revoked here and in Sunshine (as if revoked one by one).</summary>
+    private async Task ForgetAllPhonesAsync()
+    {
+        foreach (var device in Devices.All)
+        {
+            var result = await Revoker.RevokeAsync(device.Id);
+            Log.LogInformation("Forgot {Device}: {Outcome}", device.LogLabel, result.Outcome);
+        }
     }
 
     private void OnClockChanged(object? sender, EventArgs e)

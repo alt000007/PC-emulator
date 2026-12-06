@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using PocketPC.Core.Remote.Power;
+using PocketPC.Core.Remote.Safety;
 
 namespace PocketPC.Companion;
 
@@ -13,11 +14,20 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ToolStripMenuItem _privacy;
     private readonly ToolStripMenuItem _privacyTest;
     private readonly ToolStripMenuItem _peek;
+    private readonly ToolStripMenuItem _phoneInput;
+    private readonly ToolStripMenuItem _overlayAllowed;
+    private readonly ToolStripMenuItem _localWins;
+    private readonly ToolStripMenuItem _autoRestore;
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showWait;
     private readonly SynchronizationContext _ui;
     private MainForm? _main;
     private CountdownForm? _countdown;
+    private KeepSettingsForm? _keep;
+    private bool _restarting;
+
+    /// <summary>"Screens come back after the phone is gone": the choices offered, in minutes (0 = never).</summary>
+    private static readonly int[] AutoRestoreChoices = [15, 30, 60, 120, 240, 480, 1440, 0];
 
     public TrayContext(CompanionHost host, bool showWindow)
     {
@@ -33,6 +43,41 @@ internal sealed class TrayContext : ApplicationContext
         _privacyTest = new ToolStripMenuItem($"Test privacy mode ({PrivacyTestSeconds} s)", null, (_, _) => TestPrivacy());
 
         var menu = new ContextMenuStrip();
+
+        // The way out of anything: works the same as Ctrl+Alt+Shift+P, which works even if this menu doesn't.
+        var emergency = new ToolStripMenuItem($"Emergency stop ({WindowsEmergencyHotkey.Text})", null, (_, _) =>
+            RunInBackground("Emergency stop", () => _host.Safety.EmergencyStopAsync("tray")))
+        {
+            ToolTipText = "Lets go of everything the phone holds, switches phone input and the on-screen controller off, " +
+                "ends the stream, and brings back the screens, the sound and normal power behaviour.",
+            Font = new Font(menu.Font, FontStyle.Bold),
+        };
+        menu.Items.Add(emergency);
+
+        var phoneControl = new ToolStripMenuItem("Phone control");
+        _phoneInput = new ToolStripMenuItem("Phone can use the mouse and keyboard", null, (_, _) =>
+            ChangeSafety(new SafetyEdit { PhoneInput = !_host.Safety.Settings.PhoneInput }));
+        _overlayAllowed = new ToolStripMenuItem("Allow the phone's on-screen controller", null, (_, _) =>
+            ChangeSafety(new SafetyEdit { OverlayAllowed = !_host.Safety.Settings.OverlayAllowed }));
+        _localWins = new ToolStripMenuItem("My own mouse and keyboard pause the phone", null, (_, _) =>
+            ChangeSafety(new SafetyEdit { LocalInputWins = !_host.Safety.Settings.LocalInputWins }));
+        _autoRestore = new ToolStripMenuItem("Screens come back when no phone is connected for");
+        foreach (var minutes in AutoRestoreChoices)
+        {
+            var label = minutes switch
+            {
+                0 => "Never",
+                < 60 => $"{minutes} minutes",
+                60 => "1 hour",
+                _ => $"{minutes / 60} hours",
+            };
+            _autoRestore.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) =>
+                ChangeSafety(new SafetyEdit { DisplayAutoRestoreMinutes = minutes })) { Tag = minutes });
+        }
+
+        phoneControl.DropDownItems.AddRange([_phoneInput, _overlayAllowed, _localWins, _autoRestore]);
+        menu.Items.Add(phoneControl);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open PocketPC", null, (_, _) => ShowMain());
         menu.Items.Add("Pair new phone…", null, (_, _) => ShowMain().StartPairing());
         menu.Items.Add(new ToolStripSeparator());
@@ -54,22 +99,52 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Command log…", null, (_, _) => OpenCommandLog(null, _host));
         menu.Items.Add("Open log folder", null, (_, _) => OpenUrl(_host.Paths.Root));
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Reset settings…", null, (_, _) => ResetSettings());
+        menu.Items.Add("Restore a settings backup…", null, (_, _) => RestoreBackup());
+        menu.Items.Add("Open settings folder", null, (_, _) => OpenUrl(_host.Paths.Root));
+        menu.Items.Add(_host.Safety.SafeMode ? "Restart normally (leave safe mode)" : "Restart in safe mode", null, (_, _) =>
+            Restart(safeMode: !_host.Safety.SafeMode));
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit PocketPC", null, (_, _) => Quit());
         menu.Opening += (_, _) =>
         {
             _startWithWindows.Checked = AutoStart.IsEnabled;
             _privacy.Checked = _host.Privacy.IsOn;
             _privacyTest.Enabled = !_host.Privacy.IsOn;
+            var safety = _host.Safety.Settings;
+            _phoneInput.Checked = _host.Safety.PhoneInputEffective;
+            _phoneInput.Enabled = !_host.Safety.SafeMode;
+            _overlayAllowed.Checked = _host.Safety.PhoneInputEffective && safety.OverlayAllowed;
+            _overlayAllowed.Enabled = !_host.Safety.SafeMode;
+            _localWins.Checked = safety.LocalInputWins;
+            foreach (ToolStripMenuItem item in _autoRestore.DropDownItems)
+            {
+                item.Checked = (int)item.Tag! == safety.DisplayAutoRestoreMinutes;
+            }
+
+            emergency.Text = $"Emergency stop ({WindowsEmergencyHotkey.Text}{(_host.EmergencyHotkeyRegistered ? "" : ": hotkey taken by another program")})";
         };
 
         _tray = new NotifyIcon
         {
             Icon = AppIcon.Get(),
-            Text = "PocketPC",
+            Text = _host.Safety.SafeMode ? "PocketPC (safe mode)" : "PocketPC",
             ContextMenuStrip = menu,
             Visible = true,
         };
         _tray.DoubleClick += (_, _) => ShowMain();
+
+        // Why things are off: a crash, safe mode, a reset or restore at this start; later an emergency stop, the
+        // screens coming back by themselves, or a change that wasn't kept.
+        if (_host.Safety.StartupNotices.Count > 0)
+        {
+            var text = string.Join("\n\n", _host.Safety.StartupNotices);
+            _tray.ShowBalloonTip(15000, "PocketPC", text, ToolTipIcon.Warning);
+            _host.Log.LogInformation("Shown at start: {Notices}", text);
+        }
+
+        _host.Safety.Notice += (_, text) => _ui.Post(_ => _tray.ShowBalloonTip(8000, "PocketPC", text, ToolTipIcon.Info), null);
+        _host.RestartRequested += (_, _) => _ui.Post(_ => Restart(safeMode: false), null);
 
         _host.Power.PendingChanged += (_, pending) => _ui.Post(_ => ShowCountdown(pending), null);
         if (_host.Power.Pending is { } waiting)
@@ -219,6 +294,91 @@ internal sealed class TrayContext : ApplicationContext
         };
         _countdown = form;
         form.Show();
+    }
+
+    /// <summary>A phone-control change from the tray; a riskier one asks "Keep these settings?" for 15 seconds.</summary>
+    private void ChangeSafety(SafetyEdit edit)
+    {
+        var result = _host.Safety.Change(edit, "tray");
+        if (!result.Ok)
+        {
+            _tray.ShowBalloonTip(5000, "PocketPC", result.Error == "safe_mode"
+                ? "PocketPC runs in safe mode: phone input stays off until it's started normally (tray menu → Restart normally)."
+                : "That setting couldn't be changed.", ToolTipIcon.Warning);
+            return;
+        }
+
+        if (result.Confirmation is { } change)
+        {
+            _keep?.Close();
+            _keep = new KeepSettingsForm(_host.Safety, change);
+            _keep.FormClosed += (_, _) => _keep = null;
+            _keep.Show();
+            _keep.Activate();
+        }
+    }
+
+    private void ResetSettings()
+    {
+        using var form = new ResetSettingsForm(_host.Paths.Root);
+        if (form.ShowDialog() != DialogResult.OK)
+        {
+            return;
+        }
+
+        if (form.ForgetPairing && MessageBox.Show(
+                "Every paired phone will be forgotten and must pair again. Continue?", "PocketPC",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var scope = form.Scope;
+        var forget = form.ForgetPairing;
+        RunInBackground("Resetting settings", () => _host.Safety.ResetAsync(scope, forget, "tray"));
+    }
+
+    private void RestoreBackup()
+    {
+        using var form = new RestoreBackupForm(_host.Backups, _host.Paths.Root);
+        if (form.ShowDialog() != DialogResult.OK || form.Selected is not { } backup)
+        {
+            return;
+        }
+
+        RunInBackground("Restoring settings", async () =>
+        {
+            if (!await _host.Safety.RestoreBackupAsync(backup.Id, "tray"))
+            {
+                _ui.Post(_ => _tray.ShowBalloonTip(5000, "PocketPC", "That backup is gone; nothing was changed.", ToolTipIcon.Warning), null);
+            }
+        });
+    }
+
+    /// <summary>Starts PocketPC again (in safe mode or normally) and ends this one; the new one waits until this one is gone.</summary>
+    private void Restart(bool safeMode)
+    {
+        if (_restarting)
+        {
+            return;
+        }
+
+        try
+        {
+            AppRestart.Start(safeMode);
+        }
+        catch (Exception e)
+        {
+            _host.Log.LogError(e, "Couldn't restart PocketPC");
+            _tray.ShowBalloonTip(5000, "PocketPC", "Couldn't restart PocketPC: " + e.Message, ToolTipIcon.Warning);
+            return;
+        }
+
+        _restarting = true;
+        _keep?.Close();
+        _main?.AllowClose();
+        _main?.Close();
+        ExitThread();
     }
 
     private void Quit()

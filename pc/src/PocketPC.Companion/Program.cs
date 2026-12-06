@@ -130,9 +130,26 @@ internal static class Program
             return;
         }
 
-        // One companion per Windows user; a second launch just shows the running one's window.
+        // "PocketPC.exe --test-safety [file]": the ways out of a lockout, on this Windows: the emergency hotkey is
+        // registered and fires, simulated input never reads as the person's own mouse and keyboard, and simulated
+        // buttons and keys left held are let go of.
+        var testSafety = Array.IndexOf(args, "--test-safety");
+        if (testSafety >= 0)
+        {
+            Diagnostics.TestSafety(testSafety + 1 < args.Length ? args[testSafety + 1] : null);
+            return;
+        }
+
+        // Safe mode: started with --safe-mode, or while Shift is held (also when starting with Windows). Phone input
+        // and the on-screen controller stay off, privacy mode and keep-awake aren't brought back, schedules don't run.
+        var safeModeReason = args.Contains("--safe-mode") ? "started with --safe-mode"
+            : (Control.ModifierKeys & Keys.Shift) != 0 ? "Shift was held while PocketPC started"
+            : null;
+
+        // One companion per Windows user; a second launch just shows the running one's window. A restart (tray menu,
+        // reset, restoring a backup) waits for the old one to finish closing.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\PocketPC.Companion", out var isFirstInstance);
-        if (!isFirstInstance)
+        if (!isFirstInstance && !(args.Contains(AppRestart.Flag) && WaitForPrevious(mutex)))
         {
             SingleInstance.SignalShowWindow();
             return;
@@ -144,7 +161,7 @@ internal static class Program
         CompanionHost host;
         try
         {
-            host = new CompanionHost(CompanionPaths.Default);
+            host = new CompanionHost(CompanionPaths.Default, new StartupOptions(safeModeReason is not null, safeModeReason));
             host.StartAsync().GetAwaiter().GetResult();
         }
         catch (Exception e)
@@ -170,6 +187,45 @@ internal static class Program
         using var context = new TrayContext(host, showWindow: !startHidden);
         Application.Run(context);
         host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    private static bool WaitForPrevious(Mutex mutex)
+    {
+        try
+        {
+            return mutex.WaitOne(AppRestart.WaitForPrevious);
+        }
+        catch (AbandonedMutexException)
+        {
+            return true; // the old one ended without letting go (it crashed while closing): the mutex is ours now
+        }
+    }
+}
+
+/// <summary>Starting PocketPC again: the tray's "Restart in safe mode"/"Restart normally", a reset, restoring a backup.</summary>
+internal static class AppRestart
+{
+    public const string Flag = "--restarted";
+
+    /// <summary>How long the new PocketPC waits for the old one to finish closing.</summary>
+    public static readonly TimeSpan WaitForPrevious = TimeSpan.FromSeconds(30);
+
+    public static void Start(bool safeMode)
+    {
+        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("PocketPC's own path is unknown");
+        var arguments = new List<string> { Flag, "--background" };
+        if (safeMode)
+        {
+            arguments.Add("--safe-mode");
+        }
+
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        Process.Start(start)?.Dispose();
     }
 }
 
@@ -245,7 +301,6 @@ internal static class Diagnostics
 
             backend.SetActive(true);
             var requests = PowerRequests();
-            var hotkey = backend.HotkeyRegistered;
             backend.SetActive(false);
             backend.HideCovers();
 
@@ -259,7 +314,6 @@ internal static class Diagnostics
                 captureBefore = before,
                 captureWithCover = during,
                 hiddenFromCapture = during == before,
-                hotkeyRegistered = hotkey,
                 powerRequestSeen = requests?.Contains("PocketPC privacy mode", StringComparison.Ordinal),
                 powerRequests = requests,
             };
@@ -395,6 +449,144 @@ internal static class Diagnostics
 
         Write(file, report);
     }
+
+    /// <summary>
+    /// The safety net on this Windows: (1) Ctrl+Alt+Shift+P registers and Windows delivers it; (2) Raw Input reads
+    /// simulated input (what Sunshine plays from the phone) as simulated, never as the person's own mouse or keyboard;
+    /// (3) a simulated mouse button and Shift left held are let go of; (4) the emergency release lets go of mouse
+    /// buttons. Uses the back/forward mouse buttons and left Shift, which do nothing on their own. Needs a desktop
+    /// that takes simulated input (<c>inputAvailable</c>); everything is let go of again at the end in any case.
+    /// </summary>
+    public static void TestSafety(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-safety.json");
+        object report;
+        try
+        {
+            // 1. The hotkey. Fails to register when PocketPC already runs (it owns the combination).
+            bool registered, pressSent, hotkeyFired;
+            using (var hotkey = new WindowsEmergencyHotkey())
+            using (var pressed = new ManualResetEventSlim())
+            {
+                hotkey.Pressed += (_, _) => pressed.Set();
+                registered = WaitUntil(() => hotkey.Registered, 2000);
+                pressSent = registered && WindowsEmergencyHotkey.SimulatePress();
+                hotkeyFired = pressSent && pressed.Wait(3000);
+            }
+
+            using var local = new WindowsLocalInput();
+            local.SetWatching(true);
+            var watching = WaitUntil(() => local.Watching, 2000);
+            var realEvents = 0;
+            local.RealInput += (_, _) => Interlocked.Increment(ref realEvents);
+
+            // 2. Simulated movement: seen, and as simulated.
+            var simulatedBefore = local.SimulatedSeen;
+            var realBefore = local.RealSeen;
+            var inputAvailable = SendTestInput(MouseMove(1), MouseMove(-1));
+            var simulatedSeen = WaitUntil(() => local.SimulatedSeen > simulatedBefore, 2000);
+            Thread.Sleep(300);
+            var readAsReal = local.RealSeen - realBefore;
+
+            // 3. A simulated back button and left Shift left held: let go of.
+            SendTestInput(MouseButton(MouseEventFXDown, 1), Key(VkLeftShift, up: false));
+            Thread.Sleep(300);
+            var heldBefore = new { backButton = WindowsLocalInput.IsHeld(VkBack), leftShift = WindowsLocalInput.IsHeld(VkLeftShift) };
+            var quietFor = local.SimulatedHeldQuietFor;
+            var released = local.ReleaseSimulated();
+            Thread.Sleep(300);
+            var heldAfter = new { backButton = WindowsLocalInput.IsHeld(VkBack), leftShift = WindowsLocalInput.IsHeld(VkLeftShift) };
+
+            // 4. The emergency release: a forward button held.
+            SendTestInput(MouseButton(MouseEventFXDown, 2));
+            Thread.Sleep(300);
+            var forwardHeld = WindowsLocalInput.IsHeld(VkForward);
+            var emergencyReleased = local.ReleaseForEmergency();
+            Thread.Sleep(300);
+            var forwardAfter = WindowsLocalInput.IsHeld(VkForward);
+
+            local.SetWatching(false);
+            var stopped = WaitUntil(() => !local.Watching, 2000);
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                hotkey = WindowsEmergencyHotkey.Text,
+                hotkeyRegistered = registered,
+                hotkeyNote = registered ? null : "another program (or a running PocketPC) owns the combination",
+                hotkeyPressSent = pressSent,
+                hotkeyFired,
+                inputAvailable,
+                rawInputWatching = watching,
+                simulatedSeen,
+                simulatedReadAsReal = readAsReal,
+                realInputEvents = realEvents,
+                held = new
+                {
+                    before = heldBefore,
+                    quietForSeconds = quietFor is { } q && q != TimeSpan.MaxValue ? Math.Round(q.TotalSeconds, 1) : (double?)null,
+                    released,
+                    after = heldAfter,
+                },
+                emergency = new { forwardHeld, released = emergencyReleased, forwardAfter },
+                stoppedWatching = stopped,
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+        finally
+        {
+            // Whatever happened above: nothing stays held.
+            SendTestInput(MouseButton(MouseEventFXUp, 1), MouseButton(MouseEventFXUp, 2), Key(VkLeftShift, up: true));
+        }
+
+        Write(file, report);
+    }
+
+    private const uint MouseEventFMove = 0x0001;
+    private const uint MouseEventFXDown = 0x0080;
+    private const uint MouseEventFXUp = 0x0100;
+    private const ushort VkLeftShift = 0xA0;
+    private const int VkBack = 0x05;
+    private const int VkForward = 0x06;
+
+    private static bool WaitUntil(Func<bool> condition, int milliseconds)
+    {
+        var until = Environment.TickCount64 + milliseconds;
+        while (!condition())
+        {
+            if (Environment.TickCount64 > until)
+            {
+                return false;
+            }
+
+            Thread.Sleep(50);
+        }
+
+        return true;
+    }
+
+    private static WindowsEmergencyHotkey.Input MouseMove(int dx) => new()
+    {
+        Type = 0,
+        Union = new WindowsEmergencyHotkey.InputUnion { Mouse = new WindowsEmergencyHotkey.MouseInput { Dx = dx, Flags = MouseEventFMove } },
+    };
+
+    private static WindowsEmergencyHotkey.Input MouseButton(uint flags, uint data) => new()
+    {
+        Type = 0,
+        Union = new WindowsEmergencyHotkey.InputUnion { Mouse = new WindowsEmergencyHotkey.MouseInput { Flags = flags, MouseData = data } },
+    };
+
+    private static WindowsEmergencyHotkey.Input Key(ushort vk, bool up) => new()
+    {
+        Type = 1,
+        Union = new WindowsEmergencyHotkey.InputUnion { Keyboard = new WindowsEmergencyHotkey.KeybdInput { Vk = vk, Flags = up ? 0x2u : 0 } },
+    };
+
+    private static bool SendTestInput(params WindowsEmergencyHotkey.Input[] inputs) =>
+        WindowsEmergencyHotkey.SendInput((uint)inputs.Length, inputs, System.Runtime.InteropServices.Marshal.SizeOf<WindowsEmergencyHotkey.Input>()) == inputs.Length;
 
     public static void TestGamma(string? file)
     {

@@ -15,7 +15,8 @@ namespace PocketPC.Companion;
 /// is destroyed instead of shown: a cover that screenshots can see would break automation.</item>
 /// <item>A <b>power request</b> (display required + system required) so Windows doesn't blank the signal, start the
 /// screensaver or lock screen, or sleep. It shows up in <c>powercfg /requests</c> as "PocketPC privacy mode".</item>
-/// <item>The <b>exit hotkey</b> (Ctrl+Alt+Shift+P), registered only while privacy mode is on.</item>
+/// <item>No hotkey of its own: Ctrl+Alt+Shift+P is the companion's emergency stop (<see cref="WindowsEmergencyHotkey"/>),
+/// registered all the time, which ends privacy mode among everything else.</item>
 /// <item><b>Gamma ramps</b> (software dimming): each monitor's colour lookup table, read and written through GDI
 /// (<c>GetDeviceGammaRamp</c>/<c>SetDeviceGammaRamp</c>). The graphics card applies it on the way to the cable, after
 /// the desktop is composed, so screen capture (Sunshine, OBS, screenshots) still sees the normal desktop. Windows
@@ -27,7 +28,6 @@ namespace PocketPC.Companion;
 internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
 {
     private const string ClassName = "PocketPC.PrivacyCover";
-    private const int HotkeyId = 0x5050;
 
     // Just under fully opaque: looks black, but Chromium-based apps (Chrome, Edge, Electron) don't count a
     // not-quite-opaque layered window as covering them, so they keep drawing and screenshots of them stay live.
@@ -67,14 +67,16 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
         }
     }
 
-    public event EventHandler? ExitHotkeyPressed;
+    /// <summary>Never raised: the emergency hotkey (always registered) ends privacy mode instead.</summary>
+    public event EventHandler? ExitHotkeyPressed
+    {
+        add { }
+        remove { }
+    }
 
     public bool CoverSupported { get; }
 
-    public string ExitHotkey => "Ctrl+Alt+Shift+P";
-
-    /// <summary>Whether the exit hotkey is registered right now (another program may own the combination).</summary>
-    public bool HotkeyRegistered { get; private set; }
+    public string ExitHotkey => WindowsEmergencyHotkey.Text;
 
     public IReadOnlyList<string> ShowCovers(IReadOnlyList<CoverArea> areas)
     {
@@ -127,27 +129,6 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
 
             _active = active;
             SetPowerRequest(active);
-            try
-            {
-                // The hotkey belongs to the cover thread (WM_HOTKEY arrives in its message queue).
-                if (active)
-                {
-                    HotkeyRegistered = Invoke(() => RegisterHotKey(IntPtr.Zero, HotkeyId, ModControl | ModAlt | ModShift | ModNoRepeat, 'P'));
-                    if (!HotkeyRegistered)
-                    {
-                        _logger.LogWarning("Privacy mode: {Hotkey} is used by another program; end privacy mode from the phone or the tray", ExitHotkey);
-                    }
-                }
-                else
-                {
-                    Invoke(() => UnregisterHotKey(IntPtr.Zero, HotkeyId));
-                    HotkeyRegistered = false;
-                }
-            }
-            catch (Exception e)
-            {
-                _logger.LogError(e, "Privacy mode: exit hotkey");
-            }
         }
     }
 
@@ -239,12 +220,6 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
                     action();
                 }
 
-                continue;
-            }
-
-            if (msg.hwnd == IntPtr.Zero && msg.message == WmHotkey && (int)msg.wParam == HotkeyId)
-            {
-                ThreadPool.QueueUserWorkItem(_ => ExitHotkeyPressed?.Invoke(this, EventArgs.Empty));
                 continue;
             }
 
@@ -479,7 +454,6 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
     private const uint WmNcHitTest = 0x0084;
     private const uint WmMouseActivate = 0x0021;
     private const uint WmDpiChanged = 0x02E0;
-    private const uint WmHotkey = 0x0312;
     private const uint WmAppWork = 0x8000 + 17;
     private const uint PmNoRemove = 0;
     private static readonly IntPtr HtTransparent = -1;
@@ -506,10 +480,6 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
     private const uint EventSystemForeground = 0x0003;
     private const uint WinEventOutOfContext = 0;
 
-    private const uint ModAlt = 0x1;
-    private const uint ModControl = 0x2;
-    private const uint ModShift = 0x4;
-    private const uint ModNoRepeat = 0x4000;
 
     private const uint PowerRequestContextVersion = 0;
     private const uint PowerRequestContextSimpleString = 0x1;
@@ -625,12 +595,6 @@ internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventProc proc, uint processId, uint threadId, uint flags);

@@ -73,7 +73,31 @@ internal sealed class SelfCheck
         await Task.Run(() => Safe("Lights", () => Lights(Add), Add), cancellation).ConfigureAwait(false);
         await Task.Run(() => Safe("Monitors", () => Monitors(Add), Add), cancellation).ConfigureAwait(false);
         Safe("Memory", () => Memory(Add), Add);
+        Safe("Safety", () => Safety(Add), Add);
         return results;
+    }
+
+    // ---- Safety ----
+
+    /// <summary>The ways out: the emergency hotkey, safe mode, and what the phone may do.</summary>
+    private void Safety(Action<CheckResult> add)
+    {
+        if (_host is null)
+        {
+            return;
+        }
+
+        add(_host.EmergencyHotkeyRegistered
+            ? new CheckResult("Safety", "Emergency hotkey", CheckOutcome.Pass,
+                $"{WindowsEmergencyHotkey.Text} is ready: it lets go of everything, switches phone input off and brings back the screens and sound.")
+            : new CheckResult("Safety", "Emergency hotkey", CheckOutcome.Fail,
+                $"Another program uses {WindowsEmergencyHotkey.Text}; PocketPC tries again every 30 seconds.",
+                "Close or reconfigure the program that uses it. Until then, use Emergency stop in the tray menu."));
+        var safety = _host.Safety;
+        add(new CheckResult("Safety", "Phone input", CheckOutcome.Info, safety.SafeMode
+            ? "Safe mode: phone input and the on-screen controller are off. Tray menu → Restart normally."
+            : $"Phone input {(safety.PhoneInputEffective ? "on" : "off")}, on-screen controller {(safety.Settings.OverlayAllowed ? "allowed" : "off")}, " +
+                $"your own mouse and keyboard {(safety.Settings.LocalInputWins ? "pause the phone" : "don't pause the phone")}."));
     }
 
     // ---- Sound ----
