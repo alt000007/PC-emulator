@@ -77,6 +77,7 @@ public sealed class PrivacyController : IDisposable
     private ITimer? _watchdog;
     private ITimer? _gammaCheck;
     private ITimer? _firstCheck;
+    private string? _restoreReason;
     private IReadOnlyList<string> _notRestored = [];
     private bool _disposed;
 
@@ -88,7 +89,8 @@ public sealed class PrivacyController : IDisposable
         ILogger? logger = null,
         TimeProvider? time = null,
         IRoomSound? sound = null,
-        IRoomLighting? lighting = null)
+        IRoomLighting? lighting = null,
+        string? restoreOnStart = null)
     {
         _display = display;
         _backend = backend;
@@ -119,7 +121,19 @@ public sealed class PrivacyController : IDisposable
             _lighting.Changed += OnLightingChanged;
         }
 
-        if (_store.Active is not null)
+        if (_store.Active is not null && restoreOnStart is not null)
+        {
+            // Safe mode, or the last run crashed or was killed: start with the screens back. Nothing is applied; the
+            // first monitor scan puts back the values saved when privacy mode was turned on.
+            _restoreReason = restoreOnStart;
+            if (_store.Active.SoundHeld)
+            {
+                _sound?.Release();
+            }
+
+            _logger.LogInformation("Privacy mode was on when PocketPC stopped; restoring the screens ({Reason})", restoreOnStart);
+        }
+        else if (_store.Active is not null)
         {
             // PocketPC (or the PC) restarted while privacy mode was on: you're probably still away. Stay on; the
             // first monitor scan re-applies it, and turning it off restores the values saved back then.
@@ -147,6 +161,10 @@ public sealed class PrivacyController : IDisposable
         Publish();
     }
 
+    /// <summary>
+    /// On while privacy mode is on. Right after a start with <c>restoreOnStart</c> it still reads on until the first
+    /// monitor scan has put the screens back.
+    /// </summary>
     public bool IsOn => _store.Active is not null;
 
     /// <summary>The key combination that ends privacy mode at the PC.</summary>
@@ -929,6 +947,16 @@ public sealed class PrivacyController : IDisposable
         await _gate.WaitAsync();
         try
         {
+            if (_restoreReason is { } reason && _store.Active is not null)
+            {
+                _restoreReason = null;
+                var outcome = await TurnOffAsync(reason);
+                _commands.LogLocal("start", "privacy.off", reason + (outcome.NotRestored.Count == 0
+                    ? "; screens restored"
+                    : "; not restored: " + string.Join(", ", outcome.NotRestored)));
+                return;
+            }
+
             if (_store.Active is not { } session)
             {
                 Publish(); // the monitor list (and what "auto" means for each) may have changed

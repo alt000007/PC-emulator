@@ -42,7 +42,9 @@ public sealed class PowerController : IDisposable
     private string? _lastError;
     private bool _disposed;
 
-    public PowerController(IPowerBackend backend, RemoteControl remote, string settingsPath, ILogger? logger = null, TimeProvider? time = null)
+    /// <param name="restoreKeepAwake">False in safe mode or after a crash: keep-awake starts off whatever it was.</param>
+    public PowerController(
+        IPowerBackend backend, RemoteControl remote, string settingsPath, ILogger? logger = null, TimeProvider? time = null, bool restoreKeepAwake = true)
     {
         _backend = backend;
         _state = remote.State;
@@ -62,8 +64,13 @@ public sealed class PowerController : IDisposable
         // Keep awake was on when PocketPC stopped: carry on (if its timer hasn't run out meanwhile).
         lock (_lock)
         {
-            if (_settings.KeepAwake && _settings.KeepAwakeUntil is { } until && until <= _time.GetUtcNow())
+            if (_settings.KeepAwake && (!restoreKeepAwake || _settings.KeepAwakeUntil is { } until && until <= _time.GetUtcNow()))
             {
+                if (!restoreKeepAwake)
+                {
+                    _logger.LogInformation("Keep awake was on when PocketPC stopped; starting with it off (safe start)");
+                }
+
                 _settings.KeepAwake = false;
                 _settings.KeepAwakeUntil = null;
                 Save();

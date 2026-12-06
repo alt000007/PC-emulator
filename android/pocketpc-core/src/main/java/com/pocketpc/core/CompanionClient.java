@@ -189,7 +189,20 @@ public final class CompanionClient {
      * Close it when the Remote tab leaves the screen.
      */
     public LiveStream openLive() throws IOException, CompanionException {
-        HttpsURLConnection conn = open("GET", "/v1/remote/live");
+        return openLive(false, false);
+    }
+
+    /**
+     * The live connection of a stream in progress: the PC then watches its own mouse and keyboard, so the phone can
+     * pause while someone uses them, and remembers whether the on-screen controller was on if PocketPC stops
+     * unexpectedly. Same events as {@link #openLive()}; an older PC ignores the flags.
+     *
+     * @param streaming the phone is streaming this PC right now
+     * @param overlay   the on-screen controller is shown
+     */
+    public LiveStream openLive(boolean streaming, boolean overlay) throws IOException, CompanionException {
+        String query = streaming ? "stream=1&overlay=" + (overlay ? "1" : "0") : null;
+        HttpsURLConnection conn = open("GET", "/v1/remote/live", query);
         conn.setReadTimeout(LIVE_READ_TIMEOUT_MS);
         conn.setRequestProperty("Accept", "text/event-stream");
         boolean handedOver = false;
@@ -214,10 +227,14 @@ public final class CompanionClient {
     }
 
     private HttpsURLConnection open(String method, String path) throws IOException {
+        return open(method, path, null);
+    }
+
+    private HttpsURLConnection open(String method, String path, String query) throws IOException {
         HttpsURLConnection conn;
         try {
             // URI adds the [] around IPv6 literals.
-            conn = (HttpsURLConnection) new URI("https", null, host, port, path, null, null).toURL().openConnection();
+            conn = (HttpsURLConnection) new URI("https", null, host, port, path, query, null).toURL().openConnection();
         } catch (URISyntaxException e) {
             throw new IOException("Invalid PC address: " + host, e);
         }

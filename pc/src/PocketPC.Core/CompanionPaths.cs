@@ -37,4 +37,25 @@ public sealed class CompanionPaths(string root)
 
     /// <summary>Status panel settings: whether Peek is allowed (off by default).</summary>
     public string Status => Path.Combine(Root, "status.json");
+
+    /// <summary>Phone input and safety: whether phones may control the mouse and keyboard, the on-screen controller, and the auto-restore.</summary>
+    public string Safety => Path.Combine(Root, "safety.json");
+
+    /// <summary>Written while PocketPC runs: tells the next start whether this one ended normally (crash and lockout detection).</summary>
+    public string Session => Path.Combine(Root, "session.json");
+
+    /// <summary>The last few versions of the settings files, one folder each.</summary>
+    public string Backups => Path.Combine(Root, "backups");
+
+    /// <summary>Sunshine clients the emergency stop disabled for a moment; enabled again at the next start if PocketPC stopped meanwhile.</summary>
+    public string SunshineReenable => Path.Combine(Root, "sunshine-reenable.json");
+
+    /// <summary>A reset or restore asked for just before a restart; done before anything is loaded.</summary>
+    public string PendingChange => Path.Combine(Root, "pending-change.json");
+
+    /// <summary>
+    /// The settings files: backed up, restored and reset. Never the pairing keys (devices.json, server-identity.bin),
+    /// the Sunshine login or the logs.
+    /// </summary>
+    public IReadOnlyList<string> SettingsFiles => [Settings, Safety, Privacy, Sound, Power, Presets, Status];
 }

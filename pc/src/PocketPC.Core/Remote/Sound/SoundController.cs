@@ -142,6 +142,28 @@ public sealed class SoundController : IRoomSound, IDisposable
         Schedule();
     }
 
+    /// <summary>
+    /// Switches the volume cap off (emergency stop): while it's on, the PC's own volume keys and mixer are pushed back
+    /// down to it. False when it was already off.
+    /// </summary>
+    public bool LiftCap(string by)
+    {
+        lock (_lock)
+        {
+            if (!_settings.CapEnabled)
+            {
+                return false;
+            }
+
+            _settings.CapEnabled = false;
+            Save();
+        }
+
+        _logger.LogInformation("Volume cap switched off ({By})", by);
+        Schedule();
+        return true;
+    }
+
     public IReadOnlyList<string> Release()
     {
         var notRestored = new List<string>();

@@ -87,6 +87,9 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Locale;
 
+import com.pocketpc.app.StreamSafety;
+import com.pocketpc.core.OverlaySafety;
+
 
 public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
@@ -112,6 +115,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
     private VirtualController virtualController;
+
+    // PocketPC: exit button, idle release, pausing for local input on the PC, on-screen controller safety
+    private StreamSafety streamSafety;
+    private OverlaySafety.Decision overlayDecision = OverlaySafety.Decision.OFF;
 
     private PreferenceConfiguration prefConfig;
     private SharedPreferences tombstonePrefs;
@@ -218,6 +225,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
+
+        // PocketPC: the on-screen controller only appears when it was confirmed, the last stream that showed it
+        // ended normally, and the PC allowed it last time. Decided before the gamepad mask is built.
+        overlayDecision = StreamSafety.decideOverlay(this, getIntent().getStringExtra(EXTRA_PC_UUID));
+        prefConfig.onscreenController = StreamSafety.showsOverlay(overlayDecision);
 
         // Enter landscape unless we're on a square screen
         setPreferredOrientationForCurrentDisplay();
@@ -513,6 +525,62 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             virtualController.show();
         }
 
+        // PocketPC: always-visible exit button and everything that keeps the stream from holding the PC's input
+        streamSafety = new StreamSafety(this, new StreamSafety.Host() {
+            @Override
+            public void disconnect() {
+                finish();
+            }
+
+            @Override
+            public boolean isOverlayShown() {
+                return virtualController != null;
+            }
+
+            @Override
+            public void hideOverlay() {
+                if (virtualController != null) {
+                    virtualController.hide();
+                    virtualController.removeElements();
+                    virtualController = null;
+                    // Centre the on-screen controller's sticks and release its buttons for good, so nothing of it
+                    // stays mixed into controller 0.
+                    controllerHandler.reportOscState(0, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
+                }
+            }
+
+            @Override
+            public boolean isEditingLayout() {
+                return virtualController != null &&
+                        virtualController.getControllerMode() != VirtualController.ControllerMode.Active;
+            }
+
+            @Override
+            public void finishEditingLayout() {
+                if (virtualController != null) {
+                    virtualController.exitConfigurationMode();
+                }
+            }
+
+            @Override
+            public void cancelStreamTouches() {
+                for (TouchContext touchContext : touchContextMap) {
+                    if (touchContext != null) {
+                        touchContext.cancelTouch();
+                    }
+                }
+            }
+        }, conn.getInputGuard(), getIntent().getStringExtra(EXTRA_PC_UUID), host, overlayDecision);
+        streamSafety.attach((FrameLayout) streamView.getParent());
+        if (virtualController != null) {
+            virtualController.setOnModeChangedListener(new VirtualController.OnModeChangedListener() {
+                @Override
+                public void onModeChanged(VirtualController.ControllerMode mode) {
+                    streamSafety.onEditingLayout(mode != VirtualController.ControllerMode.Active);
+                }
+            });
+        }
+
         if (prefConfig.usbDriver) {
             // Start the USB driver
             bindService(new Intent(this, UsbDriverService.class),
@@ -741,6 +809,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+
+        // PocketPC: input only reaches the PC while the stream has the person's attention; losing focus (another
+        // app, the notification shade, a dialog, the screen going off) lets go of everything held.
+        if (streamSafety != null) {
+            streamSafety.onForeground(hasFocus);
+        }
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
@@ -1062,6 +1136,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        // PocketPC: let go of everything held on the PC as soon as the stream leaves the screen.
+        if (streamSafety != null) {
+            streamSafety.onForeground(false);
+        }
+
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -1782,7 +1861,36 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // Returns true if the event was consumed
     // NB: View is only present if called from a view callback
+    // PocketPC: every input event the stream screen receives counts as the person using the phone (idle release).
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity();
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity();
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity();
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     private boolean handleMotionEvent(View view, MotionEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity(); // also captured-pointer events, which skip the dispatch methods above
+        }
+
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!grabbedInput) {
             return false;
@@ -2226,6 +2334,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        // PocketPC: a normal end (no "didn't end normally" next time); held input is released before the
+        // connection goes away.
+        if (streamSafety != null) {
+            streamSafety.onStreamEnded();
+        }
+
         if (connecting || connected) {
             connecting = connected = false;
             updatePipAutoEnter();
@@ -2290,6 +2404,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
+        // PocketPC: the stream dropped; the PC (Sunshine) releases what the phone held when its session ends.
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (streamSafety != null) {
+                    streamSafety.onStreamEnded();
+                }
+            }
+        });
+
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
@@ -2414,6 +2538,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connected = true;
                 connecting = false;
                 updatePipAutoEnter();
+
+                // PocketPC: watchdog, link to PocketPC on the PC, "keep the on-screen controller?"
+                if (streamSafety != null) {
+                    streamSafety.onStreamStarted();
+                }
 
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone

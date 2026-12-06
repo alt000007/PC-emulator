@@ -405,4 +405,33 @@
     <string name="pocketpc_access_test_failed">Didn\'t get through Tailscale (%1$s). Check that Tailscale is connected on this phone too, with the same account as the PC.</string>
     <string name="pocketpc_access_no_address">This phone doesn\'t know the PC\'s Tailscale address yet.</string>
     <string name="pocketpc_access_private_note">No router ports are opened: away from home, the phone reaches the PC only through your private Tailscale network, with the same encryption and pairing as at home.</string>
+
+    <!-- Stream screen: exit button, pauses and the on-screen controller's safety (StreamSafety) -->
+    <string name="pocketpc_stream_exit_button">✕ Exit</string>
+    <string name="pocketpc_stream_exit_description">Disconnect, or turn the on-screen controls off</string>
+    <string name="pocketpc_stream_exit_title">PocketPC</string>
+    <string name="pocketpc_stream_disconnect">Disconnect from the PC</string>
+    <string name="pocketpc_stream_finish_layout">Finish editing the controller layout</string>
+    <string name="pocketpc_stream_overlay_off">Turn off the on-screen controller</string>
+    <string name="pocketpc_stream_release_all">Let go of all keys and buttons</string>
+    <string name="pocketpc_overlay_off_title">On-screen controller is off</string>
+    <string name="pocketpc_overlay_off_unclean">The last stream with the on-screen controller didn\'t end normally (the app was closed or crashed), so it\'s off for safety. Turn it back on in Settings › On-screen controls.</string>
+    <string name="pocketpc_overlay_off_pc">Your PC switched the on-screen controller off (emergency hotkey, safe mode, or PocketPC on the PC stopped unexpectedly). Turn it back on in Settings › On-screen controls.</string>
+    <string name="pocketpc_overlay_off_not_kept">You didn\'t keep it within 15 seconds, so it switched itself off. Turn it on again in Settings › On-screen controls.</string>
+    <string name="pocketpc_overlay_keep_title">Keep the on-screen controller?</string>
+    <plurals name="pocketpc_overlay_keep_message">
+        <item quantity="one">It switches itself off in %1$d second unless you keep it. Nothing reaches the PC until you answer.</item>
+        <item quantity="other">It switches itself off in %1$d seconds unless you keep it. Nothing reaches the PC until you answer.</item>
+    </plurals>
+    <string name="pocketpc_overlay_keep">Keep</string>
+    <string name="pocketpc_overlay_turn_off">Turn off</string>
+    <string name="pocketpc_input_notice_title">Message from your PC</string>
+    <string name="pocketpc_input_paused_local">Paused: someone is using the PC\'s own mouse or keyboard. The phone takes over again when they stop.</string>
+    <string name="pocketpc_input_paused_blocked">Phone control is off on the PC. Turn it on in the PocketPC tray menu (Phone control) or on the Remote tab.</string>
+    <string name="pocketpc_input_paused_safe_mode">The PC started PocketPC in safe mode: phone control is off until it restarts normally.</string>
+    <string name="pocketpc_input_paused_layout">Editing the controller layout: touches don\'t reach the PC. Tap ⚙ until it says the layout is saved, or tap here.</string>
+    <string name="pocketpc_osc_hold_to_edit">Hold ⚙ to edit the on-screen controller\'s layout</string>
+    <string name="pocketpc_osc_editing_move">Editing the layout: drag the buttons to move them. Tap ⚙ for their sizes.</string>
+    <string name="pocketpc_osc_editing_resize">Editing the layout: drag the buttons to resize them. Tap ⚙ to finish.</string>
+    <string name="pocketpc_osc_editing_done">Layout saved; the controller works again.</string>
 </resources>

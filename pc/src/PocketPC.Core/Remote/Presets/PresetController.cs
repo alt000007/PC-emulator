@@ -39,9 +39,12 @@ public sealed class PresetController : IDisposable
     private string? _applying;
     private bool _disposed;
     private Task _scheduled = Task.CompletedTask;
+    private readonly bool _armSchedules;
 
-    public PresetController(RemoteControl remote, string path, ILogger? logger = null, TimeProvider? time = null)
+    /// <param name="armSchedules">False in safe mode: schedules are kept but don't run until PocketPC starts normally.</param>
+    public PresetController(RemoteControl remote, string path, ILogger? logger = null, TimeProvider? time = null, bool armSchedules = true)
     {
+        _armSchedules = armSchedules;
         _state = remote.State;
         _commands = remote.Commands;
         _path = path;
@@ -267,7 +270,7 @@ public sealed class PresetController : IDisposable
         _timer?.Dispose();
         _timer = null;
         _due.Clear();
-        if (_disposed)
+        if (_disposed || !_armSchedules)
         {
             return;
         }

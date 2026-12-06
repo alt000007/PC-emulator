@@ -15,6 +15,8 @@ namespace PocketPC.Core.Remote;
 /// <item><c>event: bye</c> just before the PC ends it: <c>{"reason":"revoked"|"remote_not_allowed"|"shutting_down"}</c></item>
 /// <item>a <c>: ping</c> comment line when nothing happened for a while, so both sides notice a dead connection.</item>
 /// </list>
+/// While a phone streams, its stream opens one too, with <c>?stream=1&amp;overlay=0|1</c>: the safety rules (local
+/// input wins, letting go of held input when it's gone) follow these connections.
 /// </summary>
 public static class LiveStream
 {
@@ -24,7 +26,11 @@ public static class LiveStream
 
     public static async Task RunAsync(HttpContext http, RemoteControl remote, PairedDevice device, string? address, TimeSpan heartbeat)
     {
-        using var subscription = remote.State.Subscribe(device);
+        // "?stream=1&overlay=1": a phone's stream holds this connection open while it streams (its safety link), so
+        // the PC knows a phone is controlling it and whether its on-screen controller is shown.
+        var query = http.Request.Query;
+        var options = new LiveOptions(query["stream"] == "1", query["stream"] == "1" && query["overlay"] == "1");
+        using var subscription = remote.State.Subscribe(device, options);
         var snapshot = remote.State.Snapshot();
         var aborted = http.RequestAborted;
 
@@ -33,7 +39,8 @@ public static class LiveStream
         response.Headers.CacheControl = "no-cache";
         http.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
-        remote.Commands.LogEvent(device, address, "remote.live", "opened");
+        var kind = !options.Streaming ? "remote.live" : options.Overlay ? "remote.live (streaming, on-screen controller)" : "remote.live (streaming)";
+        remote.Commands.LogEvent(device, address, kind, "opened");
         var outcome = "closed by phone";
         try
         {
@@ -81,7 +88,7 @@ public static class LiveStream
             }
         }
 
-        remote.Commands.LogEvent(device, address, "remote.live", outcome);
+        remote.Commands.LogEvent(device, address, kind, outcome);
     }
 
     /// <summary>One SSE event. JSON never contains raw newlines, so it fits on a single <c>data:</c> line.</summary>

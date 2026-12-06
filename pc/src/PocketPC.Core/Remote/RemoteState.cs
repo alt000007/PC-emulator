@@ -33,7 +33,10 @@ public sealed class RemoteStateHub : IDisposable
         _devices.Changed += OnDevicesChanged;
     }
 
-    /// <summary>Raised (on any thread) when a phone opens or closes the Remote tab. Status sampling runs only while <see cref="ListenerCount"/> &gt; 0.</summary>
+    /// <summary>
+    /// Raised (on any thread) when a phone opens or closes the Remote tab or a stream's safety link. Status sampling
+    /// runs only while <see cref="ListenerCount"/> &gt; 0; the safety rules follow <see cref="StreamingCount"/>.
+    /// </summary>
     public event EventHandler? ListenersChanged;
 
     public int ListenerCount
@@ -87,13 +90,38 @@ public sealed class RemoteStateHub : IDisposable
         }
     }
 
+    /// <summary>Live connections of phones that are streaming the PC right now (their stream's safety link).</summary>
+    public int StreamingCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _subscriptions.Count(s => s.Options.Streaming);
+            }
+        }
+    }
+
+    /// <summary>Streaming phones that show their on-screen controller.</summary>
+    public int OverlayCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _subscriptions.Count(s => s.Options.Streaming && s.Options.Overlay);
+            }
+        }
+    }
+
     /// <summary>
     /// Starts a live connection for a phone. Take the snapshot after subscribing, so no change is missed.
-    /// Dispose the subscription when the connection ends.
+    /// Dispose the subscription when the connection ends. <paramref name="options"/> says whether the phone is
+    /// streaming (and showing its on-screen controller); the safety rules follow it.
     /// </summary>
-    public LiveSubscription Subscribe(PairedDevice device)
+    public LiveSubscription Subscribe(PairedDevice device, LiveOptions options = default)
     {
-        var subscription = new LiveSubscription(this, device.Id);
+        var subscription = new LiveSubscription(this, device.Id, options);
         lock (_lock)
         {
             _subscriptions.Add(subscription);
@@ -191,6 +219,11 @@ public sealed class RemoteStateHub : IDisposable
     }
 }
 
+/// <summary>What a live connection is for: the Remote tab (default), or a stream's safety link.</summary>
+/// <param name="Streaming">The phone is streaming the PC (mouse, keyboard and controllers go through Sunshine).</param>
+/// <param name="Overlay">It shows its on-screen controller.</param>
+public readonly record struct LiveOptions(bool Streaming, bool Overlay);
+
 /// <summary>
 /// One phone's live connection. Changes are coalesced per section: if a slider moves ten times while the
 /// connection is busy, the phone gets only the latest value.
@@ -204,13 +237,16 @@ public sealed class LiveSubscription : IDisposable
     private Dictionary<string, JsonElement?> _pending = new(StringComparer.Ordinal);
     private int _disposed;
 
-    internal LiveSubscription(RemoteStateHub hub, string deviceId)
+    internal LiveSubscription(RemoteStateHub hub, string deviceId, LiveOptions options)
     {
         _hub = hub;
         DeviceId = deviceId;
+        Options = options;
     }
 
     public string DeviceId { get; }
+
+    public LiveOptions Options { get; }
 
     /// <summary>Cancelled when the PC ends this connection; <see cref="CloseReason"/> says why.</summary>
     public CancellationToken Closed => _closed.Token;

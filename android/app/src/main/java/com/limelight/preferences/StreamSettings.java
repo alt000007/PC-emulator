@@ -548,6 +548,19 @@ public class StreamSettings extends Activity {
             }
             addNativeFrameRateEntry(maxSupportedFps);
 
+            // PocketPC: turning the on-screen controller on means it must be confirmed (15-second countdown) in the
+            // next stream, or it switches itself off again.
+            Preference onscreenControls = findPreference(com.pocketpc.app.StreamSafety.PREF_OVERLAY);
+            if (onscreenControls != null) {
+                onscreenControls.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(Preference preference, Object newValue) {
+                        com.pocketpc.app.StreamSafety.onOverlaySettingChanged(getActivity(), Boolean.TRUE.equals(newValue));
+                        return true;
+                    }
+                });
+            }
+
             // Android L introduces the drop duplicate behavior of releaseOutputBuffer()
             // that the unlock FPS option relies on to not massively increase latency.
             findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
