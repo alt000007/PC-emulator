@@ -118,6 +118,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // PocketPC: exit button, idle release, pausing for local input on the PC, on-screen controller safety
     private StreamSafety streamSafety;
+    private boolean gamepadDriverWarned;
     private OverlaySafety.Decision overlayDecision = OverlaySafety.Decision.OFF;
 
     private PreferenceConfiguration prefConfig;
@@ -230,6 +231,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // ended normally, and the PC allowed it last time. Decided before the gamepad mask is built.
         overlayDecision = StreamSafety.decideOverlay(this, getIntent().getStringExtra(EXTRA_PC_UUID));
         prefConfig.onscreenController = StreamSafety.showsOverlay(overlayDecision);
+
+        // PocketPC: on mobile data a lighter stream, unless "Save mobile data" is off (Settings → PocketPC).
+        if (com.pocketpc.app.Networks.saverActive(this)) {
+            int bitrate = Math.min(prefConfig.bitrate, com.pocketpc.app.Networks.SAVER_MAX_BITRATE_KBPS);
+            int fps = Math.min(prefConfig.fps, com.pocketpc.app.Networks.SAVER_MAX_FPS);
+            if (bitrate != prefConfig.bitrate || fps != prefConfig.fps) {
+                LimeLog.info("PocketPC: mobile data, stream limited to " + bitrate + " kbps, " + fps + " FPS");
+                prefConfig.bitrate = bitrate;
+                prefConfig.fps = fps;
+                Toast.makeText(this, getString(R.string.pocketpc_stream_saver_toast, bitrate / 1000.0, fps), Toast.LENGTH_LONG).show();
+            }
+        }
 
         // Enter landscape unless we're on a square screen
         setPreferredOrientationForCurrentDisplay();
@@ -568,6 +581,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     if (touchContext != null) {
                         touchContext.cancelTouch();
                     }
+                }
+            }
+
+            @Override
+            public boolean isOverlayMouseMode() {
+                return controllerHandler.isOscMouseMode();
+            }
+
+            @Override
+            public void setOverlayMouseMode(boolean on) {
+                controllerHandler.setOscMouseMode(on);
+            }
+
+            @Override
+            public void onGamepadDriver(String state) {
+                // The PC has no virtual gamepad driver (ViGEmBus): the on-screen controller as a gamepad reaches
+                // nothing there. Say so once per stream and offer mouse mode, which needs no driver.
+                if ("missing".equals(state) && virtualController != null && !gamepadDriverWarned
+                        && !controllerHandler.isOscMouseMode()) {
+                    gamepadDriverWarned = true;
+                    new android.app.AlertDialog.Builder(Game.this)
+                            .setTitle(R.string.pocketpc_stream_no_gamepad_driver_title)
+                            .setMessage(R.string.pocketpc_stream_no_gamepad_driver)
+                            .setPositiveButton(R.string.pocketpc_stream_overlay_mouse, (d, w) -> controllerHandler.setOscMouseMode(true))
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show();
                 }
             }
         }, conn.getInputGuard(), getIntent().getStringExtra(EXTRA_PC_UUID), host, overlayDecision);
@@ -1866,6 +1905,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (streamSafety != null) {
             streamSafety.noteUserActivity();
+            // Fingers resting on the glass (holding the on-screen stick still) are someone using the phone.
+            int action = event.getActionMasked();
+            int fingers;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                fingers = 0;
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                fingers = event.getPointerCount() - 1;
+            } else {
+                fingers = event.getPointerCount();
+            }
+            streamSafety.setFingersOnScreen(fingers);
         }
         return super.dispatchTouchEvent(event);
     }

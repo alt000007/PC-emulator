@@ -4,9 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -51,6 +48,10 @@ import java.util.concurrent.Executors;
  * Each section the app knows how to draw has a {@link RemotePanel}; the others say whether they are
  * coming later or need a newer app. Commands go out one at a time, and a newer command for the same
  * setting replaces one that hasn't been sent yet, so a slow connection never builds up a queue.
+ * <p>
+ * Every request carries the session token from the passkey unlock ({@link Sessions}). When the PC wants the passkey
+ * (no session yet, it expired, or a risky action needs a fresh unlock) the unlock screen opens and the request is sent
+ * again once unlocked; a cancelled unlock sends nothing.
  */
 public class RemoteActivity extends Activity {
     private static final String PREFS = "pocketpc_remote";
@@ -61,6 +62,10 @@ public class RemoteActivity extends Activity {
     private static final int COLOR_WAIT = Color.rgb(210, 150, 0);
     private static final int COLOR_ERROR = Color.rgb(200, 60, 50);
     private static final long SAME_TOAST_GAP_MS = 3000;
+    private static final int REQUEST_UNLOCK = 7201;
+    private static final int REQUEST_FRESH = 7202;
+    /** How often the delay to the PC is measured while connected (an unlogged status request). */
+    private static final long LATENCY_EVERY_MS = 15000;
 
     /** Known sections, in screen order, with their titles. */
     private static final String[] SECTION_KEYS = {"privacy", "presets", "display", "sound", "power", "status", "access", "input"};
@@ -114,6 +119,27 @@ public class RemoteActivity extends Activity {
     private String lastToast;
     private long lastToastAt;
 
+    private TextView network;
+    private Button touchpadButton;
+    private Button unlockButton;
+    /** The unlock screen is open for this screen's PC (don't open it twice). */
+    private boolean unlockShowing;
+    /** The person cancelled the unlock: show the Unlock button instead of opening the screen again by itself. */
+    private boolean unlockDeclined;
+    /** What to do once a fresh unlock (risky action) succeeds. */
+    private Runnable afterFreshUnlock;
+    /** A confirmed risky action, sent as soon as the connection is back (the unlock screen covered this one). */
+    private Runnable whenConnected;
+    private Networks.Meter dataMeter;
+    private long latencyMs = -1;
+    private final Runnable latencyProbe = new Runnable() {
+        @Override
+        public void run() {
+            measureLatency();
+            ui.postDelayed(this, LATENCY_EVERY_MS);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -130,9 +156,25 @@ public class RemoteActivity extends Activity {
         sectionContainer = findViewById(R.id.pocketpcRemoteSections);
         dot.setText("●");
 
+        network = findViewById(R.id.pocketpcRemoteNetwork);
+        touchpadButton = findViewById(R.id.pocketpcRemoteTouchpad);
+        unlockButton = findViewById(R.id.pocketpcRemoteUnlock);
+
         changePc.setOnClickListener(v -> choosePc());
         pairButton.setOnClickListener(v -> startActivity(new Intent(this, PairActivity.class)));
         testButton.setOnClickListener(v -> testConnection());
+        touchpadButton.setOnClickListener(v -> {
+            if (pc != null) {
+                startActivity(TouchpadActivity.intent(this, pc.pcId));
+            }
+        });
+        unlockButton.setOnClickListener(v -> {
+            unlockDeclined = false;
+            if (pc != null) {
+                askToUnlock(pc.pcId);
+            }
+        });
+        findViewById(R.id.pocketpcRemoteLock).setOnClickListener(v -> AppLock.lockNow(this));
 
         buildSections();
         AutoAway.ensureRegistered(this);
@@ -143,7 +185,13 @@ public class RemoteActivity extends Activity {
         super.onStart();
         pc = pickPc();
         showPc();
+        dataMeter = new Networks.Meter();
         if (pc != null) {
+            if (AppLock.isLocked()) {
+                // The lock screen opens over this one; this screen connects again once it is unlocked.
+                showConnection(COLOR_WAIT, getString(R.string.pocketpc_remote_locked));
+                return;
+            }
             connect();
         }
     }
@@ -152,6 +200,31 @@ public class RemoteActivity extends Activity {
     protected void onStop() {
         super.onStop();
         disconnect();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_UNLOCK) {
+            unlockShowing = false;
+            unlockDeclined = resultCode != RESULT_OK;
+            unlockButton.setVisibility(unlockDeclined ? View.VISIBLE : View.GONE);
+            // Unlocked: onStart connected again already (the unlock screen covered this one).
+        } else if (requestCode == REQUEST_FRESH) {
+            Runnable retry = afterFreshUnlock;
+            afterFreshUnlock = null;
+            if (resultCode == RESULT_OK && retry != null) {
+                CompanionClient c = client;
+                if (c != null && pc != null) {
+                    Sessions.apply(c, pc.pcId);
+                    retry.run();
+                } else {
+                    whenConnected = retry; // reconnecting with the new session; sent right after
+                }
+            } else if (retry != null) {
+                toast(getString(R.string.pocketpc_remote_not_confirmed));
+            }
+        }
     }
 
     @Override
@@ -221,6 +294,7 @@ public class RemoteActivity extends Activity {
 
     private void disconnect() {
         generation++;
+        ui.removeCallbacks(latencyProbe);
         LiveStream stream = live;
         if (stream != null) {
             // Closing a TLS socket writes to the network, which Android forbids on the UI thread.
@@ -244,6 +318,7 @@ public class RemoteActivity extends Activity {
     /** Runs on the live thread until the screen is hidden or the PC no longer trusts this phone. */
     private void runLive(int gen, PairedPc target) {
         long backoffMs = 2000;
+        boolean retriedSilently = false;
         while (isCurrent(gen)) {
             long retryInMs = backoffMs;
             // Read again each time: the phone may have learned new addresses for the PC meanwhile.
@@ -251,12 +326,18 @@ public class RemoteActivity extends Activity {
             PairedPc current = stored != null ? stored : target;
             try {
                 CompanionClient c = CompanionClient.connectFirstReachable(
-                        DeviceIdentity.get(), current.hostsToTry(mayBeHome()), current.port, current.serverFingerprint);
+                        DeviceIdentity.get(), current.hostsToTry(Networks.mayBeHome(this)), current.port, current.serverFingerprint);
                 PairedPc preferred = current.withPreferredHost(c.host());
                 if (!preferred.hosts.equals(current.hosts)) {
                     PairedPcStore.save(this, preferred);
                 }
 
+                try {
+                    Sessions.ensure(c, current);
+                } catch (PasskeyStore.NeedsUserException | PasskeyStore.LostException e) {
+                    post(gen, () -> askToUnlock(target.pcId));
+                    return;
+                }
                 LiveStream stream = c.openLive();
                 live = stream;
                 if (!isCurrent(gen)) {
@@ -264,6 +345,7 @@ public class RemoteActivity extends Activity {
                     return;
                 }
                 client = c;
+                retriedSilently = false;
                 final boolean viaTailscale = PairedPc.isTailscaleAddress(c.host());
                 post(gen, () -> onConnected(viaTailscale));
                 backoffMs = 2000;
@@ -284,6 +366,16 @@ public class RemoteActivity extends Activity {
                     post(gen, () -> onNotPaired());
                     return;
                 }
+                if ("locked".equals(byeReason) || "session_expired".equals(byeReason)) {
+                    // The app locked, the session ran out, or the PC reset this phone's passkey: unlock again.
+                    Sessions.forget(target.pcId);
+                    if (!retriedSilently) {
+                        retriedSilently = true;
+                        continue;
+                    }
+                    post(gen, () -> askToUnlock(target.pcId));
+                    return;
+                }
                 if ("remote_not_allowed".equals(byeReason)) {
                     post(gen, () -> showProblem(getString(R.string.pocketpc_remote_not_allowed)));
                     retryInMs = 30000;
@@ -295,6 +387,16 @@ public class RemoteActivity extends Activity {
             } catch (CompanionException e) {
                 if (e.isNotPaired()) {
                     post(gen, () -> onNotPaired());
+                    return;
+                }
+                if (e.needsUnlock() || e.needsPasskey()) {
+                    // The token in memory is no longer good (the PC restarted, or ended an idle session).
+                    Sessions.forget(target.pcId);
+                    if (e.needsUnlock() && !retriedSilently) {
+                        retriedSilently = true;
+                        continue;
+                    }
+                    post(gen, () -> askToUnlock(target.pcId));
                     return;
                 }
                 if (e.isRemoteUnsupported()) {
@@ -344,6 +446,17 @@ public class RemoteActivity extends Activity {
                 ? R.string.pocketpc_remote_connected_tailscale
                 : R.string.pocketpc_remote_connected_home));
         testButton.setEnabled(true);
+        touchpadButton.setEnabled(true);
+        unlockButton.setVisibility(View.GONE);
+        unlockDeclined = false;
+        latencyMs = -1;
+        ui.removeCallbacks(latencyProbe);
+        ui.post(latencyProbe);
+        Runnable confirmed = whenConnected;
+        whenConnected = null;
+        if (confirmed != null) {
+            confirmed.run();
+        }
         connectedAtHome = !viaTailscale;
         connectedViaTailscale = viaTailscale;
         if (connectedAtHome) {
@@ -420,6 +533,81 @@ public class RemoteActivity extends Activity {
         setConnected(false);
     }
 
+    // ---- Passkey ----
+
+    /** This PC needs the passkey: open the unlock screen (once), or show the Unlock button if it was cancelled. */
+    private void askToUnlock(String pcId) {
+        if (AppLock.isLocked()) {
+            showConnection(COLOR_WAIT, getString(R.string.pocketpc_remote_locked));
+            return; // the app's own lock screen is showing; this screen connects again after it
+        }
+        showConnection(COLOR_WAIT, getString(R.string.pocketpc_remote_needs_unlock));
+        testButton.setEnabled(false);
+        setConnected(false);
+        unlockButton.setVisibility(View.VISIBLE);
+        if (unlockShowing || unlockDeclined) {
+            return;
+        }
+        unlockShowing = true;
+        startActivityForResult(UnlockActivity.forPc(this, pcId), REQUEST_UNLOCK);
+    }
+
+    /**
+     * A risky action: the PC wants the passkey right before it (shut down, Peek, turning a safety setting off…).
+     * Opens the unlock screen, which always asks, and runs {@code retry} once confirmed.
+     */
+    private void askFreshUnlock(String risk, Runnable retry) {
+        if (pc == null || afterFreshUnlock != null) {
+            return;
+        }
+        afterFreshUnlock = retry;
+        startActivityForResult(UnlockActivity.fresh(this, pc.pcId, risk), REQUEST_FRESH);
+    }
+
+    /** The delay to the PC, measured with the unlogged status request; also shows the network and data used. */
+    private void measureLatency() {
+        final CompanionClient c = client;
+        final int gen = generation;
+        if (c == null) {
+            return;
+        }
+        new Thread(() -> {
+            long start = SystemClock.elapsedRealtime();
+            boolean ok;
+            try {
+                ok = c.authStatus().sessionValid;
+            } catch (IOException | CompanionException e) {
+                ok = false;
+            }
+            final long ms = SystemClock.elapsedRealtime() - start;
+            final boolean valid = ok;
+            post(gen, () -> {
+                latencyMs = valid ? ms : -1;
+                showNetwork(c.host());
+            });
+        }, "PocketPC-latency").start();
+    }
+
+    private void showNetwork(String host) {
+        if (!connected || host == null) {
+            network.setVisibility(View.GONE);
+            return;
+        }
+        StringBuilder text = new StringBuilder(Networks.describe(this, host));
+        if (latencyMs >= 0) {
+            text.append(" · ").append(getString(R.string.pocketpc_remote_latency, (int) latencyMs));
+        }
+        long used = dataMeter != null ? dataMeter.used() : -1;
+        if (used >= 0) {
+            text.append(" · ").append(getString(R.string.pocketpc_remote_data_used, Networks.formatBytes(used)));
+        }
+        if (Networks.saverActive(this)) {
+            text.append(" · ").append(getString(R.string.pocketpc_remote_saver_on));
+        }
+        network.setText(text);
+        network.setVisibility(View.VISIBLE);
+    }
+
     private void showConnection(int color, String text) {
         dot.setTextColor(color);
         connection.setText(text);
@@ -431,6 +619,9 @@ public class RemoteActivity extends Activity {
         if (!value) {
             connectedAtHome = false;
             connectedViaTailscale = false;
+            touchpadButton.setEnabled(false);
+            network.setVisibility(View.GONE);
+            ui.removeCallbacks(latencyProbe);
         }
         for (RemotePanel panel : panels) {
             if (panel != null) {
@@ -589,34 +780,6 @@ public class RemoteActivity extends Activity {
 
     // ---- Away from home ----
 
-    /**
-     * True when the phone is on Wi-Fi or Ethernet, so it may be home: home addresses are tried first. On mobile data
-     * only, Tailscale is tried first. Tailscale's own VPN network is left out of the question.
-     */
-    private boolean mayBeHome() {
-        try {
-            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-            if (cm == null) {
-                return true;
-            }
-            boolean anyNetwork = false;
-            for (Network network : cm.getAllNetworks()) {
-                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-                if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    continue;
-                }
-                anyNetwork = true;
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-                    return true;
-                }
-            }
-            return !anyNetwork;
-        } catch (RuntimeException e) {
-            return true; // can't tell: home first, as before
-        }
-    }
-
     private void recordTailscaleOk(String pcId) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(KEY_TAILSCALE_OK + pcId, System.currentTimeMillis()).apply();
     }
@@ -638,6 +801,7 @@ public class RemoteActivity extends Activity {
                 try {
                     CompanionClient c = new CompanionClient(DeviceIdentity.get(), host, target.port, target.serverFingerprint);
                     c.setTimeouts(6000, 10000);
+                    Sessions.apply(c, target.pcId);
                     long start = SystemClock.elapsedRealtime();
                     c.remoteCommand("ping", null);
                     long ms = SystemClock.elapsedRealtime() - start;
@@ -723,6 +887,20 @@ public class RemoteActivity extends Activity {
             try {
                 c.remoteCommand(next.action, next.args);
             } catch (CompanionException e) {
+                final PendingCommand failed = next;
+                if (e.needsFreshUnlock()) {
+                    ui.post(() -> askFreshUnlock(e.detail, () -> sendCommand(failed.action, failed.args)));
+                    continue;
+                }
+                if (e.needsUnlock() || e.needsPasskey()) {
+                    ui.post(() -> {
+                        if (pc != null) {
+                            Sessions.forget(pc.pcId);
+                            askToUnlock(pc.pcId);
+                        }
+                    });
+                    continue;
+                }
                 final String message = commandError(next.action, e);
                 ui.post(() -> toast(message));
             } catch (IOException e) {
@@ -749,6 +927,21 @@ public class RemoteActivity extends Activity {
                 final JSONObject answer = result == null ? new JSONObject() : result;
                 post(gen, () -> reply.onResult(answer));
             } catch (CompanionException e) {
+                if (e.needsFreshUnlock()) {
+                    // Peek, shut down…: confirm with the passkey, then ask again (the panel waits for its answer).
+                    post(gen, () -> askFreshUnlock(e.detail, () -> request(action, args, reply)));
+                    return;
+                }
+                if (e.needsUnlock() || e.needsPasskey()) {
+                    post(gen, () -> {
+                        if (pc != null) {
+                            Sessions.forget(pc.pcId);
+                            askToUnlock(pc.pcId);
+                        }
+                        reply.onError(getString(R.string.pocketpc_remote_needs_unlock));
+                    });
+                    return;
+                }
                 final String message = commandError(action, e);
                 post(gen, () -> reply.onError(message));
             } catch (IOException e) {

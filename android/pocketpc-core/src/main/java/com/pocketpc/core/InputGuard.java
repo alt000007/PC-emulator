@@ -22,7 +22,8 @@ import java.util.TreeSet;
  * on-screen controller's sticks, triggers and buttons.</li>
  * <li><b>Idle release.</b> When the person hasn't touched the phone for {@link #getIdleReleaseMillis()} (5 s by
  * default) anything still held is released, and generated movement (a stuck stick moving the mouse) is dropped until
- * they touch it again.</li>
+ * they touch it again. A finger resting on the screen ({@link #setFingersOnScreen}), holding a stick or a button of
+ * the on-screen controller perfectly still, is someone using the phone: it is never idle.</li>
  * <li>Letting go is always allowed: a release (button up, key up, neutral controller, touch up) is never dropped.</li>
  * </ul>
  * Thread-safe. The {@link Sink} is called outside the lock with the raw "let go" packets.
@@ -94,6 +95,7 @@ public final class InputGuard {
     private final Set<String> pauseReasons = new LinkedHashSet<>();
 
     private long lastActivity;
+    private int fingersOnScreen;
     private long idleReleaseMs = DEFAULT_IDLE_RELEASE_MS;
     private boolean idleReleaseControllers;
     private int releaseCount;
@@ -108,6 +110,17 @@ public final class InputGuard {
     /** The person did something on the phone (touch, key, controller). Every input event the app receives counts. */
     public void noteUserActivity() {
         synchronized (lock) {
+            lastActivity = clock.millis();
+        }
+    }
+
+    /**
+     * How many fingers are on the stream screen right now (from every touch event the screen gets, before the stream
+     * or the on-screen controller handles it). A finger held still sends no events, but it is not idle.
+     */
+    public void setFingersOnScreen(int count) {
+        synchronized (lock) {
+            fingersOnScreen = Math.max(0, count);
             lastActivity = clock.millis();
         }
     }
@@ -358,7 +371,7 @@ public final class InputGuard {
     }
 
     private boolean idleLocked() {
-        return clock.millis() - lastActivity >= idleReleaseMs;
+        return fingersOnScreen == 0 && clock.millis() - lastActivity >= idleReleaseMs;
     }
 
     private boolean holdingLocked(boolean includeControllers) {

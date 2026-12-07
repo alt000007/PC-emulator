@@ -193,6 +193,21 @@
             />
 
     </PreferenceCategory>
+    <PreferenceCategory android:title="@string/pocketpc_settings_category"
+        android:key="category_pocketpc">
+        <ListPreference
+            android:key="pocketpc_lock_after"
+            android:title="@string/pocketpc_settings_lock_after"
+            android:summary="@string/pocketpc_settings_lock_after_summary"
+            android:entries="@array/pocketpc_lock_after_names"
+            android:entryValues="@array/pocketpc_lock_after_values"
+            android:defaultValue="300" />
+        <CheckBoxPreference
+            android:key="pocketpc_mobile_saver"
+            android:title="@string/pocketpc_settings_mobile_saver"
+            android:summary="@string/pocketpc_settings_mobile_saver_summary"
+            android:defaultValue="true" />
+    </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_host_settings">
         <CheckBoxPreference
             android:key="checkbox_enable_sops"

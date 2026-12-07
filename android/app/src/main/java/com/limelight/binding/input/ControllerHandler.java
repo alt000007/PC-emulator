@@ -2784,6 +2784,23 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return true;
     }
 
+    /** PocketPC: whether the on-screen controller works as a mouse (left stick = pointer, A = left, B = right click). */
+    public boolean isOscMouseMode() {
+        return defaultContext.mouseEmulationActive;
+    }
+
+    /**
+     * PocketPC: the on-screen controller as a mouse. Moonlight's mouse emulation (normally a long press of Start on a
+     * real gamepad) for the on-screen controller: the stick moves the pointer, A and B click, the D-pad scrolls, all
+     * sent as mouse input, so it works on the desktop and needs no virtual gamepad driver on the PC.
+     */
+    public void setOscMouseMode(boolean on) {
+        if (defaultContext.mouseEmulationActive != on) {
+            defaultContext.mouseEmulationLastInputMap = 0;
+            defaultContext.toggleMouseEmulation();
+        }
+    }
+
     public void reportOscState(int buttonFlags,
                                short leftStickX, short leftStickY,
                                short rightStickX, short rightStickY,

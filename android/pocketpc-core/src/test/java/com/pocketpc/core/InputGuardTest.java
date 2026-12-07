@@ -181,6 +181,30 @@ class InputGuardTest {
     }
 
     @Test
+    void a_finger_held_still_on_the_on_screen_controller_is_not_idle() {
+        // The bug from the last update: holding the stick perfectly still sends no touch events, so after 5 s the
+        // controller was released under the person's thumb and "did nothing" until they moved again.
+        guard.setIdleReleaseControllers(true);
+        guard.setFingersOnScreen(1);
+        assertTrue(guard.controller((short) 0, (short) 1, false));
+        clock.now += 30_000;
+        guard.tick();
+        assertTrue(pc.sent.isEmpty());
+        assertTrue(guard.allowMotion());
+        assertTrue(guard.controller((short) 0, (short) 1, false));
+
+        // The finger lifts (and its lift was lost, or the stick stuck): now the idle time counts again.
+        guard.setFingersOnScreen(0);
+        clock.now += 4_000;
+        guard.tick();
+        assertTrue(pc.sent.isEmpty());
+        clock.now += 1_000;
+        guard.tick();
+        assertEquals(List.of("pad neutral 0"), pc.sent);
+        assertFalse(guard.allowMotion());
+    }
+
+    @Test
     void the_idle_time_follows_the_PC_and_is_clamped() {
         guard.setIdleReleaseMillis(InputPolicy.fromJson(new org.json.JSONObject().put("idleReleaseSeconds", 3)).idleReleaseMillis());
         assertEquals(3_000, guard.getIdleReleaseMillis());

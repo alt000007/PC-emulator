@@ -25,6 +25,9 @@ import org.json.JSONObject;
 public final class TouchpadConnection implements Closeable {
     public static final int SEND_INTERVAL_MS = 8;
     public static final int PING_INTERVAL_MS = 500;
+    /** Data saver (mobile data): movement merged over this long, and a ping this often (the PC waits 2 s). */
+    public static final int SAVER_SEND_INTERVAL_MS = 24;
+    public static final int SAVER_PING_INTERVAL_MS = 1000;
     public static final int READ_TIMEOUT_MS = 5000;
 
     /** Mouse buttons. */
@@ -54,7 +57,11 @@ public final class TouchpadConnection implements Closeable {
         default void onLatency(long millis) {
         }
 
-        /** Debug trace of one event (debug mode only): when the PC received it, when it was done, the result. */
+        /**
+         * Debug trace of one event (debug mode only): {@code i} its number, {@code type}, {@code rx} and {@code done}
+         * when the PC received and finished it (the PC's clock, ms), {@code result} ({@code ok}, or why not), the
+         * {@code window} under the pointer, and {@code roundTripMs} from the phone queuing it to this answer.
+         */
         default void onTrace(JSONObject trace) {
         }
 
@@ -77,6 +84,8 @@ public final class TouchpadConnection implements Closeable {
     private final Object lock = new Object();
     private final ArrayDeque<String> queue = new ArrayDeque<>();
     private final Set<Button> held = EnumSet.noneOf(Button.class);
+    /** Debug mode: when each numbered message was queued here (nanoTime), until the PC's trace for it comes back. */
+    private final java.util.Map<Long, Long> traceQueued = new java.util.HashMap<>();
     private final Thread reader;
     private final Thread writer;
     private int pendingDx;
@@ -85,6 +94,8 @@ public final class TouchpadConnection implements Closeable {
     private long pingSentAt;
     private long lastPingId = -1;
     private volatile boolean closing;
+    private volatile int sendIntervalMs = SEND_INTERVAL_MS;
+    private volatile int pingIntervalMs = PING_INTERVAL_MS;
     private volatile long latencyMs = -1;
     private volatile boolean reaching;
     private volatile String blockedReason;
@@ -130,6 +141,16 @@ public final class TouchpadConnection implements Closeable {
 
     public boolean isOpen() {
         return !closing && !socket.isClosed();
+    }
+
+    /**
+     * Data saver (on mobile data): pointer movement is merged over {@link #SAVER_SEND_INTERVAL_MS} instead of
+     * {@link #SEND_INTERVAL_MS} and the ping goes every {@link #SAVER_PING_INTERVAL_MS}, about a third of the
+     * messages for the same movement. Clicks and keys still go right away.
+     */
+    public void setDataSaver(boolean on) {
+        sendIntervalMs = on ? SAVER_SEND_INTERVAL_MS : SEND_INTERVAL_MS;
+        pingIntervalMs = on ? SAVER_PING_INTERVAL_MS : PING_INTERVAL_MS;
     }
 
     /** Moves the pointer by pixels on the PC (already scaled by the phone's speed and acceleration). */
@@ -197,7 +218,10 @@ public final class TouchpadConnection implements Closeable {
         enqueue(new JSONObject().put("t", "release"));
     }
 
-    /** Lets go of held buttons, then closes. The PC lets go of everything too when the connection ends. */
+    /**
+     * Sends what's still queued and lets go of held buttons, then closes (it writes to the network, so not on Android's
+     * UI thread). The PC lets go of everything too when the connection ends.
+     */
     @Override
     public void close() {
         if (closing) {
@@ -209,8 +233,8 @@ public final class TouchpadConnection implements Closeable {
         }
         if (anyHeld) {
             releaseAll();
-            flushNow();
         }
+        flushNow(); // what's still queued (a click, a let-go) goes out before the connection closes
         closing = true;
         synchronized (lock) {
             lock.notifyAll();
@@ -229,10 +253,11 @@ public final class TouchpadConnection implements Closeable {
 
     private void enqueue(JSONObject message) {
         synchronized (lock) {
+            flushMoveLocked();
             if (debug) {
                 message.put("i", ++sequence);
+                noteQueuedLocked(sequence);
             }
-            flushMoveLocked();
             queue.add(message.toString());
             lock.notifyAll();
         }
@@ -243,11 +268,19 @@ public final class TouchpadConnection implements Closeable {
             JSONObject move = new JSONObject().put("t", "move").put("dx", pendingDx).put("dy", pendingDy);
             if (debug) {
                 move.put("i", ++sequence);
+                noteQueuedLocked(sequence);
             }
             queue.add(move.toString());
             pendingDx = 0;
             pendingDy = 0;
         }
+    }
+
+    private void noteQueuedLocked(long id) {
+        if (traceQueued.size() > 500) {
+            traceQueued.clear(); // the PC stopped tracing (it never should): don't grow forever
+        }
+        traceQueued.put(id, System.nanoTime());
     }
 
     /** Sends what's queued right away, on the calling thread (closing). */
@@ -293,7 +326,7 @@ public final class TouchpadConnection implements Closeable {
                     queue.clear();
                 }
                 if (ping != null) {
-                    nextPing = now + PING_INTERVAL_MS * 1_000_000L;
+                    nextPing = now + pingIntervalMs * 1_000_000L;
                     socket.sendText(ping);
                 }
                 for (String message : batch) {
@@ -301,7 +334,7 @@ public final class TouchpadConnection implements Closeable {
                 }
                 batch.clear();
                 // A short pause merges the movement of the next few touch events into one message.
-                Thread.sleep(SEND_INTERVAL_MS);
+                Thread.sleep(sendIntervalMs);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -355,6 +388,14 @@ public final class TouchpadConnection implements Closeable {
                         status(message);
                         break;
                     case "trace":
+                        Long queuedAt;
+                        synchronized (lock) {
+                            queuedAt = traceQueued.remove(message.optLong("i", -1));
+                        }
+                        if (queuedAt != null) {
+                            // From the phone queuing it to the PC's answer arriving: the whole trip, both ways.
+                            message.put("roundTripMs", (System.nanoTime() - queuedAt) / 1_000_000L);
+                        }
                         listener.onTrace(message);
                         break;
                     case "error":

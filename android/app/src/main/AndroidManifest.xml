@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- PocketPC passkey lock: the phone's fingerprint or face (the screen lock needs no permission) -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- PocketPC auto-Away (off by default): listen for network changes again after a restart -->
@@ -56,6 +58,7 @@
         android:required="false"/>
 
     <application
+        android:name="com.pocketpc.app.PocketPcApplication"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/backup_rules_s"
@@ -215,6 +218,22 @@
             android:launchMode="singleTop"
             android:label="@string/pocketpc_remote_title"
             android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
+        <!-- PocketPC: the passkey lock (the app, a PC session, a risky action, setting the passkey up) -->
+        <activity
+            android:name="com.pocketpc.app.UnlockActivity"
+            android:exported="false"
+            android:label="@string/pocketpc_unlock_app_title"
+            android:resizeableActivity="true"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
+        <!-- PocketPC: the touchpad (the phone as the PC's mouse and keyboard, through PocketPC on the PC) -->
+        <activity
+            android:name="com.pocketpc.app.TouchpadActivity"
+            android:exported="false"
+            android:label="@string/pocketpc_touchpad_title"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize|stateHidden"
             android:enableOnBackInvokedCallback="true"
             android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
         <!-- PocketPC auto-Away: network changes (this app's own PendingIntent), restarts, the delayed check -->

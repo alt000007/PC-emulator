@@ -1,0 +1,949 @@
+package com.pocketpc.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.ToggleButton;
+
+import com.limelight.LimeLog;
+import com.limelight.R;
+import com.limelight.utils.UiHelper;
+import com.pocketpc.core.CompanionClient;
+import com.pocketpc.core.CompanionException;
+import com.pocketpc.core.PairedPc;
+import com.pocketpc.core.TouchpadConnection;
+import com.pocketpc.core.TouchpadGestures;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * The touchpad: the phone as the PC's mouse and keyboard, through PocketPC on the PC (not the stream). Works on the
+ * home network and through Tailscale, like the Remote tab.
+ * <p>
+ * The top line is the live indicator the PC keeps up to date: connected, input reaching the PC, or blocked and why
+ * (an administrator window, a Windows security screen, someone using the PC's own mouse, phone input switched off,
+ * safe mode). Opening the touchpad is a risky action: the PC wants a recent passkey unlock first.
+ * <p>
+ * Nothing stays pressed: leaving the screen, losing the connection or a block lets go of every button, here and on the
+ * PC (which also lets go by itself when it stops hearing from the phone).
+ */
+public class TouchpadActivity extends Activity {
+    private static final String EXTRA_PC = "pocketpc.touchpad.pc";
+    private static final String PREFS = "pocketpc_touchpad";
+    private static final String KEY_SPEED = "speed";
+    private static final String KEY_ACCELERATION = "acceleration";
+    private static final String KEY_ABSOLUTE = "absolute";
+    private static final String KEY_LONG_PRESS = "long_press_right_click";
+    private static final String KEY_REVERSE_SCROLL = "reverse_scroll";
+    private static final String KEY_DEBUG = "debug_trace";
+    private static final int REQUEST_UNLOCK = 7401;
+    private static final int REQUEST_FRESH = 7402;
+    private static final int COLOR_OK = Color.rgb(46, 160, 67);
+    private static final int COLOR_WAIT = Color.rgb(210, 150, 0);
+    private static final int COLOR_ERROR = Color.rgb(200, 60, 50);
+    private static final int TRACE_LINES = 8;
+
+    /** Shortcut buttons: label, then the PC's key name ({@code null}: explain Ctrl+Alt+Del instead). */
+    private static final String[][] SHORTCUTS = {
+            {"Esc", "esc"}, {"Enter", "enter"}, {"Tab", "tab"}, {"Alt+Tab", "alt+tab"}, {"Win", "win"},
+            {"Ctrl+C", "ctrl+c"}, {"Ctrl+V", "ctrl+v"}, {"Ctrl+X", "ctrl+x"}, {"Ctrl+Z", "ctrl+z"}, {"Ctrl+A", "ctrl+a"},
+            {"⌫", "backspace"}, {"Del", "delete"}, {"←", "left"}, {"→", "right"}, {"↑", "up"}, {"↓", "down"},
+            {"Win+D", "win+d"}, {"Alt+F4", "alt+f4"}, {"Ctrl+Shift+Esc", "ctrl+shift+esc"}, {"Ctrl+Alt+Del", null},
+    };
+
+    public static Intent intent(Context context, String pcId) {
+        return new Intent(context, TouchpadActivity.class).putExtra(EXTRA_PC, pcId);
+    }
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final TouchpadGestures.Settings settings = new TouchpadGestures.Settings();
+    private final ArrayDeque<String> traceLines = new ArrayDeque<>();
+    private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT);
+    private TouchpadGestures gestures;
+    private boolean debug;
+
+    /** Bumped whenever the connection should stop (screen hidden, settings changed); stale threads check it. */
+    private volatile int generation;
+    private volatile TouchpadConnection touchpad;
+    private volatile CompanionClient client;
+    private Thread connectThread;
+
+    private PairedPc pc;
+    private String host;
+    private boolean elevated;
+    private boolean unlockShowing;
+    private boolean unlockDeclined;
+    private boolean freshShowing;
+    /** The person cancelled the passkey confirmation for the touchpad: show a button instead of asking again. */
+    private boolean freshDeclined;
+    /** A risky command (run as administrator) to send once the passkey confirmed it. */
+    private Runnable afterFresh;
+    private Runnable whenConnected;
+    private boolean holdChanging;
+    private boolean keyboardOpen;
+    private Networks.Meter dataMeter;
+
+    private TextView dot;
+    private TextView status;
+    private TextView network;
+    private Button fix;
+    private TouchpadView pad;
+    private ToggleButton hold;
+    private TextView trace;
+
+    private final Runnable networkRefresh = new Runnable() {
+        @Override
+        public void run() {
+            showNetwork();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    /** The gesture engine's output: straight to the open connection (dropped while there is none). */
+    private final TouchpadGestures.Output output = new TouchpadGestures.Output() {
+        @Override
+        public void move(int dx, int dy) {
+            TouchpadConnection t = touchpad;
+            if (t != null) {
+                t.move(dx, dy);
+            }
+        }
+
+        @Override
+        public void moveTo(double x, double y) {
+            TouchpadConnection t = touchpad;
+            if (t != null) {
+                t.moveTo(x, y);
+            }
+        }
+
+        @Override
+        public void click(TouchpadConnection.Button button, int count) {
+            TouchpadConnection t = touchpad;
+            if (t != null) {
+                t.click(button, count);
+            }
+            traceLocal("click " + button.name().toLowerCase(Locale.ROOT) + (count > 1 ? " ×" + count : ""));
+        }
+
+        @Override
+        public void button(TouchpadConnection.Button button, boolean down) {
+            TouchpadConnection t = touchpad;
+            if (t != null) {
+                t.button(button, down);
+            }
+            traceLocal(button.name().toLowerCase(Locale.ROOT) + (down ? " down" : " up"));
+        }
+
+        @Override
+        public void scroll(int vertical, int horizontal) {
+            TouchpadConnection t = touchpad;
+            if (t != null) {
+                t.scroll(vertical, horizontal);
+            }
+        }
+
+        @Override
+        public void feedback() {
+            pad.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+
+        @Override
+        public void holdChanged(boolean held) {
+            setHoldChecked(held);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        UiHelper.setLocale(this);
+        setContentView(R.layout.activity_pocketpc_touchpad);
+        UiHelper.notifyNewRootView(this);
+
+        dot = findViewById(R.id.pocketpcTouchpadDot);
+        status = findViewById(R.id.pocketpcTouchpadStatus);
+        network = findViewById(R.id.pocketpcTouchpadNetwork);
+        fix = findViewById(R.id.pocketpcTouchpadFix);
+        pad = findViewById(R.id.pocketpcTouchpadPad);
+        hold = findViewById(R.id.pocketpcTouchpadHold);
+        trace = findViewById(R.id.pocketpcTouchpadTrace);
+
+        loadSettings();
+        gestures = new TouchpadGestures(output, settings, getResources().getDisplayMetrics().density);
+        pad.setGestures(gestures);
+        pad.setKeys(new TouchpadView.Keys() {
+            @Override
+            public void text(String text) {
+                TouchpadConnection t = touchpad;
+                if (t != null) {
+                    t.text(text);
+                }
+                traceLocal("type " + text.length() + " character(s)");
+            }
+
+            @Override
+            public void key(String name) {
+                sendKey(name);
+            }
+        });
+        pad.setTouchListener((what, uptime) -> {
+            if (debug) {
+                long wall = System.currentTimeMillis() - (SystemClock.uptimeMillis() - uptime);
+                addTrace(clock.format(new Date(wall)) + " touch " + what);
+            }
+        });
+
+        bindMouseButton(findViewById(R.id.pocketpcTouchpadLeft), TouchpadConnection.Button.LEFT);
+        bindMouseButton(findViewById(R.id.pocketpcTouchpadMiddle), TouchpadConnection.Button.MIDDLE);
+        bindMouseButton(findViewById(R.id.pocketpcTouchpadRight), TouchpadConnection.Button.RIGHT);
+        hold.setOnCheckedChangeListener((button, checked) -> {
+            if (!holdChanging) {
+                gestures.setHold(checked);
+            }
+        });
+        findViewById(R.id.pocketpcTouchpadKeyboard).setOnClickListener(v -> toggleKeyboard());
+        findViewById(R.id.pocketpcTouchpadSettings).setOnClickListener(v -> showSettings());
+        buildShortcuts();
+        trace.setVisibility(debug ? View.VISIBLE : View.GONE);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        String pcId = getIntent().getStringExtra(EXTRA_PC);
+        pc = pcId != null ? PairedPcStore.findById(this, pcId) : null;
+        if (pc == null) {
+            finish();
+            return;
+        }
+        setTitle(getString(R.string.pocketpc_touchpad_title_pc, pc.name));
+        dataMeter = new Networks.Meter();
+        setControlsEnabled(false);
+        if (AppLock.isLocked()) {
+            showState(COLOR_WAIT, getString(R.string.pocketpc_remote_locked), null, null);
+            return; // the app's lock screen opens over this one; this screen connects once it's unlocked
+        }
+        connect();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        disconnect();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_UNLOCK) {
+            unlockShowing = false;
+            unlockDeclined = resultCode != RESULT_OK;
+        } else if (requestCode == REQUEST_FRESH) {
+            freshShowing = false;
+            Runnable retry = afterFresh;
+            afterFresh = null;
+            if (resultCode == RESULT_OK) {
+                freshDeclined = false;
+                // The unlock screen covered this one, so the touchpad is reconnecting; send right after.
+                whenConnected = retry;
+            } else if (retry == null) {
+                freshDeclined = true; // the touchpad itself wasn't confirmed: nothing is sent to the PC
+            } else {
+                Toast.makeText(this, R.string.pocketpc_remote_not_confirmed, Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    // ---- Connection ----
+
+    private void connect() {
+        final int gen = ++generation;
+        final PairedPc target = pc;
+        showState(COLOR_WAIT, getString(R.string.pocketpc_remote_connecting, target.name), null, null);
+        pad.setHint(getString(R.string.pocketpc_touchpad_hint_connecting));
+        connectThread = new Thread(() -> runConnection(gen, target), "PocketPC-touchpad-connect");
+        connectThread.start();
+    }
+
+    private void disconnect() {
+        generation++;
+        ui.removeCallbacks(networkRefresh);
+        gestures.reset(); // a waiting click is sent and held buttons are let go, before the connection closes
+        TouchpadConnection t = touchpad;
+        touchpad = null;
+        if (t != null) {
+            // Closing sends what's queued and writes to the network, which Android forbids on the UI thread.
+            new Thread(t::close, "PocketPC-touchpad-close").start();
+        }
+        if (connectThread != null) {
+            connectThread.interrupt();
+            connectThread = null;
+        }
+        client = null;
+        hideKeyboard();
+        setControlsEnabled(false);
+    }
+
+    private boolean isCurrent(int gen) {
+        return gen == generation;
+    }
+
+    /** Waits for one touchpad connection to end. */
+    private static final class Ended {
+        private boolean ended;
+        private String reason;
+
+        synchronized void signal(String why) {
+            ended = true;
+            reason = why;
+            notifyAll();
+        }
+
+        synchronized String await() throws InterruptedException {
+            while (!ended) {
+                wait();
+            }
+            return reason;
+        }
+    }
+
+    /** Runs on its own thread until the screen is hidden, or the PC needs something from the person. */
+    private void runConnection(int gen, PairedPc target) {
+        long backoffMs = 1000;
+        boolean retriedSilently = false;
+        while (isCurrent(gen)) {
+            long retryInMs = backoffMs;
+            PairedPc stored = PairedPcStore.findById(this, target.pcId);
+            PairedPc current = stored != null ? stored : target;
+            try {
+                CompanionClient c = CompanionClient.connectFirstReachable(
+                        DeviceIdentity.get(), current.hostsToTry(Networks.mayBeHome(this)), current.port, current.serverFingerprint);
+                PairedPc preferred = current.withPreferredHost(c.host());
+                if (!preferred.hosts.equals(current.hosts)) {
+                    PairedPcStore.save(this, preferred);
+                }
+                try {
+                    Sessions.ensure(c, current);
+                } catch (PasskeyStore.NeedsUserException | PasskeyStore.LostException e) {
+                    post(gen, this::askToUnlock);
+                    return;
+                }
+
+                Ended ended = new Ended();
+                TouchpadConnection t = c.openTouchpad(listener(gen, ended), debug);
+                if (!isCurrent(gen)) {
+                    t.close();
+                    return;
+                }
+                t.setDataSaver(Networks.saverActive(this));
+                client = c;
+                touchpad = t;
+                retriedSilently = false;
+                backoffMs = 1000;
+                final String connectedHost = c.host();
+                post(gen, () -> onConnected(connectedHost));
+
+                String reason = ended.await();
+                touchpad = null;
+                if (!isCurrent(gen)) {
+                    return;
+                }
+                post(gen, this::onConnectionEnded);
+                if ("session_expired".equals(reason)) {
+                    // The app locked, the session ran out, or the PC reset this phone's passkey.
+                    Sessions.forget(target.pcId);
+                    if (!retriedSilently) {
+                        retriedSilently = true;
+                        continue;
+                    }
+                    post(gen, this::askToUnlock);
+                    return;
+                }
+                LimeLog.info("PocketPC touchpad: connection to " + target.name + " ended: " + reason);
+                post(gen, () -> showState(COLOR_WAIT, getString(R.string.pocketpc_touchpad_reconnecting, target.name), null, null));
+                retryInMs = 500;
+            } catch (CompanionException e) {
+                if (e.isNotPaired()) {
+                    post(gen, () -> showState(COLOR_ERROR, getString(R.string.pocketpc_error_not_paired), null, null));
+                    return;
+                }
+                if (e.needsFreshUnlock()) {
+                    final String risk = e.detail;
+                    post(gen, () -> askFreshUnlock(risk, null));
+                    return;
+                }
+                if (e.needsUnlock() || e.needsPasskey()) {
+                    Sessions.forget(target.pcId);
+                    if (e.needsUnlock() && !retriedSilently) {
+                        retriedSilently = true;
+                        continue;
+                    }
+                    post(gen, this::askToUnlock);
+                    return;
+                }
+                if (e.isRemoteNotAllowed()) {
+                    post(gen, () -> showState(COLOR_ERROR, getString(R.string.pocketpc_remote_not_allowed), null, null));
+                    retryInMs = 30000;
+                } else if ("not_supported".equals(e.error) || e.isRemoteUnsupported()) {
+                    post(gen, () -> showState(COLOR_ERROR, getString(R.string.pocketpc_touchpad_update_pc, target.name), null, null));
+                    return;
+                } else {
+                    post(gen, () -> showState(COLOR_ERROR, getString(R.string.pocketpc_remote_error, e.error), null, null));
+                }
+            } catch (IOException e) {
+                if (!isCurrent(gen)) {
+                    return;
+                }
+                LimeLog.info("PocketPC touchpad: can't reach " + target.name + ": " + e.getMessage());
+                post(gen, () -> showState(COLOR_ERROR, getString(R.string.pocketpc_remote_unreachable, target.name), null, null));
+            } catch (GeneralSecurityException e) {
+                post(gen, () -> showState(COLOR_ERROR, getString(R.string.pocketpc_error_keystore, e.getMessage()), null, null));
+                return;
+            } catch (InterruptedException e) {
+                return; // the screen was hidden
+            } finally {
+                touchpad = null;
+                client = null;
+            }
+
+            try {
+                Thread.sleep(retryInMs);
+            } catch (InterruptedException e) {
+                return;
+            }
+            backoffMs = Math.min(backoffMs * 2, 15000);
+        }
+    }
+
+    private TouchpadConnection.Listener listener(int gen, Ended ended) {
+        return new TouchpadConnection.Listener() {
+            @Override
+            public void onHello(int screenWidth, int screenHeight, boolean pcElevated) {
+                post(gen, () -> elevated = pcElevated);
+            }
+
+            @Override
+            public void onStatus(boolean reaching, String reason, String window, long injected) {
+                post(gen, () -> showInputState(reaching, reason, window));
+            }
+
+            @Override
+            public void onTrace(JSONObject message) {
+                post(gen, () -> addPcTrace(message));
+            }
+
+            @Override
+            public void onError(String error, String detail) {
+                post(gen, () -> onPcError(error, detail));
+            }
+
+            @Override
+            public void onReleased(String why) {
+                post(gen, () -> onPcReleased(why));
+            }
+
+            @Override
+            public void onClosed(String reason) {
+                ended.signal(reason);
+            }
+        };
+    }
+
+    /** Runs on the UI thread, unless the connection it belongs to was replaced or stopped meanwhile. */
+    private void post(int gen, Runnable action) {
+        ui.post(() -> {
+            if (isCurrent(gen) && !isFinishing()) {
+                action.run();
+            }
+        });
+    }
+
+    private void onConnected(String connectedHost) {
+        host = connectedHost;
+        unlockDeclined = false;
+        freshDeclined = false;
+        setControlsEnabled(true);
+        showState(COLOR_WAIT, getString(R.string.pocketpc_touchpad_connected_waiting), null, null);
+        pad.setHint(getString(settings.absolute ? R.string.pocketpc_touchpad_hint_absolute : R.string.pocketpc_touchpad_hint));
+        ui.removeCallbacks(networkRefresh);
+        ui.post(networkRefresh);
+        Runnable confirmed = whenConnected;
+        whenConnected = null;
+        if (confirmed != null) {
+            confirmed.run();
+        }
+    }
+
+    private void onConnectionEnded() {
+        gestures.reset(); // the PC let go of everything when the connection ended; nothing is held here either
+        setControlsEnabled(false);
+        ui.removeCallbacks(networkRefresh);
+        network.setVisibility(View.GONE);
+    }
+
+    // ---- What the PC says ----
+
+    /** The live indicator: input reaching the PC, or blocked and why. */
+    private void showInputState(boolean reaching, String reason, String window) {
+        if (reaching) {
+            showState(COLOR_OK, getString(R.string.pocketpc_touchpad_reaching), null, null);
+            pad.setHint(getString(settings.absolute ? R.string.pocketpc_touchpad_hint_absolute : R.string.pocketpc_touchpad_hint));
+            return;
+        }
+        // The PC let go of whatever it held for this phone: keep this side in step (no button stays "down" here).
+        gestures.reset();
+        String text;
+        int color = COLOR_ERROR;
+        String fixLabel = null;
+        Runnable fixAction = null;
+        if ("admin_window".equals(reason)) {
+            text = getString(R.string.pocketpc_touchpad_blocked_admin,
+                    window != null && !window.isEmpty() ? window : getString(R.string.pocketpc_touchpad_window_unknown));
+            if (!elevated) {
+                fixLabel = getString(R.string.pocketpc_touchpad_admin_offer);
+                fixAction = this::offerAdminMode;
+            }
+        } else if ("secure_desktop".equals(reason)) {
+            text = getString(R.string.pocketpc_touchpad_blocked_secure);
+        } else if ("local_input".equals(reason)) {
+            text = getString(R.string.pocketpc_touchpad_blocked_local);
+            color = COLOR_WAIT;
+        } else if ("phone_input_off".equals(reason)) {
+            text = getString(R.string.pocketpc_touchpad_blocked_off);
+        } else if ("safe_mode".equals(reason)) {
+            text = getString(R.string.pocketpc_touchpad_blocked_safe_mode);
+        } else {
+            text = getString(R.string.pocketpc_touchpad_blocked_other, reason != null ? reason : "?");
+        }
+        showState(color, text, fixLabel, fixAction);
+        pad.setHint(text);
+    }
+
+    private void onPcError(String error, String detail) {
+        if ("ctrl_alt_del".equals(error)) {
+            explainCtrlAltDel();
+            return;
+        }
+        String text = detail != null && !detail.isEmpty() ? error + ": " + detail : error;
+        addTrace("PC refused: " + text);
+        Toast.makeText(this, getString(R.string.pocketpc_touchpad_pc_refused, text), Toast.LENGTH_SHORT).show();
+    }
+
+    private void onPcReleased(String why) {
+        gestures.reset();
+        addTrace("PC let go of held buttons: " + why);
+        Toast.makeText(this, R.string.pocketpc_touchpad_released, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---- Passkey ----
+
+    private void askToUnlock() {
+        setControlsEnabled(false);
+        if (AppLock.isLocked()) {
+            showState(COLOR_WAIT, getString(R.string.pocketpc_remote_locked), null, null);
+            return;
+        }
+        showState(COLOR_WAIT, getString(R.string.pocketpc_touchpad_needs_unlock), getString(R.string.pocketpc_unlock_button), () -> {
+            unlockDeclined = false;
+            askToUnlock();
+        });
+        pad.setHint(getString(R.string.pocketpc_touchpad_needs_unlock));
+        if (unlockShowing || unlockDeclined) {
+            return;
+        }
+        unlockShowing = true;
+        startActivityForResult(UnlockActivity.forPc(this, pc.pcId), REQUEST_UNLOCK);
+    }
+
+    /**
+     * The PC wants the passkey right before a risky action: the touchpad itself ({@code retry} null), or running as
+     * administrator. A cancelled confirmation sends nothing.
+     */
+    private void askFreshUnlock(String risk, Runnable retry) {
+        setControlsEnabled(touchpad != null);
+        if (retry == null) {
+            showState(COLOR_WAIT, getString(R.string.pocketpc_touchpad_needs_confirm),
+                    getString(R.string.pocketpc_touchpad_confirm), () -> {
+                        freshDeclined = false;
+                        askFreshUnlock(risk, null);
+                    });
+            pad.setHint(getString(R.string.pocketpc_touchpad_needs_confirm));
+            if (freshDeclined) {
+                return;
+            }
+        }
+        if (freshShowing) {
+            return;
+        }
+        freshShowing = true;
+        afterFresh = retry;
+        startActivityForResult(UnlockActivity.fresh(this, pc.pcId, risk), REQUEST_FRESH);
+    }
+
+    // ---- Run as administrator ----
+
+    private void offerAdminMode() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.pocketpc_touchpad_admin_title)
+                .setMessage(R.string.pocketpc_touchpad_admin_message)
+                .setPositiveButton(R.string.pocketpc_touchpad_admin_go, (d, which) -> sendAdminMode())
+                .setNegativeButton(R.string.pocketpc_unlock_cancel, null)
+                .show();
+    }
+
+    private void sendAdminMode() {
+        final CompanionClient c = client;
+        final int gen = generation;
+        if (c == null) {
+            Toast.makeText(this, R.string.pocketpc_touchpad_not_connected, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Sessions.apply(c, pc.pcId); // a fresh unlock may have just renewed the session
+        new Thread(() -> {
+            try {
+                JSONObject args = new JSONObject();
+                args.put("enabled", true);
+                JSONObject reply = c.remoteCommand("input.adminMode", args);
+                boolean restart = reply != null && reply.optBoolean("restart");
+                post(gen, () -> Toast.makeText(this, restart ? R.string.pocketpc_touchpad_admin_sent
+                        : R.string.pocketpc_touchpad_admin_already, Toast.LENGTH_LONG).show());
+            } catch (CompanionException e) {
+                if (e.needsFreshUnlock()) {
+                    final String risk = e.detail;
+                    post(gen, () -> askFreshUnlock(risk, this::sendAdminMode));
+                } else if (e.needsUnlock() || e.needsPasskey()) {
+                    Sessions.forget(pc.pcId);
+                    post(gen, this::askToUnlock);
+                } else {
+                    post(gen, () -> Toast.makeText(this, getString(R.string.pocketpc_remote_error, e.error), Toast.LENGTH_LONG).show());
+                }
+            } catch (IOException | JSONException e) {
+                post(gen, () -> Toast.makeText(this, getString(R.string.pocketpc_remote_unreachable, pc.name), Toast.LENGTH_LONG).show());
+            }
+        }, "PocketPC-admin-mode").start();
+    }
+
+    // ---- Controls ----
+
+    /** Left / Middle / Right press and let go like real mouse buttons: hold one and move a finger on the pad to drag. */
+    private void bindMouseButton(Button view, TouchpadConnection.Button which) {
+        view.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    TouchpadConnection t = touchpad;
+                    if (t != null) {
+                        t.button(which, true);
+                    }
+                    traceLocal(which.name().toLowerCase(Locale.ROOT) + " button down");
+                    v.setPressed(true);
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    TouchpadConnection t = touchpad;
+                    if (t != null) {
+                        t.button(which, false);
+                    }
+                    traceLocal(which.name().toLowerCase(Locale.ROOT) + " button up");
+                    v.setPressed(false);
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        v.performClick();
+                    }
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private void buildShortcuts() {
+        LinearLayout row = findViewById(R.id.pocketpcTouchpadShortcuts);
+        row.removeAllViews();
+        for (String[] shortcut : SHORTCUTS) {
+            Button button = new Button(this, null, android.R.attr.buttonStyleSmall);
+            button.setText(shortcut[0]);
+            button.setAllCaps(false);
+            final String key = shortcut[1];
+            button.setOnClickListener(v -> {
+                if (key == null) {
+                    explainCtrlAltDel();
+                } else {
+                    sendKey(key);
+                }
+            });
+            row.addView(button, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    private void sendKey(String name) {
+        TouchpadConnection t = touchpad;
+        if (t != null) {
+            t.key(name);
+        }
+        traceLocal("key " + name);
+    }
+
+    private void explainCtrlAltDel() {
+        new AlertDialog.Builder(this)
+                .setTitle("Ctrl+Alt+Del")
+                .setMessage(R.string.pocketpc_touchpad_ctrl_alt_del)
+                .setPositiveButton(R.string.pocketpc_touchpad_task_manager, (d, which) -> sendKey("ctrl+shift+esc"))
+                .setNegativeButton(android.R.string.ok, null)
+                .show();
+    }
+
+    private void toggleKeyboard() {
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (imm == null) {
+            return;
+        }
+        if (keyboardOpen) {
+            hideKeyboard();
+            return;
+        }
+        pad.requestFocus();
+        imm.showSoftInput(pad, 0);
+        keyboardOpen = true;
+    }
+
+    private void hideKeyboard() {
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(pad.getWindowToken(), 0);
+        }
+        keyboardOpen = false;
+    }
+
+    private void setHoldChecked(boolean on) {
+        holdChanging = true;
+        hold.setChecked(on);
+        holdChanging = false;
+    }
+
+    private void setControlsEnabled(boolean on) {
+        pad.setActive(on);
+        if (!on) {
+            setHoldChecked(false);
+        }
+        hold.setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadLeft).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadMiddle).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadRight).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadKeyboard).setEnabled(on);
+        LinearLayout row = findViewById(R.id.pocketpcTouchpadShortcuts);
+        for (int i = 0; i < row.getChildCount(); i++) {
+            row.getChildAt(i).setEnabled(on);
+        }
+    }
+
+    private void showState(int color, String text, String fixLabel, Runnable fixAction) {
+        dot.setTextColor(color);
+        status.setText(text);
+        if (fixLabel != null && fixAction != null) {
+            fix.setText(fixLabel);
+            fix.setOnClickListener(v -> fixAction.run());
+            fix.setVisibility(View.VISIBLE);
+        } else {
+            fix.setOnClickListener(null);
+            fix.setVisibility(View.GONE);
+        }
+    }
+
+    /** Network · delay · data used · data saver. */
+    private void showNetwork() {
+        TouchpadConnection t = touchpad;
+        if (t == null || host == null) {
+            network.setVisibility(View.GONE);
+            return;
+        }
+        StringBuilder text = new StringBuilder(Networks.describe(this, host));
+        long latency = t.latencyMs();
+        if (latency >= 0) {
+            text.append(" · ").append(getString(R.string.pocketpc_remote_latency, (int) latency));
+        }
+        long used = dataMeter != null ? dataMeter.used() : -1;
+        if (used >= 0) {
+            text.append(" · ").append(getString(R.string.pocketpc_remote_data_used, Networks.formatBytes(used)));
+        }
+        if (Networks.saverActive(this)) {
+            text.append(" · ").append(getString(R.string.pocketpc_remote_saver_on));
+        }
+        network.setText(text);
+        network.setVisibility(View.VISIBLE);
+    }
+
+    // ---- Settings ----
+
+    private void loadSettings() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        settings.speed = prefs.getFloat(KEY_SPEED, 1.0f);
+        settings.acceleration = prefs.getFloat(KEY_ACCELERATION, 1.0f);
+        settings.absolute = prefs.getBoolean(KEY_ABSOLUTE, false);
+        settings.longPressRightClick = prefs.getBoolean(KEY_LONG_PRESS, true);
+        settings.reverseScroll = prefs.getBoolean(KEY_REVERSE_SCROLL, false);
+        debug = prefs.getBoolean(KEY_DEBUG, false);
+    }
+
+    private void showSettings() {
+        float density = getResources().getDisplayMetrics().density;
+        int pad16 = (int) (16 * density);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad16 + pad16 / 2, pad16, pad16 + pad16 / 2, 0);
+
+        final TextView speedLabel = new TextView(this);
+        final SeekBar speed = new SeekBar(this);
+        speed.setMax(48); // 0.2 to 5.0 in steps of 0.1
+        speed.setProgress((int) Math.round((settings.speed - 0.2) * 10));
+        final TextView accelerationLabel = new TextView(this);
+        final SeekBar acceleration = new SeekBar(this);
+        acceleration.setMax(30); // 0 to 3.0
+        acceleration.setProgress((int) Math.round(settings.acceleration * 10));
+        Runnable labels = () -> {
+            speedLabel.setText(getString(R.string.pocketpc_touchpad_speed, 0.2 + speed.getProgress() / 10.0));
+            accelerationLabel.setText(getString(R.string.pocketpc_touchpad_acceleration, acceleration.getProgress() / 10.0));
+        };
+        labels.run();
+        SeekBar.OnSeekBarChangeListener update = new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                labels.run();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        };
+        speed.setOnSeekBarChangeListener(update);
+        acceleration.setOnSeekBarChangeListener(update);
+
+        final CheckBox absolute = checkBox(R.string.pocketpc_touchpad_absolute, settings.absolute);
+        final CheckBox longPress = checkBox(R.string.pocketpc_touchpad_long_press, settings.longPressRightClick);
+        final CheckBox reverse = checkBox(R.string.pocketpc_touchpad_reverse_scroll, settings.reverseScroll);
+        final CheckBox debugBox = checkBox(R.string.pocketpc_touchpad_debug, debug);
+
+        box.addView(speedLabel);
+        box.addView(speed);
+        box.addView(accelerationLabel);
+        box.addView(acceleration);
+        box.addView(absolute);
+        box.addView(longPress);
+        box.addView(reverse);
+        box.addView(debugBox);
+        TextView gestureHelp = new TextView(this);
+        gestureHelp.setText(R.string.pocketpc_touchpad_gestures_help);
+        gestureHelp.setPadding(0, pad16 / 2, 0, pad16);
+        box.addView(gestureHelp);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.pocketpc_touchpad_settings)
+                .setView(scroll)
+                .setPositiveButton(android.R.string.ok, (d, which) -> {
+                    boolean debugChanged = debugBox.isChecked() != debug;
+                    settings.speed = 0.2 + speed.getProgress() / 10.0;
+                    settings.acceleration = acceleration.getProgress() / 10.0;
+                    settings.absolute = absolute.isChecked();
+                    settings.longPressRightClick = longPress.isChecked();
+                    settings.reverseScroll = reverse.isChecked();
+                    debug = debugBox.isChecked();
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putFloat(KEY_SPEED, (float) settings.speed)
+                            .putFloat(KEY_ACCELERATION, (float) settings.acceleration)
+                            .putBoolean(KEY_ABSOLUTE, settings.absolute)
+                            .putBoolean(KEY_LONG_PRESS, settings.longPressRightClick)
+                            .putBoolean(KEY_REVERSE_SCROLL, settings.reverseScroll)
+                            .putBoolean(KEY_DEBUG, debug)
+                            .apply();
+                    trace.setVisibility(debug ? View.VISIBLE : View.GONE);
+                    if (touchpad != null) {
+                        pad.setHint(getString(settings.absolute ? R.string.pocketpc_touchpad_hint_absolute : R.string.pocketpc_touchpad_hint));
+                    }
+                    if (debugChanged && touchpad != null) {
+                        // The PC starts tracing when the connection opens: connect again.
+                        disconnect();
+                        connect();
+                    }
+                })
+                .setNegativeButton(R.string.pocketpc_unlock_cancel, null)
+                .show();
+    }
+
+    private CheckBox checkBox(int text, boolean checked) {
+        CheckBox box = new CheckBox(this);
+        box.setText(text);
+        box.setChecked(checked);
+        return box;
+    }
+
+    // ---- Debug trace (off by default): touch → sent → PC received → done → result ----
+
+    private void traceLocal(String what) {
+        if (debug) {
+            addTrace(clock.format(new Date()) + " sent " + what);
+        }
+    }
+
+    private void addPcTrace(JSONObject message) {
+        long rx = message.optLong("rx");
+        long done = message.optLong("done");
+        StringBuilder line = new StringBuilder()
+                .append('#').append(message.optLong("i")).append(' ').append(message.optString("type"))
+                .append(": PC got ").append(clock.format(new Date(rx)))
+                .append(", done +").append(Math.max(0, done - rx)).append(" ms → ").append(message.optString("result"));
+        if (message.has("roundTripMs")) {
+            line.append(" · trip ").append(message.optLong("roundTripMs")).append(" ms");
+        }
+        if (!message.isNull("window") && !message.optString("window").isEmpty()) {
+            line.append(" · ").append(message.optString("window"));
+        }
+        addTrace(line.toString());
+    }
+
+    private void addTrace(String line) {
+        if (!debug) {
+            return;
+        }
+        LimeLog.info("PocketPC touchpad trace: " + line);
+        traceLines.addLast(line);
+        while (traceLines.size() > TRACE_LINES) {
+            traceLines.removeFirst();
+        }
+        trace.setText(String.join("\n", traceLines));
+    }
+}

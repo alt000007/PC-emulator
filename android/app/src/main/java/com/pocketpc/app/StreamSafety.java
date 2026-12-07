@@ -21,6 +21,7 @@ import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader;
 import com.pocketpc.core.CompanionClient;
+import com.pocketpc.core.CompanionException;
 import com.pocketpc.core.InputGuard;
 import com.pocketpc.core.InputPolicy;
 import com.pocketpc.core.KeepCountdown;
@@ -32,6 +33,7 @@ import com.pocketpc.core.PairedPc;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -69,6 +71,16 @@ public final class StreamSafety {
 
         /** Cancels every touch the stream is tracking (so no finger-lift can be lost). */
         void cancelStreamTouches();
+
+        /** Whether the on-screen controller works as a mouse right now (left stick = pointer, A = left, B = right). */
+        boolean isOverlayMouseMode();
+
+        /** Switches the on-screen controller between gamepad and mouse. */
+        void setOverlayMouseMode(boolean on);
+
+        /** The PC's gamepad driver state from its input section: "installed", "missing" or "unknown". */
+        default void onGamepadDriver(String state) {
+        }
     }
 
     /** The person's on-screen controller setting (Moonlight's preference). */
@@ -109,6 +121,11 @@ public final class StreamSafety {
     private volatile LiveStream liveStream;
     private Thread linkThread;
     private boolean started;
+    /** The stream's link to the PC has no session: PocketPC must be unlocked (banner). */
+    private boolean needsUnlock;
+    private Networks.Meter dataMeter;
+    /** Wakes the link thread early (after an unlock). */
+    private final Object linkWake = new Object();
 
     /**
      * Decides, before the stream starts, whether the on-screen controller may appear (call before the gamepad mask and
@@ -226,7 +243,13 @@ public final class StreamSafety {
         banner.setVisibility(View.GONE);
         banner.setTranslationZ(64 * density);
         banner.setElevation(64 * density);
-        banner.setOnClickListener(v -> showExitMenu());
+        banner.setOnClickListener(v -> {
+            if (needsUnlock) {
+                unlockInPlace();
+            } else {
+                showExitMenu();
+            }
+        });
         FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -240,6 +263,7 @@ public final class StreamSafety {
             return;
         }
         started = true;
+        dataMeter = new Networks.Meter();
         main.post(tick);
         if (showsOverlay(decision)) {
             PreferenceManager.getDefaultSharedPreferences(activity).edit()
@@ -264,6 +288,14 @@ public final class StreamSafety {
 
     /** The stream is ending normally: no "didn't end normally" next time, and nothing left running. */
     public void onStreamEnded() {
+        if (started && dataMeter != null && Networks.onMobileData(activity)) {
+            long used = dataMeter.used();
+            if (used > 0) {
+                android.widget.Toast.makeText(activity.getApplicationContext(),
+                        activity.getString(R.string.pocketpc_stream_data_used, Networks.formatBytes(used)),
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        }
         started = false;
         main.removeCallbacks(tick);
         stopLink();
@@ -304,6 +336,11 @@ public final class StreamSafety {
         guard.noteUserActivity();
     }
 
+    /** Fingers on the stream screen right now: a finger held still on the on-screen controller is not idle. */
+    public void setFingersOnScreen(int count) {
+        guard.setFingersOnScreen(count);
+    }
+
     // ---- Exit menu ----
 
     private void showExitMenu() {
@@ -319,8 +356,20 @@ public final class StreamSafety {
             });
         }
         if (host.isOverlayShown()) {
+            // The desktop ignores a gamepad: mouse mode makes the on-screen controller a mouse (sent as a mouse).
+            final boolean mouse = host.isOverlayMouseMode();
+            labels.add(activity.getString(mouse ? R.string.pocketpc_stream_overlay_gamepad : R.string.pocketpc_stream_overlay_mouse));
+            actions.add(() -> {
+                host.cancelStreamTouches();
+                guard.releaseAll(mouse ? "controller back to gamepad" : "controller to mouse mode");
+                host.setOverlayMouseMode(!mouse);
+            });
             labels.add(activity.getString(R.string.pocketpc_stream_overlay_off));
             actions.add(() -> turnOverlayOff(null));
+        }
+        if (needsUnlock) {
+            labels.add(activity.getString(R.string.pocketpc_stream_unlock));
+            actions.add(this::unlockInPlace);
         }
         labels.add(activity.getString(R.string.pocketpc_stream_release_all));
         actions.add(() -> {
@@ -410,7 +459,10 @@ public final class StreamSafety {
 
     // ---- What the PC allows ----
 
-    private void onPolicy(InputPolicy newPolicy) {
+    private void onPolicy(InputPolicy newPolicy, JSONObject input) {
+        if (input != null) {
+            host.onGamepadDriver(input.optString("gamepadDriver", "unknown"));
+        }
         policy = newPolicy;
         cachePolicy(newPolicy);
         guard.setIdleReleaseMillis(newPolicy.idleReleaseMillis());
@@ -440,6 +492,8 @@ public final class StreamSafety {
             text = activity.getString(R.string.pocketpc_input_paused_local);
         } else if (guard.isPausedFor(InputGuard.PAUSE_LAYOUT)) {
             text = activity.getString(R.string.pocketpc_input_paused_layout);
+        } else if (needsUnlock) {
+            text = activity.getString(R.string.pocketpc_stream_locked_banner);
         }
         banner.setText(text);
         banner.setVisibility(text == null ? View.GONE : View.VISIBLE);
@@ -541,7 +595,14 @@ public final class StreamSafety {
                 }
                 CompanionClient client = CompanionClient.connectFirstReachable(
                         DeviceIdentity.get(), hosts, pc.port, pc.serverFingerprint);
+                try {
+                    Sessions.ensure(client, pc);
+                } catch (PasskeyStore.NeedsUserException | PasskeyStore.LostException e) {
+                    setNeedsUnlock(true);
+                    throw new IOException("PocketPC is locked: no session for the stream's link to the PC");
+                }
                 LiveStream stream = client.openLive(true, overlay);
+                setNeedsUnlock(false);
                 liveStream = stream;
                 wait = RECONNECT_MIN_MS;
                 try {
@@ -556,13 +617,17 @@ public final class StreamSafety {
                             input = event.value();
                             relevant = true;
                         } else if (LiveEvent.BYE.equals(event.name)) {
+                            if ("locked".equals(event.reason()) || "session_expired".equals(event.reason())) {
+                                Sessions.forget(pc.pcId);
+                            }
                             break;
                         }
                         if (relevant) {
                             final InputPolicy p = InputPolicy.fromJson(input);
+                            final JSONObject section = input;
                             main.post(() -> {
                                 if (linkWanted) {
-                                    onPolicy(p);
+                                    onPolicy(p, section);
                                 }
                             });
                         }
@@ -572,6 +637,10 @@ public final class StreamSafety {
                     liveStream = null;
                 }
             } catch (Exception e) {
+                if (e instanceof CompanionException
+                        && (((CompanionException) e).needsUnlock() || ((CompanionException) e).needsPasskey())) {
+                    Sessions.forget(pc.pcId); // the PC no longer takes this token: unlock again (silently if possible)
+                }
                 LimeLog.info("PocketPC: stream link to the PC: " + e.getMessage());
             }
 
@@ -586,11 +655,50 @@ public final class StreamSafety {
                 }
             });
             try {
-                Thread.sleep(wait);
+                synchronized (linkWake) {
+                    linkWake.wait(wait);
+                }
             } catch (InterruptedException e) {
                 break;
             }
             wait = Math.min(RECONNECT_MAX_MS, wait * 2);
         }
+    }
+
+    private void setNeedsUnlock(boolean value) {
+        main.post(() -> {
+            if (needsUnlock != value) {
+                needsUnlock = value;
+                updateBanner();
+            }
+        });
+    }
+
+    /**
+     * Unlocks PocketPC with the phone's fingerprint, face or screen lock in a system dialog over the stream (another
+     * screen would end the stream), then wakes the link so it gets its session at once.
+     */
+    private void unlockInPlace() {
+        UserCheck.prompt(activity, activity.getString(R.string.pocketpc_unlock_app_title),
+                activity.getString(R.string.pocketpc_stream_unlock_why), new UserCheck.Callback() {
+                    @Override
+                    public void done(boolean ok, CharSequence error) {
+                        if (ok) {
+                            AppLock.unlocked();
+                            synchronized (linkWake) {
+                                linkWake.notifyAll();
+                            }
+                        } else if (error != null && !activity.isFinishing()) {
+                            android.widget.Toast.makeText(activity, error, android.widget.Toast.LENGTH_LONG).show();
+                        }
+                    }
+
+                    @Override
+                    public void useScreenLock() {
+                        if (!activity.isFinishing()) {
+                            tell(R.string.pocketpc_stream_unlock, activity.getString(R.string.pocketpc_stream_unlock_in_remote));
+                        }
+                    }
+                });
     }
 }

@@ -30,9 +30,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Pairs the phone with a PC in two steps, without the user typing a PIN anywhere:
+ * Pairs the phone with a PC in three steps, without the user typing a PIN anywhere:
  * <ol>
  *   <li>PocketPC pairing with the companion (QR or typed code, mutual TLS + proofs).</li>
+ *   <li>The passkey: the phone makes one for this PC (fingerprint, face or screen lock) and gives the PC its public
+ *       half. From now on the PC only takes commands from this phone after a passkey unlock.</li>
  *   <li>Moonlight pairing with Sunshine: we start it with a random PIN and hand that PIN to the
  *       companion over the now-trusted channel, which enters it in Sunshine for us.</li>
  * </ol>
@@ -47,6 +49,14 @@ public final class PairingFlow {
 
         /** Paired with PocketPC, but streaming setup must be finished later. */
         void onPartialSuccess(String message);
+
+        /**
+         * Paired: set up the passkey for this PC now (opens the unlock screen). Called on the pairing thread, which
+         * waits for the answer.
+         *
+         * @return true once the PC has this phone's passkey (the session is in {@link Sessions})
+         */
+        boolean registerPasskey(PairedPc pc);
 
         void onFailure(String message);
     }
@@ -86,6 +96,13 @@ public final class PairingFlow {
                     .withPreferredHost(client.host());
             PairedPcStore.save(context, pc);
             LimeLog.info("PocketPC: paired with " + result.pcName + " as device " + result.deviceId);
+
+            listener.onProgress(context.getString(R.string.pocketpc_progress_passkey));
+            if (!listener.registerPasskey(pc)) {
+                listener.onPartialSuccess(context.getString(R.string.pocketpc_partial_no_passkey, result.pcName));
+                return;
+            }
+            Sessions.apply(client, pc.pcId);
 
             if (!result.sunshineInstalled) {
                 listener.onPartialSuccess(context.getString(R.string.pocketpc_partial_no_sunshine, result.pcName));

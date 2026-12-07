@@ -124,6 +124,37 @@ class TouchpadInteropTest {
     }
 
     @Test
+    void onMobileDataTheSaverStillMovesClicksAndKeepsTheConnectionAlive() throws Exception {
+        Recorder events = new Recorder();
+        try (TouchpadConnection pad = client.openTouchpad(events, false)) {
+            pad.setDataSaver(true); // movement merged over longer, slower pings
+            assertTrue(events.hello.await(5, TimeUnit.SECONDS), "no hello from the PC");
+            events.awaitStatus(s -> s.reaching);
+            // Start away from the screen's edges, so nothing is clamped.
+            pad.moveTo(0.25, 0.25);
+            int w = events.width;
+            int h = events.height;
+            JSONObject start = awaitPc(s -> Math.abs(s.getInt("x") - (w - 1) / 4) <= 1 && Math.abs(s.getInt("y") - (h - 1) / 4) <= 1);
+            int x0 = start.getInt("x");
+            int y0 = start.getInt("y");
+            // A swipe: 40 touch events in about 200 ms, merged into a few messages, adding up to the same movement.
+            for (int i = 0; i < 40; i++) {
+                pad.move(1, 1);
+                Thread.sleep(5);
+            }
+            awaitPc(s -> s.getInt("x") == x0 + 40 && s.getInt("y") == y0 + 40);
+            pad.click(TouchpadConnection.Button.LEFT, 1);
+            awaitPc(s -> count(s, "left down") == 1 && count(s, "left up") == 1);
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (pad.latencyMs() < 0 && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            assertTrue(pad.latencyMs() >= 0, "the slower ping still keeps the connection alive and measured");
+        }
+        awaitPc(s -> s.getInt("touchpadOpen") == 0);
+    }
+
+    @Test
     void noStuckButtonWhenThePhoneDropsOffMidDrag() throws Exception {
         Recorder events = new Recorder();
         TouchpadConnection pad = client.openTouchpad(events, false);
@@ -338,7 +369,9 @@ class TouchpadInteropTest {
             long deadline = System.nanoTime() + 5_000_000_000L;
             while (System.nanoTime() < deadline) {
                 for (JSONObject trace : traces) {
-                    if (trace.has("rx") && trace.has("done") && trace.has("type")) {
+                    // Each step: when the PC received it and finished it, the result, and the whole trip from the phone.
+                    if (trace.has("rx") && trace.has("done") && trace.has("type") && trace.has("result")
+                            && trace.optLong("roundTripMs", -1) >= 0) {
                         return;
                     }
                 }

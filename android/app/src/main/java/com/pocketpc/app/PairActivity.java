@@ -31,6 +31,7 @@ import com.limelight.preferences.AddComputerManually;
 import com.limelight.utils.UiHelper;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.PairingCode;
+import com.pocketpc.core.PairedPc;
 import com.pocketpc.core.PairingUri;
 import com.pocketpc.core.QrImage;
 
@@ -57,6 +58,10 @@ public class PairActivity extends Activity {
     private static final int MAX_PHOTO_SIDE = 2400;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private static final int REQUEST_PASSKEY = 7301;
+    /** The pairing thread waits on this while the passkey is set up. */
+    private volatile CountDownLatch passkeyDone;
+    private volatile boolean passkeyOk;
     private final CountDownLatch serviceReady = new CountDownLatch(1);
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean busy;
@@ -119,13 +124,23 @@ public class PairActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        CountDownLatch waiting = passkeyDone;
+        if (waiting != null) {
+            waiting.countDown(); // the pairing thread stops waiting: no passkey
+        }
         worker.shutdownNow();
         unbindService(serviceConnection);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQUEST_SCAN) {
+        if (requestCode == REQUEST_PASSKEY) {
+            passkeyOk = resultCode == RESULT_OK;
+            CountDownLatch waiting = passkeyDone;
+            if (waiting != null) {
+                waiting.countDown();
+            }
+        } else if (requestCode == REQUEST_SCAN) {
             onScanResult(resultCode, data);
         } else if (requestCode == REQUEST_PHOTO) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -399,6 +414,23 @@ public class PairActivity extends Activity {
                 @Override
                 public void onFailure(String message) {
                     runOnUiThread(() -> showResult(message, true));
+                }
+
+                @Override
+                public boolean registerPasskey(PairedPc pc) {
+                    CountDownLatch done = new CountDownLatch(1);
+                    passkeyOk = false;
+                    passkeyDone = done;
+                    runOnUiThread(() -> startActivityForResult(UnlockActivity.register(PairActivity.this, pc.pcId), REQUEST_PASSKEY));
+                    try {
+                        done.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    } finally {
+                        passkeyDone = null;
+                    }
+                    return passkeyOk;
                 }
             }));
         });
