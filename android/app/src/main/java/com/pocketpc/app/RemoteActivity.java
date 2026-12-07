@@ -222,7 +222,7 @@ public class RemoteActivity extends Activity {
                     whenConnected = retry; // reconnecting with the new session; sent right after
                 }
             } else if (retry != null) {
-                toast(getString(R.string.pocketpc_remote_not_confirmed));
+                toast(getString(R.string.pocketpc_remote_passkey_declined));
                 renderSections(); // a switch flipped for the unconfirmed action goes back to what the PC has
             }
         }

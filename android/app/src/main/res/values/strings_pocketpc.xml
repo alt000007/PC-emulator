@@ -565,7 +565,7 @@
     <string name="pocketpc_remote_lock_now">Lock now</string>
     <string name="pocketpc_remote_locked">PocketPC is locked.</string>
     <string name="pocketpc_remote_needs_unlock">Unlock with your passkey to control the PC.</string>
-    <string name="pocketpc_remote_not_confirmed">Not confirmed: nothing was sent.</string>
+    <string name="pocketpc_remote_passkey_declined">Not confirmed: nothing was sent.</string>
     <string name="pocketpc_remote_latency">%1$d ms</string>
     <string name="pocketpc_remote_data_used">%1$s used</string>
     <string name="pocketpc_remote_saver_on">data saver on</string>
@@ -623,7 +623,7 @@
     <string name="pocketpc_safety_admin_on_note">PocketPC runs as administrator: the touchpad reaches administrator windows too. Switch it off when you no longer need it.</string>
     <string name="pocketpc_safety_admin_waiting">Asked: PocketPC runs as administrator once someone at the PC says yes to Windows\' prompt (or the next time it starts).</string>
     <string name="pocketpc_safety_admin_off_done">PocketPC runs as a normal user again the next time it starts.</string>
-    <string name="pocketpc_safety_gamepad_missing">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller can\'t act as a gamepad there. During a stream, switch it to mouse mode (the ⋮ menu), or install the driver on the PC (see the README, \"On-screen controller does nothing\").</string>
+    <string name="pocketpc_safety_gamepad_missing">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller can\'t act as a gamepad there. During a stream, switch it to mouse mode (✕ Exit → Use the on-screen controller as a mouse), or install the driver on the PC (see the README, \"On-screen controller does nothing\").</string>
     <string name="pocketpc_safety_gamepad_installed">Virtual gamepad driver: installed on the PC.</string>
 
     <!-- Access: nothing at home open to the internet -->

@@ -108,6 +108,17 @@ public class ComputerDetails {
         }
     }
 
+    /**
+     * PocketPC: reached through Tailscale, the PC reports its Tailscale address as its "local" one. Keep the home
+     * address there instead, so at home the stream goes straight over the home network (Tailscale is in the manual
+     * slot, tried next).
+     */
+    private boolean replacesHomeWithTailscale(AddressTuple reported) {
+        return this.localAddress != null
+                && com.pocketpc.core.PairedPc.isTailscaleAddress(reported.address)
+                && !com.pocketpc.core.PairedPc.isTailscaleAddress(this.localAddress.address);
+    }
+
     public void update(ComputerDetails details) {
         this.state = details.state;
         this.name = details.name;
@@ -116,7 +127,8 @@ public class ComputerDetails {
             this.activeAddress = details.activeAddress;
         }
         // We can get IPv4 loopback addresses with GS IPv6 Forwarder
-        if (details.localAddress != null && !details.localAddress.address.startsWith("127.")) {
+        if (details.localAddress != null && !details.localAddress.address.startsWith("127.")
+                && !replacesHomeWithTailscale(details.localAddress)) {
             this.localAddress = details.localAddress;
         }
         if (details.remoteAddress != null) {

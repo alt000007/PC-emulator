@@ -76,6 +76,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     // Wait for the binder to be ready
                     localBinder.waitForReady();
 
+                    // PocketPC: streams reach the PC through Tailscale away from home
+                    com.pocketpc.app.StreamAddresses.sync(PcView.this, localBinder);
+
                     // Now make the binder visible
                     managerBinder = localBinder;
 
@@ -311,6 +314,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
         inForeground = true;
         startComputerUpdates();
+
+        // PocketPC: the Remote tab may have just learned the PC's Tailscale address
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+        if (binder != null) {
+            new Thread(() -> com.pocketpc.app.StreamAddresses.sync(PcView.this, binder), "PocketPC-stream-addresses").start();
+        }
     }
 
     @Override

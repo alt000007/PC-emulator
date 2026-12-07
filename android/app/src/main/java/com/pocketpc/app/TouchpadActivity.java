@@ -276,7 +276,7 @@ public class TouchpadActivity extends Activity {
             } else if (retry == null) {
                 freshDeclined = true; // the touchpad itself wasn't confirmed: nothing is sent to the PC
             } else {
-                Toast.makeText(this, R.string.pocketpc_remote_not_confirmed, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, R.string.pocketpc_remote_passkey_declined, Toast.LENGTH_SHORT).show();
             }
         }
     }
