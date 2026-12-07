@@ -116,6 +116,27 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/pocketpc_touchpad_keyboard" />
+
+        <!-- Beside the keyboard: lock the PC in one tap, and the PC screens' brightness (QuickControls) -->
+        <Button
+            android:id="@+id/pocketpcTouchpadLock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:contentDescription="@string/pocketpc_quick_lock_description"
+            android:text="@string/pocketpc_quick_lock_label" />
+
+        <Button
+            android:id="@+id/pocketpcTouchpadBrightness"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingLeft="16dp"
+            android:paddingRight="16dp"
+            android:contentDescription="@string/pocketpc_quick_brightness_description"
+            android:text="@string/pocketpc_quick_brightness_icon" />
     </LinearLayout>
 
     <!-- Shortcuts, filled in from code -->

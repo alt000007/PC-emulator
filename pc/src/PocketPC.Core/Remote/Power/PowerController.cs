@@ -14,6 +14,9 @@ public sealed record PendingPower(PowerAction Action, DateTimeOffset At, int Sec
 /// <list type="bullet">
 /// <item>Power actions need <c>confirm: true</c> (the phone asks first), only one can wait at a time, and the PC shows
 /// the countdown with a Cancel button (<see cref="PendingChanged"/>). They're never automatic.</item>
+/// <item>The one exception is <c>power.lockNow</c>, the phone's one-tap Lock: locking loses nothing (programs keep
+/// running) and only protects the PC, so it acts at once. Verify, never assume: it answers OK only once Windows says the
+/// session is locked.</item>
 /// <item>Keep awake survives PocketPC restarts (power.json), timer included.</item>
 /// </list>
 /// </summary>
@@ -25,6 +28,10 @@ public sealed class PowerController : IDisposable
     public const int MaxCountdown = 120;
     public const int MaxKeepAwakeMinutes = 24 * 60;
 
+    /// <summary>How long <c>power.lockNow</c> waits for Windows to show the lock screen before saying it didn't.</summary>
+    public static readonly TimeSpan DefaultLockConfirmWait = TimeSpan.FromSeconds(3);
+
+    private static readonly TimeSpan LockCheckInterval = TimeSpan.FromMilliseconds(100);
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private readonly IPowerBackend _backend;
@@ -33,6 +40,7 @@ public sealed class PowerController : IDisposable
     private readonly string _settingsPath;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
+    private readonly TimeSpan _lockConfirmWait;
     private readonly object _lock = new();
     private readonly object _publishLock = new();
     private readonly Settings _settings;
@@ -43,8 +51,10 @@ public sealed class PowerController : IDisposable
     private bool _disposed;
 
     /// <param name="restoreKeepAwake">False in safe mode or after a crash: keep-awake starts off whatever it was.</param>
+    /// <param name="lockConfirmWait">How long the one-tap lock waits for Windows to confirm it (tests: zero).</param>
     public PowerController(
-        IPowerBackend backend, RemoteControl remote, string settingsPath, ILogger? logger = null, TimeProvider? time = null, bool restoreKeepAwake = true)
+        IPowerBackend backend, RemoteControl remote, string settingsPath, ILogger? logger = null, TimeProvider? time = null,
+        bool restoreKeepAwake = true, TimeSpan? lockConfirmWait = null)
     {
         _backend = backend;
         _state = remote.State;
@@ -52,10 +62,12 @@ public sealed class PowerController : IDisposable
         _settingsPath = settingsPath;
         _logger = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
+        _lockConfirmWait = lockConfirmWait ?? DefaultLockConfirmWait;
         _settings = Settings.Load(settingsPath);
 
         _commands.Register("power.keepAwake", call => Task.FromResult(KeepAwakeCommand(call)));
         _commands.Register("power.action", call => Task.FromResult(ActionCommand(call)));
+        _commands.Register("power.lockNow", LockNowCommand);
         _commands.Register("power.cancel", call => Task.FromResult(Cancel(call.Device.Name) ? RemoteReply.Ok() : RemoteReply.Fail("nothing_pending", 409)));
         _commands.Register("power.nightLight", call => Task.FromResult(SettingCommand(call, night: true)));
         _commands.Register("power.doNotDisturb", call => Task.FromResult(SettingCommand(call, night: false)));
@@ -338,6 +350,75 @@ public sealed class PowerController : IDisposable
         return Start(action, seconds, call.Device.Name)
             ? RemoteReply.Ok(new { seconds })
             : RemoteReply.Fail("already_pending", 409);
+    }
+
+    /// <summary>
+    /// The phone's one-tap Lock: locks at once, no question and no countdown. A lock that was counting down is this
+    /// one (it's cancelled); a sleep, restart or shutdown counting down carries on.
+    /// Answers OK (<c>{"locked":true}</c>) only once Windows says the session is locked; <c>{"locked":null}</c> when
+    /// this PC can't tell; <c>device_error</c> when Windows refused; <c>not_applied</c> when it accepted but still isn't
+    /// locked after <see cref="DefaultLockConfirmWait"/>.
+    /// </summary>
+    private async Task<RemoteReply> LockNowCommand(RemoteCall call)
+    {
+        if (Pending is { Action: PowerAction.Lock })
+        {
+            Cancel(call.Device.Name);
+        }
+
+        bool ok;
+        try
+        {
+            ok = _backend.Execute(PowerAction.Lock);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Lock failed");
+            ok = false;
+        }
+
+        if (!ok)
+        {
+            return RemoteReply.Fail("device_error", 502, "Windows refused to lock the PC.");
+        }
+
+        // Verify, never assume: Windows' lock call only starts the lock. Wait for the session to say it's locked.
+        var deadline = _time.GetUtcNow() + _lockConfirmWait;
+        while (true)
+        {
+            bool? locked;
+            try
+            {
+                locked = _backend.IsLocked();
+            }
+            catch (Exception e)
+            {
+                _logger.LogDebug(e, "Reading the lock state failed");
+                locked = null;
+            }
+
+            if (locked is null)
+            {
+                return RemoteReply.Ok(new { locked = (bool?)null }).WithLogNote("this PC can't confirm the lock");
+            }
+
+            if (locked.Value)
+            {
+                _logger.LogInformation("Locked at once (asked by {By})", call.Device.Name);
+                return RemoteReply.Ok(new { locked = true });
+            }
+
+            if (_time.GetUtcNow() >= deadline)
+            {
+                break;
+            }
+
+            await Task.Delay(LockCheckInterval, _time, call.Cancellation);
+        }
+
+        var waited = (int)Math.Round(_lockConfirmWait.TotalSeconds);
+        _logger.LogWarning("Lock: Windows accepted it, but the session still isn't locked after {Seconds} s", waited);
+        return RemoteReply.Fail("not_applied", 502, $"Windows accepted the lock, but the PC still wasn't locked {waited} s later.");
     }
 
     private RemoteReply SettingCommand(RemoteCall call, bool night)

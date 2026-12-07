@@ -3,6 +3,7 @@ using Microsoft.Extensions.Time.Testing;
 using PocketPC.Core.Devices;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Power;
+using PocketPC.Core.Security;
 
 namespace PocketPC.Core.Tests;
 
@@ -27,6 +28,12 @@ internal sealed class FakePowerBackend : IPowerBackend
     /// <summary>Why Windows refuses PocketPC's power request (null: it takes it).</summary>
     public string? KeepAwakeRefusal { get; set; }
 
+    /// <summary>The session's lock state as Windows reports it (null: this PC can't tell).</summary>
+    public bool? Locked { get; set; } = false;
+
+    /// <summary>Windows says yes to the lock but the session never locks.</summary>
+    public bool LockNeverShows { get; set; }
+
     private bool _awake;
 
     public void SetKeepAwake(bool on)
@@ -46,8 +53,15 @@ internal sealed class FakePowerBackend : IPowerBackend
         }
 
         Executed.Add(action);
+        if (action == PowerAction.Lock && Locked is not null && !LockNeverShows)
+        {
+            Locked = true;
+        }
+
         return true;
     }
+
+    public bool? IsLocked() => Locked;
 
     public bool? NightLight() => Night;
 
@@ -109,7 +123,7 @@ public sealed class PowerTests : IDisposable
     private void Create()
     {
         _remote = new RemoteControl(_devices, new CommandLog(_dir.Paths.CommandLog), time: _time);
-        _power = new PowerController(_backend, _remote, _dir.Paths.Power, time: _time);
+        _power = new PowerController(_backend, _remote, _dir.Paths.Power, time: _time, lockConfirmWait: TimeSpan.Zero);
         _power.PendingChanged += (_, pending) => _shown.Add(pending);
     }
 
@@ -255,6 +269,69 @@ public sealed class PowerTests : IDisposable
         _time.Advance(TimeSpan.FromSeconds(10));
         Assert.Equal("sleep", Section.GetProperty("lastError").GetString());
         Assert.Contains("PC (countdown) | - | power.sleep | Windows refused", Log);
+    }
+
+    [Fact]
+    public async Task One_tap_lock_locks_at_once_and_says_so_only_once_Windows_confirms()
+    {
+        var reply = await Run("power.lockNow", new { });
+
+        Assert.True(reply.IsOk);
+        Assert.True(reply.Result!.Value.GetProperty("locked").GetBoolean());
+        Assert.Equal([PowerAction.Lock], _backend.Executed); // no question, no countdown
+        Assert.Empty(_shown);
+        Assert.Equal(JsonValueKind.Null, Section.GetProperty("pending").ValueKind);
+        Assert.Contains("| power.lockNow | ok", Log);
+    }
+
+    [Fact]
+    public async Task One_tap_lock_that_Windows_refuses_or_never_shows_is_a_failure_not_an_OK()
+    {
+        _backend.Refuse = true;
+        var refused = await Run("power.lockNow", new { });
+        Assert.Equal("device_error", refused.Error);
+        Assert.Equal("Windows refused to lock the PC.", refused.Detail);
+
+        _backend.Refuse = false;
+        _backend.LockNeverShows = true;
+        var unconfirmed = await Run("power.lockNow", new { });
+        Assert.Equal("not_applied", unconfirmed.Error);
+        Assert.Contains("still wasn't locked", unconfirmed.Detail);
+        Assert.Contains("| power.lockNow | not_applied", Log);
+    }
+
+    [Fact]
+    public async Task One_tap_lock_on_a_PC_that_cant_tell_says_so()
+    {
+        _backend.Locked = null;
+        var reply = await Run("power.lockNow", new { });
+
+        Assert.True(reply.IsOk);
+        Assert.Equal(JsonValueKind.Null, reply.Result!.Value.GetProperty("locked").ValueKind);
+        Assert.Contains("| power.lockNow | ok: this PC can't confirm the lock", Log);
+    }
+
+    [Fact]
+    public async Task One_tap_lock_replaces_a_lock_countdown_but_leaves_a_shutdown_counting()
+    {
+        await Run("power.action", new { action = "lock", confirm = true });
+        Assert.True((await Run("power.lockNow", new { })).IsOk);
+        Assert.Equal(JsonValueKind.Null, Section.GetProperty("pending").ValueKind);
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal([PowerAction.Lock], _backend.Executed); // once, not again when the old countdown would have ended
+
+        _backend.Locked = false; // unlocked at the PC
+        await Run("power.action", new { action = "shutdown", confirm = true });
+        Assert.True((await Run("power.lockNow", new { })).IsOk);
+        Assert.Equal("shutdown", Section.GetProperty("pending").GetProperty("action").GetString());
+    }
+
+    [Fact]
+    public void One_tap_lock_is_not_a_risky_action()
+    {
+        // Locking only protects the PC: it never asks for the passkey again (shutdown does).
+        Assert.Null(RiskyActions.Describe("power.lockNow", null));
+        Assert.NotNull(RiskyActions.Describe("power.action", JsonSerializer.SerializeToElement(new { action = "shutdown" })));
     }
 
     [Fact]

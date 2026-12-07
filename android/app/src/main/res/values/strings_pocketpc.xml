@@ -663,4 +663,35 @@
     <string name="pocketpc_exposure_outside_failed">The check from outside didn\'t run: %1$s</string>
     <string name="pocketpc_exposure_outside_no_address">The router didn\'t tell the PC its internet address (UPnP is off on the router, which is good), so the phone can\'t check from outside. See the README, \"Verify nothing is open\", for a manual check.</string>
     <string name="pocketpc_exposure_outside_needs_mobile">Switch Wi-Fi off first: the check must come from outside your home network, over mobile data.</string>
+
+    <!-- Quick controls beside ⌨ Keyboard (stream and touchpad): one-tap Lock and the PC screens' brightness -->
+    <string name="pocketpc_quick_lock_icon">🔒</string>
+    <string name="pocketpc_quick_lock_label">🔒 Lock</string>
+    <string name="pocketpc_quick_lock_description">Lock the PC now. Nothing closes; unlock it at the PC with your Windows PIN or password.</string>
+    <string name="pocketpc_quick_brightness_icon">☀</string>
+    <string name="pocketpc_quick_brightness_description">Brightness of the PC\'s screens</string>
+    <string name="pocketpc_quick_locking">Locking %1$s…</string>
+    <string name="pocketpc_quick_locked">🔒 %1$s is locked.</string>
+    <string name="pocketpc_quick_lock_unconfirmed">Lock sent. %1$s can\'t tell whether it locked.</string>
+    <string name="pocketpc_quick_lock_refused">Windows refused to lock the PC.</string>
+    <string name="pocketpc_quick_lock_not_confirmed">The PC didn\'t lock: %1$s</string>
+    <string name="pocketpc_quick_lock_update_pc">%1$s runs an older PocketPC without the one-tap Lock. Update PocketPC on the PC; until then use Remote → Power → Lock.</string>
+    <string name="pocketpc_quick_not_connected">Not connected to PocketPC on %1$s yet.</string>
+    <string name="pocketpc_quick_unreachable">Can\'t reach %1$s right now.</string>
+    <string name="pocketpc_quick_not_allowed">Remote control is switched off for this phone on the PC.</string>
+    <string name="pocketpc_quick_busy">Too many changes at once. Try again in a moment.</string>
+    <string name="pocketpc_quick_failed">The PC said no (%1$s).</string>
+    <string name="pocketpc_quick_brightness_title">Screen brightness</string>
+    <string name="pocketpc_quick_brightness_loading">Asking the PC…</string>
+    <string name="pocketpc_quick_brightness_all">All %1$d screens</string>
+    <string name="pocketpc_quick_brightness_down">Darker</string>
+    <string name="pocketpc_quick_brightness_up">Brighter</string>
+    <string name="pocketpc_quick_brightness_none">No screen on the PC takes brightness from PocketPC:</string>
+    <string name="pocketpc_quick_brightness_skipped">Not changed here:</string>
+    <string name="pocketpc_quick_brightness_checking">Checking with the screen…</string>
+    <string name="pocketpc_quick_brightness_confirmed">✓ The screen reports %1$d%% back.</string>
+    <string name="pocketpc_quick_brightness_unverified">The screen hasn\'t confirmed the change yet.</string>
+    <string name="pocketpc_quick_brightness_update_pc">%1$s runs an older PocketPC without screen controls. Update PocketPC on the PC.</string>
+    <string name="pocketpc_quick_brightness_changed">The PC\'s screens changed. Close this and open it again.</string>
+    <string name="pocketpc_quick_done">Done</string>
 </resources>

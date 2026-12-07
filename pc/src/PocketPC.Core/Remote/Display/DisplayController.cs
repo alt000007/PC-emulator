@@ -275,7 +275,7 @@ public sealed class DisplayController : IDisposable
             foreach (var m in capable)
             {
                 var raw = (uint)Math.Round(percent * Reading(m.Scan, code)!.Value.Maximum / 100.0);
-                m.Track(code, raw);
+                m.Queued(code, raw);
                 writes.Add((m.Scan.Id, raw));
             }
         }
@@ -317,7 +317,7 @@ public sealed class DisplayController : IDisposable
             foreach (var m in capable)
             {
                 var value = on ? MccsCapabilities.PowerOn : m.Scan.PowerOffValue!.Value;
-                m.Track(MccsCapabilities.PowerMode, value);
+                m.Queued(MccsCapabilities.PowerMode, value);
                 writes.Add((m.Scan.Id, value));
             }
         }
@@ -353,7 +353,7 @@ public sealed class DisplayController : IDisposable
                 return false;
             }
 
-            m.Track(code, raw);
+            m.Queued(code, raw);
         }
 
         Writer(monitorId).Enqueue(code, raw);
@@ -680,7 +680,10 @@ public sealed class DisplayController : IDisposable
 
         public string? Error { get; set; }
 
-        /// <summary>"confirmed" / "not_confirmed" after the last writes were read back; null before any write.</summary>
+        /// <summary>
+        /// "confirmed" / "not_confirmed" after the last writes were read back; null before any write and while new writes
+        /// wait to be read back (an earlier "confirmed" says nothing about a new value).
+        /// </summary>
         public string? Verified { get; set; }
 
         public string? VerifyDetail { get; set; }
@@ -690,6 +693,14 @@ public sealed class DisplayController : IDisposable
         public int? ContrastPercent => Percent(Contrast, Scan.Contrast);
 
         public MonitorLevels Levels => new(Brightness, Contrast, On);
+
+        /// <summary>A value about to be written: shown at once, and not verified until it's read back.</summary>
+        public void Queued(byte code, uint raw)
+        {
+            Track(code, raw);
+            Verified = null;
+            VerifyDetail = null;
+        }
 
         public void Track(byte code, uint raw)
         {

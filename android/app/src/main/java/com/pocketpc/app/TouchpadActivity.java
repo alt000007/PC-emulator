@@ -108,6 +108,8 @@ public class TouchpadActivity extends Activity {
     private boolean holdChanging;
     private boolean keyboardOpen;
     private Networks.Meter dataMeter;
+    /** 🔒 Lock and ☀ brightness beside the keyboard button, over this screen's connection. */
+    private QuickControls quick;
 
     private TextView dot;
     private TextView status;
@@ -229,6 +231,29 @@ public class TouchpadActivity extends Activity {
             }
         });
         findViewById(R.id.pocketpcTouchpadKeyboard).setOnClickListener(v -> toggleKeyboard());
+        quick = new QuickControls(this, new QuickControls.Link() {
+            @Override
+            public CompanionClient client() {
+                return client;
+            }
+
+            @Override
+            public String pcId() {
+                return pc != null ? pc.pcId : null;
+            }
+
+            @Override
+            public String pcName() {
+                return pc != null ? pc.name : "";
+            }
+
+            @Override
+            public void needsUnlock() {
+                askToUnlock();
+            }
+        });
+        findViewById(R.id.pocketpcTouchpadLock).setOnClickListener(v -> quick.lock(v));
+        findViewById(R.id.pocketpcTouchpadBrightness).setOnClickListener(v -> quick.showBrightness());
         findViewById(R.id.pocketpcTouchpadSettings).setOnClickListener(v -> showSettings());
         buildShortcuts();
         trace.setVisibility(debug ? View.VISIBLE : View.GONE);
@@ -308,6 +333,9 @@ public class TouchpadActivity extends Activity {
         }
         client = null;
         hideKeyboard();
+        if (quick != null) {
+            quick.dismiss();
+        }
         setControlsEnabled(false);
     }
 
@@ -760,6 +788,8 @@ public class TouchpadActivity extends Activity {
         findViewById(R.id.pocketpcTouchpadMiddle).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadRight).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadKeyboard).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadLock).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadBrightness).setEnabled(on);
         LinearLayout row = findViewById(R.id.pocketpcTouchpadShortcuts);
         for (int i = 0; i < row.getChildCount(); i++) {
             row.getChildAt(i).setEnabled(on);
