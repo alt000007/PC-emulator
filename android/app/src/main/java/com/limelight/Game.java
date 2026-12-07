@@ -119,6 +119,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // PocketPC: exit button, idle release, pausing for local input on the PC, on-screen controller safety
     private StreamSafety streamSafety;
     private boolean gamepadDriverWarned;
+    /** PocketPC: the phone's keyboard was opened because a text box on the PC got the focus. */
+    private boolean keyboardOpenedForPc;
+    /** PocketPC: whether the phone's keyboard is open, where Android can't say (before Android 11). */
+    private boolean keyboardShownGuess;
     private OverlaySafety.Decision overlayDecision = OverlaySafety.Decision.OFF;
 
     private PreferenceConfiguration prefConfig;
@@ -559,6 +563,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // Centre the on-screen controller's sticks and release its buttons for good, so nothing of it
                     // stays mixed into controller 0.
                     controllerHandler.reportOscState(0, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
+                    // Keys or mouse mode end with it (their keys and clicks are let go; the saved choice stays for
+                    // the next stream).
+                    controllerHandler.setOscMode(ControllerHandler.OSC_GAMEPAD);
                 }
             }
 
@@ -585,32 +592,75 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
-            public boolean isOverlayMouseMode() {
-                return controllerHandler.isOscMouseMode();
+            public int getOverlayMode() {
+                return controllerHandler.getOscMode();
             }
 
             @Override
-            public void setOverlayMouseMode(boolean on) {
-                controllerHandler.setOscMouseMode(on);
+            public void setOverlayMode(int mode) {
+                controllerHandler.setOscMode(mode);
+            }
+
+            @Override
+            public boolean isCameraDrag() {
+                return controllerHandler.isOscCameraDrag();
+            }
+
+            @Override
+            public void setCameraDrag(boolean on) {
+                controllerHandler.setOscCameraDrag(on);
             }
 
             @Override
             public void onGamepadDriver(String state) {
                 // The PC has no virtual gamepad driver (ViGEmBus): the on-screen controller as a gamepad reaches
-                // nothing there. Say so once per stream and offer mouse mode, which needs no driver.
+                // nothing there. Say so once per stream and offer keys mode (games) or mouse mode (the desktop),
+                // which need no driver.
                 if ("missing".equals(state) && virtualController != null && !gamepadDriverWarned
-                        && !controllerHandler.isOscMouseMode()) {
+                        && controllerHandler.getOscMode() == ControllerHandler.OSC_GAMEPAD) {
                     gamepadDriverWarned = true;
                     new android.app.AlertDialog.Builder(Game.this)
                             .setTitle(R.string.pocketpc_stream_no_gamepad_driver_title)
                             .setMessage(R.string.pocketpc_stream_no_gamepad_driver)
-                            .setPositiveButton(R.string.pocketpc_stream_overlay_mouse, (d, w) -> controllerHandler.setOscMouseMode(true))
+                            .setPositiveButton(R.string.pocketpc_stream_mode_keys, (d, w) -> streamSafety.setOverlayMode(StreamSafety.MODE_KEYS))
+                            .setNeutralButton(R.string.pocketpc_stream_mode_mouse, (d, w) -> streamSafety.setOverlayMode(StreamSafety.MODE_MOUSE))
                             .setNegativeButton(android.R.string.cancel, null)
                             .show();
                 }
             }
+
+            @Override
+            public void toggleKeyboard() {
+                keyboardOpenedForPc = false; // the person's own choice: never closed for them
+                Game.this.toggleKeyboard();
+            }
+
+            @Override
+            public void onPcTextFocus(boolean editable) {
+                // A text box on the PC got (or lost) the focus: open the phone's keyboard for it, and close it again
+                // only if it was opened that way.
+                if (!StreamSafety.isAutoKeyboard(Game.this)) {
+                    return;
+                }
+                if (editable) {
+                    if (!isPhoneKeyboardShown()) {
+                        showPhoneKeyboard();
+                        keyboardOpenedForPc = true;
+                    }
+                } else if (keyboardOpenedForPc) {
+                    keyboardOpenedForPc = false;
+                    hidePhoneKeyboard();
+                }
+            }
         }, conn.getInputGuard(), getIntent().getStringExtra(EXTRA_PC_UUID), host, overlayDecision);
         streamSafety.attach((FrameLayout) streamView.getParent());
+        if (virtualController != null) {
+            // PocketPC: the on-screen controller is what it was last time (gamepad, keys or mouse).
+            controllerHandler.setOscCameraDrag(StreamSafety.savedCameraDrag(this));
+            controllerHandler.setOscMode(StreamSafety.savedOverlayMode(this));
+        }
+        // Keys mode's chat key (Guide = /) opens the phone's keyboard too.
+        controllerHandler.setOnOscChatKey(this::showPhoneKeyboard);
         if (virtualController != null) {
             virtualController.setOnModeChangedListener(new VirtualController.OnModeChangedListener() {
                 @Override
@@ -1620,6 +1670,34 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         LimeLog.info("Toggling keyboard overlay");
         InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         inputManager.toggleSoftInput(0, 0);
+        keyboardShownGuess = !keyboardShownGuess;
+    }
+
+    /** PocketPC: whether the phone's keyboard is open (exact on Android 11+, our own guess before). */
+    private boolean isPhoneKeyboardShown() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.view.WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+            if (insets != null) {
+                return insets.isVisible(android.view.WindowInsets.Type.ime());
+            }
+        }
+        return keyboardShownGuess;
+    }
+
+    /** PocketPC: opens the phone's keyboard if it isn't open (typing goes to the PC). */
+    private void showPhoneKeyboard() {
+        if (!isPhoneKeyboardShown()) {
+            toggleKeyboard();
+        }
+    }
+
+    /** PocketPC: closes the phone's keyboard if it's open. */
+    private void hidePhoneKeyboard() {
+        if (isPhoneKeyboardShown()) {
+            InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            inputManager.hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
+            keyboardShownGuess = false;
+        }
     }
 
     private byte getLiTouchTypeFromEvent(MotionEvent event) {

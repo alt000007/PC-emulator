@@ -22,6 +22,7 @@ import android.os.CombinedVibration;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -41,6 +42,7 @@ import com.limelight.binding.input.driver.UsbDriverListener;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.ControllerPacket;
+import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
@@ -51,8 +53,13 @@ import org.cgutman.shieldcontrollerextensions.SceChargingState;
 import org.cgutman.shieldcontrollerextensions.SceConnectionType;
 import org.cgutman.shieldcontrollerextensions.SceManager;
 
+import com.pocketpc.core.OscKeys;
+
 import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 public class ControllerHandler implements InputManager.InputDeviceListener, UsbDriverListener {
 
@@ -129,6 +136,38 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
     private final PreferenceConfiguration prefConfig;
     private short currentControllers, initialControllers;
+
+    // PocketPC: the on-screen controller as keyboard keys and mouse (OscKeys), for PC games when the PC has no virtual
+    // gamepad driver or the game only reads the keyboard.
+    /** The on-screen controller is a gamepad (Moonlight's default). */
+    public static final int OSC_GAMEPAD = 0;
+    /** The on-screen controller is a mouse: left stick = pointer, A = left click, B = right click, D-pad = scroll. */
+    public static final int OSC_MOUSE = 1;
+    /** The on-screen controller is a keyboard and mouse: W A S D, Space, E, mouse look... (see OscKeys). */
+    public static final int OSC_KEYS = 2;
+    private static final long OSC_KEYS_TICK_MS = 16;
+    /** Mouse look at full tilt of the right stick. */
+    private static final double OSC_LOOK_PIXELS_PER_SECOND = 1200;
+    private final OscKeys oscKeys = new OscKeys();
+    private final OscKeys.Look oscLook = new OscKeys.Look();
+    private boolean oscKeysMode;
+    /** The right stick holds the right mouse button while it moves (turns Roblox's camera without shift lock). */
+    private boolean oscCameraDrag = true;
+    /** Keys and mouse buttons keys mode pressed on the PC (Windows virtual-key codes / Moonlight button numbers). */
+    private final Set<Integer> oscKeysSent = new LinkedHashSet<>();
+    private final Set<Integer> oscButtonsSent = new LinkedHashSet<>();
+    private long oscKeysLastTick;
+    private Runnable onOscChatKey;
+    private final Runnable oscKeysTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!oscKeysMode) {
+                return;
+            }
+            applyOscKeys();
+            mainThreadHandler.postDelayed(this, OSC_KEYS_TICK_MS);
+        }
+    };
 
     public ControllerHandler(Activity activityContext, NvConnection conn, GameGestures gestures, PreferenceConfiguration prefConfig) {
         this.activityContext = activityContext;
@@ -275,6 +314,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         // Stop new device contexts from being created or used
         stopped = true;
+
+        // PocketPC: keys mode lets go of what it holds and stops its timer.
+        stopOscKeys();
 
         // Unregister our input device callbacks
         inputManager.unregisterInputDeviceListener(this);
@@ -1249,7 +1291,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 rightStickY |= maxByMagnitude(rightStickY, context.rightStickY);
             }
         }
-        if (defaultContext.controllerNumber == controllerNumber) {
+        // PocketPC: in keys mode the on-screen controller is a keyboard, not part of a gamepad.
+        if (defaultContext.controllerNumber == controllerNumber && !oscKeysMode) {
             inputMap |= defaultContext.inputMap;
             leftTrigger |= maxByMagnitude(leftTrigger, defaultContext.leftTrigger);
             rightTrigger |= maxByMagnitude(rightTrigger, defaultContext.rightTrigger);
@@ -2825,9 +2868,171 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         defaultContext.leftTrigger = leftTrigger;
         defaultContext.rightTrigger = rightTrigger;
 
+        int before = defaultContext.inputMap;
         defaultContext.inputMap = buttonFlags;
 
+        if (oscKeysMode) {
+            // PocketPC: keys mode. Keys and mouse buttons follow the controller now; the timer does the mouse look.
+            oscKeys.update(buttonFlags, leftTrigger & 0xFF, rightTrigger & 0xFF, leftStickX, leftStickY);
+            applyOscKeys();
+            if (OscKeys.pressed(before, buttonFlags, OscKeys.GUIDE) && onOscChatKey != null) {
+                onOscChatKey.run(); // the chat key (/) also opens the phone's keyboard
+            }
+            return;
+        }
+
         sendControllerInputPacket(defaultContext);
+    }
+
+    /** PocketPC: what the on-screen controller is: {@link #OSC_GAMEPAD}, {@link #OSC_MOUSE} or {@link #OSC_KEYS}. */
+    public int getOscMode() {
+        if (oscKeysMode) {
+            return OSC_KEYS;
+        }
+        return defaultContext.mouseEmulationActive ? OSC_MOUSE : OSC_GAMEPAD;
+    }
+
+    /**
+     * PocketPC: switches what the on-screen controller is. Whatever the old mode held on the PC is let go first, so
+     * nothing stays pressed across the switch.
+     */
+    public void setOscMode(int mode) {
+        if (mode == getOscMode()) {
+            return;
+        }
+        if (oscKeysMode) {
+            stopOscKeys();
+        }
+        setOscMouseMode(mode == OSC_MOUSE);
+        if (mode == OSC_KEYS) {
+            startOscKeys();
+        }
+    }
+
+    /** PocketPC: in keys mode, whether the right stick holds the right mouse button while it moves (default on). */
+    public void setOscCameraDrag(boolean on) {
+        if (oscCameraDrag == on) {
+            return;
+        }
+        oscCameraDrag = on;
+        if (oscKeysMode) {
+            applyOscKeys();
+        }
+    }
+
+    public boolean isOscCameraDrag() {
+        return oscCameraDrag;
+    }
+
+    /** PocketPC: runs on the main thread when the chat key (Guide in keys mode) is pressed. */
+    public void setOnOscChatKey(Runnable action) {
+        onOscChatKey = action;
+    }
+
+    private void startOscKeys() {
+        // The virtual gamepad (if any) lets go of whatever the controller held as a gamepad.
+        conn.sendControllerInput(defaultContext.controllerNumber, getActiveControllerMask(),
+                0, (byte) 0, (byte) 0, (short) 0, (short) 0, (short) 0, (short) 0);
+        oscKeys.reset();
+        oscLook.reset();
+        oscKeysSent.clear();
+        oscButtonsSent.clear();
+        oscKeysLastTick = 0;
+        oscKeysMode = true;
+        oscKeys.update(defaultContext.inputMap, defaultContext.leftTrigger & 0xFF, defaultContext.rightTrigger & 0xFF,
+                defaultContext.leftStickX, defaultContext.leftStickY);
+        mainThreadHandler.removeCallbacks(oscKeysTick);
+        mainThreadHandler.postDelayed(oscKeysTick, OSC_KEYS_TICK_MS);
+        Toast.makeText(activityContext, R.string.pocketpc_stream_overlay_keys_on, Toast.LENGTH_SHORT).show();
+    }
+
+    private void stopOscKeys() {
+        mainThreadHandler.removeCallbacks(oscKeysTick);
+        if (!oscKeysMode) {
+            return;
+        }
+        oscKeysMode = false;
+        oscKeys.reset();
+        oscLook.reset();
+        byte none = 0;
+        for (Integer key : oscKeysSent) {
+            conn.sendKeyboardInput(oscKeyCode(key), KeyboardPacket.KEY_UP, none, none);
+        }
+        for (Integer button : oscButtonsSent) {
+            conn.sendMouseButtonUp((byte) (int) button);
+        }
+        oscKeysSent.clear();
+        oscButtonsSent.clear();
+    }
+
+    /**
+     * Keys mode: presses and lets go of keys and mouse buttons so the PC holds exactly what the controller asks for,
+     * and moves the mouse for the right stick. Nothing new is pressed while input is paused or the phone is idle (the
+     * input gate decides), so a lost finger-lift can't keep a key down; a key the gate let go of is pressed again once
+     * input flows and the thumb is still there.
+     */
+    private void applyOscKeys() {
+        if (!oscKeysMode) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        long elapsed = oscKeysLastTick == 0 ? 0 : now - oscKeysLastTick;
+        oscKeysLastTick = now;
+
+        Set<Integer> wantKeys = oscKeys.keys();
+        Set<Integer> wantButtons = new LinkedHashSet<>(oscKeys.mouseButtons());
+        int[] look = oscLook.step(defaultContext.rightStickX, defaultContext.rightStickY, elapsed, OSC_LOOK_PIXELS_PER_SECOND);
+        double tilt = Math.hypot(defaultContext.rightStickX, defaultContext.rightStickY) / 32767.0;
+        if (oscCameraDrag && tilt > 0.12) {
+            wantButtons.add(OscKeys.MOUSE_RIGHT);
+        }
+        byte modifiers = OscKeys.modifiers(wantKeys);
+        byte none = 0;
+
+        // Let go first.
+        for (Integer key : new ArrayList<>(oscKeysSent)) {
+            if (!wantKeys.contains(key)) {
+                conn.sendKeyboardInput(oscKeyCode(key), KeyboardPacket.KEY_UP, modifiers, none);
+                oscKeysSent.remove(key);
+            }
+        }
+        for (Integer button : new ArrayList<>(oscButtonsSent)) {
+            if (!wantButtons.contains(button)) {
+                conn.sendMouseButtonUp((byte) (int) button);
+                oscButtonsSent.remove(button);
+            }
+        }
+
+        // Then press what's wanted and not held (again, if a pause let go of it).
+        if (conn.getInputGuard().allowMotion()) {
+            for (Integer key : wantKeys) {
+                short code = oscKeyCode(key);
+                if (!conn.getInputGuard().isKeyHeld(code)) {
+                    conn.sendKeyboardInput(code, KeyboardPacket.KEY_DOWN, modifiers, none);
+                }
+                if (conn.getInputGuard().isKeyHeld(code)) {
+                    oscKeysSent.add(key);
+                }
+            }
+            for (Integer button : wantButtons) {
+                byte b = (byte) (int) button;
+                if (!conn.getInputGuard().isMouseButtonHeld(b)) {
+                    conn.sendMouseButtonDown(b);
+                }
+                if (conn.getInputGuard().isMouseButtonHeld(b)) {
+                    oscButtonsSent.add(button);
+                }
+            }
+        }
+
+        if (look[0] != 0 || look[1] != 0) {
+            conn.sendMouseMove((short) look[0], (short) look[1]);
+        }
+    }
+
+    /** Moonlight's key code for a Windows virtual-key code (the 0x80 prefix GameStream expects). */
+    private static short oscKeyCode(int vk) {
+        return (short) (0x8000 | (vk & 0xFF));
     }
 
     @Override

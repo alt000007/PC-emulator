@@ -190,6 +190,9 @@ jobs:
           if ($r.wheel.vertical -ne -240) { Write-Error "Scrolling arrived as $($r.wheel.vertical) (expected -240)"; exit 1 }
           if ($r.wheel.horizontal -ne 120) { Write-Warning "Sideways scrolling arrived as $($r.wheel.horizontal) (expected 120)" }
           if ($r.typed -ne 'hi') { Write-Error "Typing arrived as '$($r.typed)' (expected 'hi')"; exit 1 }
+          if ($r.textFocus.error) { Write-Error "The text-box check failed: $($r.textFocus.error)"; exit 1 }
+          if (-not $r.textFocus.onTextBox) { Write-Error 'A focused text box was not recognised (the phone would not open its keyboard)'; exit 1 }
+          if ($r.textFocus.onTarget) { Write-Error 'A control that is not a text box read as one (the phone would open its keyboard for nothing)'; exit 1 }
           if ($r.ownWindowProbe) { Write-Error "Our own window read as blocked: $($r.ownWindowProbe)"; exit 1 }
           if ($r.admin.ran) {
             if ($r.admin.child.error) { Write-Error "The normal-user copy crashed: $($r.admin.child.error)"; exit 1 }

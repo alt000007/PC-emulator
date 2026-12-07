@@ -335,6 +335,23 @@ public final class InputGuard {
         }
     }
 
+    /**
+     * Whether this key is held on the PC because of the phone. The on-screen controller's keys mode asks before each
+     * press: after a pause let go of it, the key is pressed again while the stick or button is still held.
+     */
+    public boolean isKeyHeld(short keyCode) {
+        synchronized (lock) {
+            return keys.containsKey(keyCode);
+        }
+    }
+
+    /** Whether this mouse button is held on the PC because of the phone. */
+    public boolean isMouseButtonHeld(byte button) {
+        synchronized (lock) {
+            return buttons.contains(button);
+        }
+    }
+
     /** Whether anything (button, key, controller, touch) is held on the PC because of the phone. */
     public boolean isHolding() {
         synchronized (lock) {

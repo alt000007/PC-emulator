@@ -549,10 +549,23 @@
     <string name="pocketpc_lock_after_1800">30 minutes</string>
 
     <!-- Stream: on-screen controller mouse mode, passkey, mobile data -->
-    <string name="pocketpc_stream_overlay_mouse">Use the on-screen controller as a mouse</string>
-    <string name="pocketpc_stream_overlay_gamepad">On-screen controller back to gamepad</string>
+    <string name="pocketpc_stream_overlay_mode">On-screen controller: %1$s (change…)</string>
+    <string name="pocketpc_stream_overlay_mode_title">What the on-screen controller is</string>
+    <string name="pocketpc_stream_mode_keys">Keyboard keys</string>
+    <string name="pocketpc_stream_mode_gamepad">Gamepad</string>
+    <string name="pocketpc_stream_mode_mouse">Mouse</string>
+    <string name="pocketpc_stream_mode_keys_description">Keyboard keys: for Roblox and other PC games. Left stick = W A S D, right stick = look around, A = jump (Space). Needs nothing on the PC.</string>
+    <string name="pocketpc_stream_mode_gamepad_description">Gamepad: for games that support a controller. Needs the gamepad driver (ViGEmBus) on the PC.</string>
+    <string name="pocketpc_stream_mode_mouse_description">Mouse: for the desktop. Left stick moves the pointer, A clicks, B right-clicks, the D-pad scrolls.</string>
+    <string name="pocketpc_stream_overlay_keys_on">Controller = keyboard keys: stick walks (W A S D), A jumps, Guide opens the chat. Change it under ✕ Exit.</string>
+    <string name="pocketpc_stream_camera_drag_on">Right stick turns the camera by holding the right mouse button: on</string>
+    <string name="pocketpc_stream_camera_drag_off">Right stick turns the camera by holding the right mouse button: off</string>
+    <string name="pocketpc_stream_auto_keyboard_on">Open my keyboard when a PC text box is selected: on</string>
+    <string name="pocketpc_stream_auto_keyboard_off">Open my keyboard when a PC text box is selected: off</string>
+    <string name="pocketpc_stream_keyboard_button">⌨ Keyboard</string>
+    <string name="pocketpc_stream_keyboard_description">Open or close the phone\'s keyboard. What you type goes to the PC.</string>
     <string name="pocketpc_stream_no_gamepad_driver_title">The PC can\'t receive a gamepad</string>
-    <string name="pocketpc_stream_no_gamepad_driver">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller as a gamepad does nothing there. Install it from Sunshine\'s web page (Troubleshooting) on the PC, or use the on-screen controller as a mouse now: left stick moves the pointer, A clicks, B right-clicks, the D-pad scrolls. For the desktop, the Touchpad in the Remote tab works best.</string>
+    <string name="pocketpc_stream_no_gamepad_driver">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller as a gamepad does nothing there. Switch it to keyboard keys for games (left stick = W A S D, A = jump), or to a mouse for the desktop. Neither needs anything on the PC. To use it as a gamepad, install ViGEmBus on the PC (run install-pc.ps1 again, or Sunshine\'s web page → Troubleshooting) and restart the PC.</string>
     <string name="pocketpc_stream_unlock">Unlock PocketPC</string>
     <string name="pocketpc_stream_locked_banner">PocketPC is locked: tap to unlock. Until then the PC can\'t pause this stream when someone uses its own mouse.</string>
     <string name="pocketpc_stream_unlock_why">So the PC can pause this stream when someone uses its own mouse or keyboard</string>
@@ -623,7 +636,7 @@
     <string name="pocketpc_safety_admin_on_note">PocketPC runs as administrator: the touchpad reaches administrator windows too. Switch it off when you no longer need it.</string>
     <string name="pocketpc_safety_admin_waiting">Asked: PocketPC runs as administrator once someone at the PC says yes to Windows\' prompt (or the next time it starts).</string>
     <string name="pocketpc_safety_admin_off_done">PocketPC runs as a normal user again the next time it starts.</string>
-    <string name="pocketpc_safety_gamepad_missing">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller can\'t act as a gamepad there. During a stream, switch it to mouse mode (✕ Exit → Use the on-screen controller as a mouse), or install the driver on the PC (see the README, \"On-screen controller does nothing\").</string>
+    <string name="pocketpc_safety_gamepad_missing">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller can\'t act as a gamepad there. During a stream, switch it to keyboard keys for games or to a mouse for the desktop (✕ Exit → On-screen controller), or install the driver on the PC (see the README, \"On-screen controller does nothing\").</string>
     <string name="pocketpc_safety_gamepad_installed">Virtual gamepad driver: installed on the PC.</string>
 
     <!-- Access: nothing at home open to the internet -->

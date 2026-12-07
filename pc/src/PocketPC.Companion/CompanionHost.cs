@@ -47,6 +47,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly WindowsEmergencyHotkey _hotkey;
     private readonly WindowsLocalInput _localInput;
     private readonly WindowsInputInjector _injector;
+    private readonly TextFocusWatcher _textFocus;
 
     public CompanionHost(CompanionPaths paths, StartupOptions? options = null)
     {
@@ -152,6 +153,10 @@ internal sealed class CompanionHost : IAsyncDisposable
             GamepadDriver = WindowsInputInjector.GamepadDriverState(),
         });
         Remote.Commands.Register("input.adminMode", call => Task.FromResult(AdminModeCommand(call)));
+        // While a phone streams: does a text box have the focus here? The phone then opens its keyboard by itself.
+        _textFocus = new TextFocusWatcher(
+            Remote.State, new WindowsTextFocusProbe(LoggerFactory.CreateLogger<WindowsTextFocusProbe>()),
+            LoggerFactory.CreateLogger<TextFocusWatcher>());
         if (_injector.Elevated)
         {
             Log.LogWarning("PocketPC runs as administrator: the touchpad also reaches administrator windows");
@@ -386,6 +391,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync(); // phones' streams' links close: nothing they held stays held
+        _textFocus.Dispose();
         Safety.Dispose();
         _localInput.Dispose();
         _hotkey.Dispose();

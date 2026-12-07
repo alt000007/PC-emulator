@@ -112,11 +112,13 @@ internal static class TouchpadDiagnostics
 
         form.FocusTarget();
         Pump(200);
+        var textFocusOnTarget = AskTextFocus();
         Send(new { t = "scroll", v = -240, h = 120 });
         var wheel = form.Counts();
 
         form.FocusText();
         Pump(200);
+        var textFocusOnTextBox = AskTextFocus();
         Send(new { t = "text", s = "hi!" });
         Send(new { t = "key", k = "backspace" });
         var typed = form.TypedText;
@@ -137,6 +139,12 @@ internal static class TouchpadDiagnostics
             heldAfterDrop,
             wheel = new { vertical = wheel.WheelVertical, horizontal = wheel.WheelHorizontal },
             typed,
+            textFocus = new
+            {
+                onTarget = textFocusOnTarget.Editable,
+                onTextBox = textFocusOnTextBox.Editable,
+                error = textFocusOnTarget.Error ?? textFocusOnTextBox.Error,
+            },
             ownWindowProbe = probe.BlockedReason,
             admin,
             log,
@@ -178,6 +186,28 @@ internal static class TouchpadDiagnostics
             child = result,
             clickReachedAdminWindow = form.Counts().Left > before,
         };
+    }
+
+    /// <summary>
+    /// Whether a text box has the focus, as a streaming phone would be told. Asked from another thread (like the
+    /// companion's timer) while this window keeps answering.
+    /// </summary>
+    private static (bool Editable, string? Error) AskTextFocus()
+    {
+        var probe = new WindowsTextFocusProbe(NullLogger.Instance);
+        var ask = Task.Run(probe.FocusIsEditable);
+        var deadline = Stopwatch.GetTimestamp() + (long)(10 * (double)Stopwatch.Frequency);
+        while (!ask.IsCompleted && Stopwatch.GetTimestamp() < deadline)
+        {
+            Pump(20);
+        }
+
+        if (!ask.IsCompleted)
+        {
+            return (false, "no answer within 10 s");
+        }
+
+        return ask.IsFaulted ? (false, ask.Exception!.GetBaseException().ToString()) : (ask.Result, null);
     }
 
     private static void Pump(int milliseconds)

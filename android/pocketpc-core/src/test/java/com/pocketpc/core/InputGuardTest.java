@@ -246,6 +246,27 @@ class InputGuardTest {
     }
 
     @Test
+    void keys_mode_can_tell_a_key_was_let_go_during_a_pause_and_press_it_again() {
+        // The on-screen controller in keys mode holds W (stick up) and the left mouse button (RT).
+        assertTrue(guard.keyDown((short) 0x57, (byte) 0, (byte) 0));
+        assertTrue(guard.mouseButtonDown(LEFT));
+        assertTrue(guard.isKeyHeld((short) 0x57));
+        assertTrue(guard.isMouseButtonHeld(LEFT));
+
+        // Someone uses the PC's own mouse: everything is let go, and new presses wait.
+        guard.setPaused(InputGuard.PAUSE_LOCAL_INPUT, true);
+        assertFalse(guard.isKeyHeld((short) 0x57));
+        assertFalse(guard.isMouseButtonHeld(LEFT));
+        assertFalse(guard.keyDown((short) 0x57, (byte) 0, (byte) 0), "still paused");
+        assertFalse(guard.isKeyHeld((short) 0x57));
+
+        // The PC is quiet again and the thumb is still on the stick: the key goes down again.
+        guard.setPaused(InputGuard.PAUSE_LOCAL_INPUT, false);
+        assertTrue(guard.keyDown((short) 0x57, (byte) 0, (byte) 0));
+        assertTrue(guard.isKeyHeld((short) 0x57));
+    }
+
+    @Test
     void modifier_keys_are_recognised() {
         assertTrue(InputGuard.isModifierKey((short) 0x10));
         assertTrue(InputGuard.isModifierKey((short) 0x5B));

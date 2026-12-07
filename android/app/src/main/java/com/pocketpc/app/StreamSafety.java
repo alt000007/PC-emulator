@@ -72,16 +72,47 @@ public final class StreamSafety {
         /** Cancels every touch the stream is tracking (so no finger-lift can be lost). */
         void cancelStreamTouches();
 
-        /** Whether the on-screen controller works as a mouse right now (left stick = pointer, A = left, B = right). */
-        boolean isOverlayMouseMode();
+        /**
+         * What the on-screen controller is right now: {@link #MODE_GAMEPAD}, {@link #MODE_MOUSE} (left stick =
+         * pointer, A = left click, B = right click) or {@link #MODE_KEYS} (W A S D, Space, mouse look...).
+         */
+        int getOverlayMode();
 
-        /** Switches the on-screen controller between gamepad and mouse. */
-        void setOverlayMouseMode(boolean on);
+        /** Switches what the on-screen controller is (and remembers it for the next stream). */
+        void setOverlayMode(int mode);
+
+        /** Keys mode: whether the right stick holds the right mouse button while it turns the camera. */
+        boolean isCameraDrag();
+
+        void setCameraDrag(boolean on);
 
         /** The PC's gamepad driver state from its input section: "installed", "missing" or "unknown". */
         default void onGamepadDriver(String state) {
         }
+
+        /** Opens or closes the phone's keyboard (typing goes to the PC). */
+        void toggleKeyboard();
+
+        /**
+         * The PC says whether a text box has the keyboard focus there (a Windows text field: the browser's address
+         * bar, a search box, a chat app...). Games that draw their own text boxes don't tell Windows.
+         */
+        default void onPcTextFocus(boolean editable) {
+        }
     }
+
+    /** The on-screen controller is a gamepad (games that support controllers; needs the PC's gamepad driver). */
+    public static final int MODE_GAMEPAD = 0;
+    /** The on-screen controller is a mouse (the desktop). */
+    public static final int MODE_MOUSE = 1;
+    /** The on-screen controller is a keyboard and mouse (W A S D: Roblox and other PC games, no driver needed). */
+    public static final int MODE_KEYS = 2;
+    /** What the on-screen controller was last time (one of the MODE_ values). */
+    public static final String PREF_OVERLAY_MODE = "pocketpc_osc_mode";
+    /** Keys mode: the right stick holds the right mouse button while it moves (default on). */
+    public static final String PREF_CAMERA_DRAG = "pocketpc_osc_camera_drag";
+    /** Open the phone's keyboard when a text box on the PC gets the focus (default on). */
+    public static final String PREF_AUTO_KEYBOARD = "pocketpc_auto_keyboard";
 
     /** The person's on-screen controller setting (Moonlight's preference). */
     public static final String PREF_OVERLAY = "checkbox_show_onscreen_controls";
@@ -92,6 +123,8 @@ public final class StreamSafety {
     private static final String PREF_LAST_NOTICE = "pocketpc_last_input_notice";
     private static final String PREF_POLICY_PREFIX = "pocketpc_input_policy_";
 
+    /** The PC's live section saying whether a text box has the keyboard focus there: {"editable": true}. */
+    static final String TEXT_FOCUS_SECTION = "textFocus";
     private static final long TICK_MS = 250;
     private static final long RECONNECT_MIN_MS = 2000;
     private static final long RECONNECT_MAX_MS = 30000;
@@ -113,6 +146,7 @@ public final class StreamSafety {
     };
 
     private Button exitButton;
+    private Button keyboardButton;
     private TextView banner;
     private AlertDialog keepDialog;
     private KeepCountdown keepCountdown;
@@ -169,6 +203,9 @@ public final class StreamSafety {
                 .putBoolean(PREF_OVERLAY, false)
                 .putBoolean(PREF_OVERLAY_CONFIRMED, false)
                 .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false)
+                .remove(PREF_OVERLAY_MODE)
+                .remove(PREF_CAMERA_DRAG)
+                .remove(PREF_AUTO_KEYBOARD)
                 .remove(PREF_LAST_NOTICE);
         for (String key : prefs.getAll().keySet()) {
             if (key.startsWith(PREF_POLICY_PREFIX)) {
@@ -233,6 +270,35 @@ public final class StreamSafety {
         exitButton.setTranslationZ(64 * density);
         exitButton.setElevation(64 * density);
         root.addView(exitButton, exitParams);
+
+        // The phone's keyboard, one tap away (games draw their own text boxes, so the PC can't always say when to
+        // open it). Top right, clear of the exit button and the controller's top buttons.
+        keyboardButton = new Button(activity);
+        keyboardButton.setText(R.string.pocketpc_stream_keyboard_button);
+        keyboardButton.setContentDescription(activity.getString(R.string.pocketpc_stream_keyboard_description));
+        keyboardButton.setAllCaps(false);
+        keyboardButton.setTextColor(Color.WHITE);
+        keyboardButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        keyboardButton.setMinHeight(0);
+        keyboardButton.setMinimumHeight(0);
+        keyboardButton.setMinWidth(0);
+        keyboardButton.setMinimumWidth(0);
+        keyboardButton.setPadding((int) (12 * density), (int) (4 * density), (int) (12 * density), (int) (4 * density));
+        GradientDrawable keyboardPill = new GradientDrawable();
+        keyboardPill.setColor(0x99000000);
+        keyboardPill.setCornerRadius(16 * density);
+        keyboardPill.setStroke((int) density, 0x66FFFFFF);
+        keyboardButton.setBackground(keyboardPill);
+        keyboardButton.setFocusable(false);
+        keyboardButton.setOnClickListener(v -> host.toggleKeyboard());
+        FrameLayout.LayoutParams keyboardParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        keyboardParams.topMargin = (int) (6 * density);
+        keyboardButton.setTranslationX(112 * density); // just right of the exit button
+        keyboardButton.setTranslationZ(64 * density);
+        keyboardButton.setElevation(64 * density);
+        root.addView(keyboardButton, keyboardParams);
 
         banner = new TextView(activity);
         banner.setTextColor(Color.WHITE);
@@ -356,17 +422,25 @@ public final class StreamSafety {
             });
         }
         if (host.isOverlayShown()) {
-            // The desktop ignores a gamepad: mouse mode makes the on-screen controller a mouse (sent as a mouse).
-            final boolean mouse = host.isOverlayMouseMode();
-            labels.add(activity.getString(mouse ? R.string.pocketpc_stream_overlay_gamepad : R.string.pocketpc_stream_overlay_mouse));
-            actions.add(() -> {
-                host.cancelStreamTouches();
-                guard.releaseAll(mouse ? "controller back to gamepad" : "controller to mouse mode");
-                host.setOverlayMouseMode(!mouse);
-            });
+            // A gamepad only reaches games that support one (and needs the PC's gamepad driver); keys mode is a
+            // keyboard and mouse for PC games; mouse mode is for the desktop.
+            labels.add(activity.getString(R.string.pocketpc_stream_overlay_mode, modeName(host.getOverlayMode())));
+            actions.add(this::chooseOverlayMode);
+            if (host.getOverlayMode() == MODE_KEYS) {
+                final boolean drag = host.isCameraDrag();
+                labels.add(activity.getString(drag ? R.string.pocketpc_stream_camera_drag_on : R.string.pocketpc_stream_camera_drag_off));
+                actions.add(() -> {
+                    host.setCameraDrag(!drag);
+                    PreferenceManager.getDefaultSharedPreferences(activity).edit().putBoolean(PREF_CAMERA_DRAG, !drag).apply();
+                });
+            }
             labels.add(activity.getString(R.string.pocketpc_stream_overlay_off));
             actions.add(() -> turnOverlayOff(null));
         }
+        final boolean autoKeyboard = isAutoKeyboard(activity);
+        labels.add(activity.getString(autoKeyboard ? R.string.pocketpc_stream_auto_keyboard_on : R.string.pocketpc_stream_auto_keyboard_off));
+        actions.add(() -> PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                .putBoolean(PREF_AUTO_KEYBOARD, !autoKeyboard).apply());
         if (needsUnlock) {
             labels.add(activity.getString(R.string.pocketpc_stream_unlock));
             actions.add(this::unlockInPlace);
@@ -382,6 +456,75 @@ public final class StreamSafety {
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    /** Gamepad, keyboard and mouse, or mouse: switches at once and is remembered for the next stream. */
+    public void chooseOverlayMode() {
+        final int current = host.getOverlayMode();
+        final int[] modes = {MODE_KEYS, MODE_GAMEPAD, MODE_MOUSE};
+        String[] items = new String[modes.length];
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            items[i] = modeDescription(modes[i]);
+            if (modes[i] == current) {
+                checked = i;
+            }
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle(R.string.pocketpc_stream_overlay_mode_title)
+                .setSingleChoiceItems(items, checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    setOverlayMode(modes[which]);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /** Switches the controller's mode, letting go of everything the old mode held, and remembers it. */
+    public void setOverlayMode(int mode) {
+        if (mode == host.getOverlayMode()) {
+            return;
+        }
+        host.cancelStreamTouches();
+        guard.releaseAll("controller to " + modeName(mode));
+        host.setOverlayMode(mode);
+        PreferenceManager.getDefaultSharedPreferences(activity).edit().putInt(PREF_OVERLAY_MODE, mode).apply();
+    }
+
+    /** The controller's mode from last time (gamepad if never chosen). */
+    public static int savedOverlayMode(Context context) {
+        int mode = PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_OVERLAY_MODE, MODE_GAMEPAD);
+        return mode == MODE_MOUSE || mode == MODE_KEYS ? mode : MODE_GAMEPAD;
+    }
+
+    public static boolean savedCameraDrag(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_CAMERA_DRAG, true);
+    }
+
+    public static boolean isAutoKeyboard(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_AUTO_KEYBOARD, true);
+    }
+
+    private String modeName(int mode) {
+        switch (mode) {
+            case MODE_KEYS:
+                return activity.getString(R.string.pocketpc_stream_mode_keys);
+            case MODE_MOUSE:
+                return activity.getString(R.string.pocketpc_stream_mode_mouse);
+            default:
+                return activity.getString(R.string.pocketpc_stream_mode_gamepad);
+        }
+    }
+
+    private String modeDescription(int mode) {
+        switch (mode) {
+            case MODE_KEYS:
+                return activity.getString(R.string.pocketpc_stream_mode_keys_description);
+            case MODE_MOUSE:
+                return activity.getString(R.string.pocketpc_stream_mode_mouse_description);
+            default:
+                return activity.getString(R.string.pocketpc_stream_mode_gamepad_description);
+        }
     }
 
     private void turnOverlayOff(String why) {
@@ -609,10 +752,14 @@ public final class StreamSafety {
                     LiveEvent event;
                     while (linkWanted && (event = stream.next()) != null) {
                         JSONObject input = null;
+                        JSONObject textFocus = null;
                         boolean relevant = false;
                         if (LiveEvent.SNAPSHOT.equals(event.name)) {
                             input = event.sections().optJSONObject("input");
+                            // Not the text focus: (re)connecting mustn't pop the keyboard open; only a change does.
                             relevant = true;
+                        } else if (LiveEvent.STATE.equals(event.name) && TEXT_FOCUS_SECTION.equals(event.section())) {
+                            textFocus = event.value();
                         } else if (LiveEvent.STATE.equals(event.name) && "input".equals(event.section())) {
                             input = event.value();
                             relevant = true;
@@ -621,6 +768,16 @@ public final class StreamSafety {
                                 Sessions.forget(pc.pcId);
                             }
                             break;
+                        }
+                        if (textFocus != null) {
+                            final boolean editable = textFocus.optBoolean("editable", false);
+                            main.post(() -> {
+                                // Someone typing at the PC itself: that text box is theirs, don't pop the phone's
+                                // keyboard up for it.
+                                if (linkWanted && !(editable && guard.isPausedFor(InputGuard.PAUSE_LOCAL_INPUT))) {
+                                    host.onPcTextFocus(editable);
+                                }
+                            });
                         }
                         if (relevant) {
                             final InputPolicy p = InputPolicy.fromJson(input);

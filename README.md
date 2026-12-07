@@ -470,12 +470,15 @@ that path at all.
   - **The secure desktop** (administrator prompt, lock screen): it blocks input only while one is showing.
 
 ### What's fixed
-- **The on-screen controller can be a mouse:** ✕ Exit → **Use the on-screen controller as a mouse**. The left stick
-  moves the pointer, A = left click, B = right click, the D-pad scrolls. It's sent as mouse input, so it works on the
-  desktop and needs no driver. ✕ Exit → **On-screen controller back to gamepad** for games. Switching lets go of any
-  button the controller held.
+- **The on-screen controller has three modes:** ✕ Exit → **On-screen controller: … (change…)**:
+  - **Keyboard keys** for Roblox and other PC games: the stick walks with W A S D, A jumps. Needs nothing on the PC.
+    See [In Roblox and other PC games](#in-roblox-and-other-pc-games-keyboard-keys).
+  - **Gamepad** for games that support a controller (needs ViGEmBus on the PC).
+  - **Mouse** for the desktop: the left stick moves the pointer, A = left click, B = right click, the D-pad scrolls.
+
+  Switching lets go of anything the controller held, and the mode is remembered for the next stream.
 - **A missing driver is reported:** the PC checks for ViGEmBus. When it's missing, the stream says so once and offers
-  mouse mode, and the Remote tab → **Phone control & safety** shows it. The installer now offers to install it. See
+  keyboard keys or mouse mode, and the Remote tab → **Phone control & safety** shows it. The installer now offers to install it. See
   [On-screen controller does nothing](#on-screen-controller-does-nothing).
 - **The idle rule counts fingers:** a finger on the screen is never idle. Everything is still let go 5 s after the last
   finger lifts.
@@ -483,16 +486,69 @@ that path at all.
   which tells the phone at every moment whether input reaches the PC, and if not, why.
 
 ### On-screen controller does nothing
-1. **On the desktop:** a gamepad does nothing there. Use the **Touchpad** (Remote tab), or the controller in mouse mode
-   (✕ Exit → **Use the on-screen controller as a mouse**).
-2. **In a game:** the PC needs the virtual gamepad driver **ViGEmBus**. The Remote tab → **Phone control & safety**
-   says whether it's installed. To install it:
+1. **On the desktop:** a gamepad does nothing there. Use the **Touchpad** (Remote tab), or switch the controller to
+   **Mouse** (✕ Exit → **On-screen controller** → Mouse).
+2. **In a game:** switch the controller to **Keyboard keys** (✕ Exit → **On-screen controller** → Keyboard keys): it
+   works in any PC game that takes W A S D, with nothing to install. To use it as a real gamepad instead, the PC needs
+   the virtual gamepad driver **ViGEmBus**. The Remote tab → **Phone control & safety** says whether it's installed.
+   To install it:
    - run `install-pc.ps1` again and answer **Y** at "Install ViGEmBus now?", or
    - open Sunshine's web page on the PC (`https://localhost:47990`) → **Troubleshooting** → install ViGEmBus.
 
    Restart the PC afterwards.
 3. **Still nothing in a game:** check that the game accepts an Xbox controller, and look for "ViGEmBus" in Sunshine's
    log (web page → **Troubleshooting** → **Logs**).
+
+### Roblox: the character didn't walk (the cause)
+From your screen recording (Roblox, on-screen controller on):
+- **The controller was in mouse mode.** In that mode the stick only moves the pointer, A and B click and the D-pad
+  scrolls. Scrolling is what zoomed Roblox's camera in and out. Nothing in mouse mode presses a key, so the character
+  couldn't walk.
+- **Gamepad mode needs ViGEmBus on the PC**, and the stream couldn't warn you about it: the banner said **PocketPC is
+  locked**, and until you unlock, the PC can't tell the phone anything (including "no gamepad driver here").
+- **Fix:** a third mode, **Keyboard keys**, presses real keys, so Roblox gets exactly what a keyboard and mouse would
+  send, with no driver on the PC. Tap the banner to unlock, then ✕ Exit → **On-screen controller** → **Keyboard keys**.
+
+### In Roblox and other PC games (keyboard keys)
+✕ Exit → **On-screen controller** → **Keyboard keys**. It stays that way for the next streams.
+
+| On the controller | On the PC |
+|---|---|
+| Left stick | **W A S D** (walk). Pressed past 40 % of the way, let go below 30 %, so a resting thumb doesn't flicker |
+| Right stick | **Mouse** (look around). It also holds the right mouse button while it moves, which is what turns Roblox's camera (see below) |
+| A | **Space** (jump) |
+| B | **Left Shift** (Roblox: shift lock; other games: sprint) |
+| X / Y | **E** (interact) / **F** |
+| LB / RB | **Q** / **R** |
+| LT / RT | **Right** / **left mouse button** (aim / use, attack) |
+| D-pad up, right, down, left | **1 2 3 4** (hotbar slots) |
+| Start / Back | **Esc** (menu) / **Tab** (player list) |
+| Guide | **/** (opens the chat in Roblox and many games), and opens your phone's keyboard for it |
+| Left stick click / right stick click | **Left Ctrl** / **middle mouse button** |
+
+- **The camera:** in Roblox the mouse only turns the camera while the right button is held (or with shift lock on).
+  So the right stick holds it for you while it moves. For shooters, where the right button aims, switch that off:
+  ✕ Exit → **Right stick turns the camera by holding the right mouse button**. With shift lock on (B), the camera
+  follows the stick either way. Too fast or too slow? Change **Camera sensitivity** in Roblox's own settings.
+- **Nothing stays pressed:** everything still goes through the safety gate. Your own mouse and keyboard at the PC
+  win, everything is let go 5 s after your last finger lifts, and when the stream ends. A key let go during a pause
+  is pressed again if your thumb is still on the stick.
+- **The / key** is sent as the key where / is on a US keyboard. If your keyboard layout puts something else there and
+  the chat doesn't open, tap Roblox's chat icon and type with **⌨ Keyboard**.
+
+### Typing during a stream (your phone's keyboard)
+- **⌨ Keyboard** (top of the stream, next to ✕ Exit) opens and closes your phone's keyboard. What you type is typed
+  on the PC. A three-finger tap on the stream does the same.
+- **It opens by itself** when you click into a Windows text box: a browser's address bar or a page's text field,
+  the Start menu search, Notepad. It closes again when the focus leaves it (only if it opened by itself).
+  Switch this off with ✕ Exit → **Open my keyboard when a PC text box is selected**.
+- **Games draw their own text boxes** (Roblox's chat, in-game prompts), and Windows can't see inside them, so the
+  PC can't tell the phone. Tap **⌨ Keyboard** there, or press Guide in keyboard-keys mode (it opens the chat and the
+  keyboard together).
+- **How the PC knows:** while a phone streams, the PC asks Windows' accessibility interface (UI Automation, the one
+  screen readers use) 3 times a second whether the control with the keyboard focus takes text. Only "yes" or "no"
+  goes to the phone, never which window or what's in it. When no phone streams, it doesn't look at all.
+- It doesn't pop up while someone types at the PC itself.
 
 ### Touchpad: the phone as the PC's mouse and keyboard
 Remote tab → **Touchpad**. It works at home and away (through Tailscale), with or without a stream.
@@ -1188,6 +1244,22 @@ Hardware-test fixes ("verify, never assume"):
      project is archived upstream, but it's still what Sunshine uses on Windows; answering **n** skips it.
 115. **The on-screen controller's mouse mode is Moonlight's own mouse emulation** (left stick = pointer, A = left
      click, B = right click, D-pad = scroll). The ✕ Exit menu switches it; switching lets go of held buttons.
+116. **Keyboard keys mode uses a common PC-game layout** (W A S D, Space, Shift, E, F, Q, R, 1 to 4, Esc, Tab, / for
+     the chat, triggers = mouse buttons) chosen for Roblox first. It isn't remappable yet.
+117. **The right stick holds the right mouse button while it moves, on by default**, because that's what turns
+     Roblox's camera. It can be switched off for games where the right button aims.
+118. **Mouse look: 12 % dead zone, speed grows with the square of the tilt, 1,200 pixels a second at full tilt**,
+     sent every 16 ms. The game's own sensitivity setting is the place to tune it.
+119. **Stick keys press at 40 % and let go at 30 %** of the way, so a thumb near the edge doesn't make W flicker.
+120. **The controller's mode is remembered** between streams; it starts as **Gamepad** the first time. Remote tab →
+     **Reset settings** forgets it, along with the two settings below.
+121. **The phone's keyboard opens by itself for Windows text boxes, on by default.** It closes only if it opened by
+     itself, never on (re)connecting, and not while someone types at the PC.
+122. **Text boxes are recognised through UI Automation, only while a phone streams, 3 times a second**, and only the
+     yes/no is sent. An edit field counts unless it's read-only; a document counts only if it says it can be written
+     (a web page doesn't). If UI Automation isn't available, a blinking text cursor counts.
+123. **Guide is the chat key (/)** in keyboard-keys mode and opens the phone's keyboard with it. It's sent as the US
+     key position, like every key Moonlight sends.
 
 ## Tests
 
@@ -1221,7 +1293,9 @@ Hardware-test fixes ("verify, never assume"):
 | Dark screens come back | Automated: armed when the last phone leaves while the screens are dark, and fires after the set time; a phone coming back, or "never", cancels it; screens darkened with no phone connected are left alone; the lighting comes back with them. |
 | Phone: exit button and layout editing | **Manual** (Android screen): ✕ Exit is visible over the controller, also while editing the layout; ⚙ needs a long press; the banner says why input is paused. |
 | Touchpad moves the PC's pointer and clicks in a normal window; the status explains a block | **CI on Windows** (`--test-touchpad`, real Windows input into a test window): absolute and relative moves land where expected; 3 left clicks, a right, a middle and a double click reach the window; the drag holds the button; scrolling and typing arrive; PocketPC's own window never reads as blocked; a normal-user copy facing an **administrator window** reports `admin_window` and the phone is told. **C#:** the hello and status messages, moves, clicks, scrolls and keys reaching the PC, administrator window and secure desktop reported with nothing sent, bad messages answered with an error. **Java ↔ C# interop:** `thePcExplainsWhenInputIsBlocked`. **Manual:** open Task Manager at the PC and watch the touchpad say why it's blocked. |
-| On-screen controller on the desktop and in games | **Java:** a finger held still on the on-screen controller isn't idle; a lost finger lift is still let go. **Manual** (needs the phone and Sunshine): ✕ Exit → **Use the on-screen controller as a mouse**, then move and click on the desktop; switch back and try a game with ViGEmBus installed; with ViGEmBus missing the stream says so. |
+| On-screen controller on the desktop and in games | **Java:** a finger held still on the on-screen controller isn't idle; a lost finger lift is still let go. **Manual** (needs the phone and Sunshine): ✕ Exit → **On-screen controller** → Mouse, then move and click on the desktop; switch to Gamepad and try a game with ViGEmBus installed; with ViGEmBus missing the stream says so. |
+| On-screen controller as keyboard keys (Roblox) | **Java (`OscKeysTest`):** the stick gives W A S D (diagonals too) and doesn't flicker near the edge; every button's key; triggers and the right stick click are mouse buttons; a reset lets go of everything; the chat key is seen once; mouse look has its dead zone, full speed, no jump after a pause, and keeps fractions. **Java (`InputGuardTest`):** a key let go during a pause (real input at the PC) is pressed again afterwards, and nothing new is pressed while paused. **Manual:** in Roblox, walk, jump, turn the camera, open the chat with Guide. |
+| The phone's keyboard opens for PC text boxes | **C# (`TextFocusTests`):** nothing is looked at unless a phone streams; a text box getting and losing the focus is told; the stream ending stops it and says "no"; only `{"editable":…}` leaves the PC; a failing check reads as "no". **CI on Windows:** a real focused text box reads as a text box and the click target next to it doesn't. **Manual:** during a stream, click a browser's address bar: the phone's keyboard opens. |
 | Left, right, middle, double click, drag, scroll; no stuck button after a forced disconnect mid-drag | **Java (gestures):** tap, double tap, two- and three-finger taps, long press, tap-and-drag, Hold, two-finger scrolling both ways, small shakes, fast swipes, absolute mode, and going away mid-drag lets go. **C#:** drag holds until let go; nothing stays held when the connection ends mid-drag; a phone that goes quiet is let go after 2 s; flooding drops movement but never buttons. **Java ↔ C# interop:** `movesClicksDragsScrollsAndTypes`, `noStuckButtonWhenThePhoneDropsOffMidDrag`. **CI on Windows:** the left button isn't held after the connection drops mid-drag. |
 | Passkey on open and after the timeout; a wrong or cancelled unlock = no commands | **Java ↔ C# interop:** a new phone registers its passkey once before it can control the PC; a wrong, reused or cancelled unlock gets no session; locking ends the live connection and the touchpad. **C#:** unlock needs the registered passkey and a fresh challenge; only the PC resets a passkey; Sunshine pairing needs a session too. **Manual** (Android screen): open the app (it asks), leave it in the background past **Lock the app after** (it asks again), cancel the prompt (the Remote tab shows "Unlock with your passkey…" and the command log shows the refusals). |
 | Expired or missing session token rejected | **C#:** a paired phone without a session can do nothing (`401`); sessions expire when idle and when too old; risky actions ask for a fresh unlock. **Java ↔ C# interop:** a missing, made-up or old token is refused. |

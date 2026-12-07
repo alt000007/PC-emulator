@@ -36,6 +36,7 @@ Each feature publishes one section. A feature the PC doesn't offer (yet) has **n
 | `status` | 7 | CPU, RAM, GPU, temperatures, OBS live / recording, StreamPilot, whether Peek is allowed. Only measured while a phone has the Remote tab open. |
 | `access` | 8 | Away from home: Tailscale on the PC (connected or why not), its Tailscale address and key expiry, every address phones can use |
 | `input` | 11 | Phone control and the ways out: whether phones may send input, the on-screen controller, "your own input wins", the screens' auto-restore, safe mode, the emergency hotkey, changes waiting to be kept |
+| `textFocus` | 13 | `{"editable": bool}`: whether a text box has the keyboard focus on the PC, so a streaming phone can open its keyboard. Only looked at while a phone streams (about 3 times a second, UI Automation); `false` otherwise. Nothing else leaves the PC: not the window, the field or what's in it |
 
 ### Commands
 
@@ -498,14 +499,17 @@ The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only b
 | `bye` (just before the PC closes it) | `{"reason":"revoked" \| "remote_not_allowed" \| "shutting_down" \| "session_expired" \| "locked"}` |
 
 The stream screen opens its own live connection with `?stream=1` (and `&overlay=1` when the on-screen controller is
-shown), only to follow the `input` section. That's how the PC knows a phone streams, and lets go of what it held when
+shown), only to follow the `input` and `textFocus` sections. It opens the phone's keyboard when `textFocus.editable`
+changes to `true` (not from the snapshot, so reconnecting doesn't pop it up), and closes it again on `false` only if it
+opened it that way. That's how the PC knows a phone streams, and lets go of what it held when
 the connection ends. It's logged as `remote.live (streaming)` or `remote.live (streaming, on-screen controller)`.
 
 - If nothing changed for 20 s, the PC sends a keep-alive comment line (`: ping`). The phone gives up after 65 s of
   silence and reconnects.
 - If a section changes many times while the connection is busy (a slider being dragged), only the latest value is
   sent.
-- Sections are pushed when they change. Nothing is polled.
+- Sections are pushed when they change; the phone never asks again. (On the PC, `status` is measured only while a
+  phone has the Remote tab open, and `textFocus` only while one streams.)
 
 ## Passkey and sessions
 
