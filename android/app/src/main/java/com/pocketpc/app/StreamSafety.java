@@ -15,6 +15,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.limelight.LimeLog;
@@ -147,6 +148,15 @@ public final class StreamSafety {
 
     private Button exitButton;
     private Button keyboardButton;
+    /** 🔒 Lock and ☀ brightness, just right of the keyboard button (see {@link #placeQuickRow()}). */
+    private LinearLayout quickRow;
+    private QuickControls quick;
+    private FrameLayout root;
+    private float density;
+    /** The link's connection to PocketPC while it has a session (the quick controls use it), else null. */
+    private volatile CompanionClient linkClient;
+    /** The paired PC behind this stream, or null when it isn't paired with PocketPC. */
+    private volatile PairedPc linkPc;
     private TextView banner;
     private AlertDialog keepDialog;
     private KeepCountdown keepCountdown;
@@ -243,7 +253,9 @@ public final class StreamSafety {
 
     /** Adds the exit button and the status line on top of everything else on the stream screen. */
     public void attach(FrameLayout root) {
+        this.root = root;
         float density = activity.getResources().getDisplayMetrics().density;
+        this.density = density;
 
         exitButton = new Button(activity);
         exitButton.setText(R.string.pocketpc_stream_exit_button);
@@ -300,6 +312,57 @@ public final class StreamSafety {
         keyboardButton.setElevation(64 * density);
         root.addView(keyboardButton, keyboardParams);
 
+        // Beside the keyboard: lock the PC in one tap, and the PC screens' brightness. They need PocketPC on the PC,
+        // so they appear once the stream's PC turns out to be paired with it (startLink).
+        quick = new QuickControls(activity, new QuickControls.Link() {
+            @Override
+            public CompanionClient client() {
+                return linkClient;
+            }
+
+            @Override
+            public String pcId() {
+                PairedPc pc = linkPc;
+                return pc != null ? pc.pcId : null;
+            }
+
+            @Override
+            public String pcName() {
+                PairedPc pc = linkPc;
+                return pc != null ? pc.name : "";
+            }
+
+            @Override
+            public void needsUnlock() {
+                unlockInPlace();
+            }
+        });
+        quickRow = new LinearLayout(activity);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button lockButton = quickPill(R.string.pocketpc_quick_lock_icon, R.string.pocketpc_quick_lock_description);
+        lockButton.setOnClickListener(v -> quick.lock(v));
+        Button brightnessButton = quickPill(R.string.pocketpc_quick_brightness_icon, R.string.pocketpc_quick_brightness_description);
+        brightnessButton.setOnClickListener(v -> quick.showBrightness());
+        quickRow.addView(lockButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams brightnessParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        brightnessParams.leftMargin = (int) (6 * density);
+        quickRow.addView(brightnessButton, brightnessParams);
+        FrameLayout.LayoutParams quickParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.LEFT);
+        quickParams.topMargin = (int) (6 * density);
+        quickRow.setTranslationZ(64 * density);
+        quickRow.setElevation(64 * density);
+        quickRow.setVisibility(View.GONE);
+        root.addView(quickRow, quickParams);
+        View.OnLayoutChangeListener place = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> placeQuickRow();
+        root.addOnLayoutChangeListener(place);
+        exitButton.addOnLayoutChangeListener(place);
+        keyboardButton.addOnLayoutChangeListener(place);
+        quickRow.addOnLayoutChangeListener(place);
+
         banner = new TextView(activity);
         banner.setTextColor(Color.WHITE);
         banner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -321,6 +384,58 @@ public final class StreamSafety {
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         bannerParams.topMargin = (int) (44 * density);
         root.addView(banner, bannerParams);
+    }
+
+    /** A small round button like the exit and keyboard ones, for the quick controls. */
+    private Button quickPill(int text, int description) {
+        Button button = new Button(activity);
+        button.setText(text);
+        button.setContentDescription(activity.getString(description));
+        button.setAllCaps(false);
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding((int) (12 * density), (int) (4 * density), (int) (12 * density), (int) (4 * density));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0x99000000);
+        pill.setCornerRadius(16 * density);
+        pill.setStroke((int) density, 0x66FFFFFF);
+        button.setBackground(pill);
+        button.setFocusable(false);
+        return button;
+    }
+
+    /**
+     * 🔒 and ☀ go just right of the keyboard button. Where that would cover the on-screen controller's top-right
+     * buttons (its default layout) or run off the screen, they go just left of the exit button instead.
+     */
+    private void placeQuickRow() {
+        if (quickRow == null || root == null || quickRow.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        int width = root.getWidth();
+        int height = root.getHeight();
+        int rowWidth = quickRow.getWidth();
+        if (width == 0 || rowWidth == 0) {
+            return; // not measured yet; the layout listener comes back
+        }
+        float gap = 6 * density;
+        float right = keyboardButton.getX() + keyboardButton.getWidth() + gap;
+        float limit = width;
+        if (host.isOverlayShown()) {
+            limit = Math.min(limit, controllerTopRightLeft(width, height));
+        }
+        float x = right + rowWidth + gap <= limit ? right : exitButton.getX() - gap - rowWidth;
+        quickRow.setX(Math.max(0, x));
+    }
+
+    /** Where the on-screen controller's top-right buttons start in its default layout (Moonlight's 128×72 grid). */
+    private static float controllerTopRightLeft(int width, int height) {
+        float unit = height / 72f;
+        return unit * 96 + (width - height * 16f / 9f);
     }
 
     /** The stream is up: start the watchdog and the PC link, and ask about a newly enabled controller. */
@@ -365,6 +480,9 @@ public final class StreamSafety {
         started = false;
         main.removeCallbacks(tick);
         stopLink();
+        if (quick != null) {
+            quick.dismiss();
+        }
         guard.releaseAll("stream ended");
         PreferenceManager.getDefaultSharedPreferences(activity).edit()
                 .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false).commit();
@@ -395,6 +513,7 @@ public final class StreamSafety {
         PreferenceManager.getDefaultSharedPreferences(activity).edit()
                 .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false).commit();
         restartLink();
+        placeQuickRow(); // the controller's buttons are gone: room right of the keyboard again
     }
 
     /** Every input event the stream screen receives (touch, key, controller). */
@@ -697,6 +816,10 @@ public final class StreamSafety {
             LimeLog.info("PocketPC: this PC isn't paired with PocketPC; the phone-side protections still apply");
             return;
         }
+        linkPc = pc;
+        if (quickRow != null && quickRow.getVisibility() != View.VISIBLE) {
+            quickRow.setVisibility(View.VISIBLE); // placed by the layout listener once it's measured
+        }
         linkWanted = true;
         final boolean overlay = host.isOverlayShown();
         linkThread = new Thread(() -> runLink(pc, overlay), "PocketPC stream link");
@@ -747,6 +870,7 @@ public final class StreamSafety {
                 LiveStream stream = client.openLive(true, overlay);
                 setNeedsUnlock(false);
                 liveStream = stream;
+                linkClient = client;
                 wait = RECONNECT_MIN_MS;
                 try {
                     LiveEvent event;
@@ -792,6 +916,7 @@ public final class StreamSafety {
                 } finally {
                     stream.close();
                     liveStream = null;
+                    linkClient = null;
                 }
             } catch (Exception e) {
                 if (e instanceof CompanionException

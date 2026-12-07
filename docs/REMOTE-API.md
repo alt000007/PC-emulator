@@ -66,6 +66,7 @@ actions; this document lists them as they arrive.
 | `power.keepAwake` | `{"on":true \| false,"minutes"?:1-1440}` | none (without `minutes`: until switched off) | step 5 |
 | `power.action` | `{"action":"lock" \| "sleep" \| "restart" \| "shutdown","confirm":true,"seconds"?:5-120}` | `{"seconds":10}`: the countdown | step 5 |
 | `power.cancel` | none | none | step 5 |
+| `power.lockNow` | none | `{"locked":true}` once Windows says the session is locked; `{"locked":null}` when this PC can't tell | quick controls |
 | `power.nightLight` | `{"on":true \| false}` | none | step 5 |
 | `power.doNotDisturb` | `{"on":true \| false}` | none | step 5 |
 | `presets.apply` | `{"preset":"away" \| "night" \| "normal","auto"?:true}` | `{"skipped":["brightness: privacy_on"]}`: what couldn't be applied | step 6 |
@@ -104,7 +105,13 @@ method at once.
 - `already_pending` (409): another action is counting down; cancel it first
 - `nothing_pending` (409): `power.cancel` with nothing counting down
 - `not_supported` (409): this Windows has no night light, or stores it in a layout PocketPC doesn't know
-- `not_applied` (502): the setting was written but Windows didn't take it
+- `not_applied` (502): the setting was written but Windows didn't take it; for `power.lockNow`, Windows accepted the
+  lock but the session still wasn't locked 3 s later (`detail` says so)
+- `device_error` (502): `power.lockNow` and Windows refused to lock
+
+`power.lockNow` is the phone's one-tap Lock (🔒 beside ⌨ Keyboard): it locks at once, without `confirm` or a countdown,
+because locking loses nothing and only protects the PC. It isn't a risky action. A lock counting down from
+`power.action` is replaced by it; any other action counting down carries on.
 
 `power.action` never acts at once: the PC shows "Shutting down in 10 s (asked by Pixel) – Cancel" on top of everything,
 and the `power` section carries the countdown, so it can be cancelled from the phone or at the PC. When it ends, the
@@ -184,6 +191,10 @@ roles: console, multimedia, communications).
 - `error` is `"no_reply"` while the last change was refused by the monitor; the next accepted change clears it.
 - Changes are shown at once and written to the monitor in the background, one at a time with 50 ms between writes.
   While a slider is dragged, only the latest value is written next.
+- `verified` is `"confirmed"` once the monitor reported the last written values back, `"not_confirmed"` (with
+  `verifyDetail`) when it didn't, and `null` before any change and while a new change waits to be read back (an
+  earlier `"confirmed"` says nothing about a new value). After `"not_confirmed"`, `brightness`/`contrast` are what the
+  monitor reports, not what was asked.
 - `locked` is `"privacy"` while privacy mode is on (phone changes are refused with `privacy_on`), else `null`.
 
 #### The `privacy` section

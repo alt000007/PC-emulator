@@ -141,14 +141,22 @@ public sealed class DisplayControllerTests : IDisposable
         await _display.FlushAsync();
         Assert.Equal("confirmed", MonitorJson("mon-a").GetProperty("verified").GetString());
 
+        // A new value isn't "confirmed" by the last one's read-back: unverified until the monitor reports it.
+        _backend.WriteDelay = TimeSpan.FromSeconds(1);
+        Assert.True((await Run("display.setBrightness", new { monitor = "mon-a", value = 45 })).IsOk);
+        Assert.Equal(JsonValueKind.Null, MonitorJson("mon-a").GetProperty("verified").ValueKind);
+        await _display.FlushAsync();
+        Assert.Equal("confirmed", MonitorJson("mon-a").GetProperty("verified").GetString());
+        _backend.WriteDelay = TimeSpan.Zero;
+
         // The monitor says "OK" to the write but doesn't change: the phone shows what it really is, and why.
         _backend.IgnoreWrites.Add("mon-a");
         Assert.True((await Run("display.setBrightness", new { monitor = "mon-a", value = 10 })).IsOk);
         await _display.FlushAsync();
         var monitor = MonitorJson("mon-a");
         Assert.Equal("not_confirmed", monitor.GetProperty("verified").GetString());
-        Assert.Contains("brightness reads 40, not 10", monitor.GetProperty("verifyDetail").GetString(), StringComparison.Ordinal);
-        Assert.Equal(40, monitor.GetProperty("brightness").GetInt32()); // what the monitor says, not what was asked
+        Assert.Contains("brightness reads 45, not 10", monitor.GetProperty("verifyDetail").GetString(), StringComparison.Ordinal);
+        Assert.Equal(45, monitor.GetProperty("brightness").GetInt32()); // what the monitor says, not what was asked
 
         // A monitor that doesn't answer at all isn't "confirmed" either.
         _backend.IgnoreWrites.Clear();

@@ -12,7 +12,8 @@ namespace PocketPC.Companion;
 /// <item>Keep awake: a "system required" power request (shows in <c>powercfg /requests</c> as PocketPC). The screens
 /// can still turn off; the PC doesn't sleep.</item>
 /// <item>Lock (<c>LockWorkStation</c>), sleep (<c>SetSuspendState</c>), restart and shut down (<c>ExitWindowsEx</c>,
-/// graceful: apps can save, only hung ones are closed).</item>
+/// graceful: apps can save, only hung ones are closed). Whether the lock really happened comes from the session's own
+/// lock flag (<c>WTSQuerySessionInformation</c>).</item>
 /// <item>Night light: Windows has no API. Its state is a small binary value in the registry, in the layout the
 /// community documented; anything else is reported as unknown rather than written.</item>
 /// <item>Do Not Disturb: Windows' notifications master switch (Settings → Notifications), <c>ToastEnabled</c>.</item>
@@ -121,6 +122,39 @@ internal sealed class WindowsPowerBackend : IPowerBackend, IDisposable
                 return EnableShutdownPrivilege() && ExitWindowsEx(EwxPowerOff | EwxForceIfHung, ReasonPlanned);
             default:
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether this session is locked, from Windows' own session flags (<c>WTSSessionInfoEx</c>: 0 locked, 1 unlocked,
+    /// anything else unknown). Needs no administrator. Null when Windows doesn't say.
+    /// </summary>
+    public bool? IsLocked()
+    {
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, WtsCurrentSession, WtsSessionInfoEx, out var buffer, out var bytes))
+        {
+            _logger.LogDebug("Reading the session's lock state failed ({Error})", Marshal.GetLastWin32Error());
+            return null;
+        }
+
+        try
+        {
+            // WTSINFOEXW: Level (4 bytes), then WTSINFOEX_LEVEL1_W at 8 (8-aligned): SessionId, SessionState, SessionFlags.
+            if (bytes < 20 || Marshal.ReadInt32(buffer, 0) != 1)
+            {
+                return null;
+            }
+
+            return Marshal.ReadInt32(buffer, 16) switch
+            {
+                WtsSessionStateLock => true,
+                WtsSessionStateUnlock => false,
+                _ => null,
+            };
+        }
+        finally
+        {
+            WTSFreeMemory(buffer);
         }
     }
 
@@ -287,6 +321,10 @@ internal sealed class WindowsPowerBackend : IPowerBackend, IDisposable
     private const uint TokenAdjustPrivileges = 0x20;
     private const uint TokenQuery = 0x08;
     private const uint SePrivilegeEnabled = 0x02;
+    private const int WtsCurrentSession = -1;
+    private const int WtsSessionInfoEx = 25;
+    private const int WtsSessionStateLock = 0;
+    private const int WtsSessionStateUnlock = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct REASON_CONTEXT
@@ -330,6 +368,12 @@ internal sealed class WindowsPowerBackend : IPowerBackend, IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool LockWorkStation();
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr memory);
 
     [DllImport("powrprof.dll", SetLastError = true)]
     private static extern bool SetSuspendState(bool hibernate, bool force, bool wakeupEventsDisabled);
