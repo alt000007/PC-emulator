@@ -14,6 +14,13 @@ import com.limelight.R;
  * newer), so the stream screen can unlock without being covered (covering it ends the stream).
  */
 final class UserCheck {
+    /**
+     * BiometricPrompt's error for its negative button ("Use screen lock"). The framework keeps this constant hidden from
+     * apps (BiometricConstants.BIOMETRIC_ERROR_NEGATIVE_BUTTON); some versions still report it next to the button's
+     * own listener, so it is ignored here.
+     */
+    private static final int ERROR_NEGATIVE_BUTTON = 13;
+
     private UserCheck() {
     }
 
@@ -59,7 +66,7 @@ final class UserCheck {
                         @Override
                         public void onAuthenticationError(int errorCode, CharSequence errString) {
                             switch (errorCode) {
-                                case BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON:
+                                case ERROR_NEGATIVE_BUTTON:
                                     return; // "Use screen lock": its own listener carries on
                                 case BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED:
                                 case BiometricPrompt.BIOMETRIC_ERROR_CANCELED:
