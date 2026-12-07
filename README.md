@@ -592,7 +592,8 @@ checks the signature against the key it saved when you set the passkey up, and g
 - a request with a missing or expired session is refused (`401`), and nothing is done;
 - a cancelled or failed unlock leaves the phone without a session: the PC takes no commands from it.
 
-Streaming isn't locked out by the PC (Sunshine has its own pairing), but the app lock covers the stream screen too.
+Setting up streaming needs a session too. The stream itself then goes through Sunshine, which has its own pairing
+and knows nothing about sessions, so for streams it's the app lock that protects you: it covers the stream screen too.
 
 **If the passkey is lost** (new phone lock, app data cleared, phone reset): only the PC can reset it, never the phone
 alone. On the PC, right-click the PocketPC tray icon → **Phone control** → **Reset a phone's passkey** → the phone (or
