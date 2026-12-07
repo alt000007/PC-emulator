@@ -365,7 +365,7 @@ public sealed class DisplayController : IDisposable
                     {
                         case BrightnessMethod.Monitor:
                             var raw = (uint)Math.Round(percent * m.Scan.Brightness!.Value.Maximum / 100.0);
-                            m.Track(code, raw);
+                            m.Queued(code, raw);
                             writes.Add((m.Scan.Id, raw));
                             _lastBrightness[m.Scan.Id] = percent;
                             break;
@@ -373,6 +373,8 @@ public sealed class DisplayController : IDisposable
                             var level = Math.Max(percent / 100.0, LowestWindowsDimming);
                             _dimmingRequested[m.Scan.Id] = Math.Max(level, KnownFloor(m.Scan.Id));
                             dims.Add((m.Scan.Id, level));
+                            m.Verified = null; // a DDC/CI read-back says nothing about the dimming
+                            m.VerifyDetail = null;
                             _lastBrightness[m.Scan.Id] = percent;
                             break;
                     }
@@ -387,7 +389,7 @@ public sealed class DisplayController : IDisposable
                 foreach (var m in capable)
                 {
                     var raw = (uint)Math.Round(percent * Reading(m.Scan, code)!.Value.Maximum / 100.0);
-                    m.Track(code, raw);
+                    m.Queued(code, raw);
                     writes.Add((m.Scan.Id, raw));
                 }
             }
@@ -527,7 +529,7 @@ public sealed class DisplayController : IDisposable
             foreach (var m in capable)
             {
                 var value = on ? MccsCapabilities.PowerOn : m.Scan.PowerOffValue!.Value;
-                m.Track(MccsCapabilities.PowerMode, value);
+                m.Queued(MccsCapabilities.PowerMode, value);
                 writes.Add((m.Scan.Id, value));
             }
         }
@@ -563,7 +565,7 @@ public sealed class DisplayController : IDisposable
                 return false;
             }
 
-            m.Track(code, raw);
+            m.Queued(code, raw);
         }
 
         Writer(monitorId).Enqueue(code, raw);
@@ -1403,7 +1405,10 @@ public sealed class DisplayController : IDisposable
         /// <summary>Windows' reason for the last refused write, when it gave one.</summary>
         public string? ErrorDetail { get; set; }
 
-        /// <summary>"confirmed" / "not_confirmed" after the last writes were read back; null before any write.</summary>
+        /// <summary>
+        /// "confirmed" / "not_confirmed" after the last writes were read back; null before any write and while new writes
+        /// wait to be read back (an earlier "confirmed" says nothing about a new value).
+        /// </summary>
         public string? Verified { get; set; }
 
         public string? VerifyDetail { get; set; }
@@ -1418,6 +1423,14 @@ public sealed class DisplayController : IDisposable
         {
             Error = null;
             ErrorDetail = null;
+            Verified = null;
+            VerifyDetail = null;
+        }
+
+        /// <summary>A value about to be written: shown at once, and not verified until it's read back.</summary>
+        public void Queued(byte code, uint raw)
+        {
+            Track(code, raw);
             Verified = null;
             VerifyDetail = null;
         }

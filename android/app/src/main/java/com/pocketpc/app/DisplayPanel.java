@@ -111,7 +111,7 @@ final class DisplayPanel implements RemotePanel {
      * How this monitor's brightness slider works: "monitor" (DDC/CI) or "windows" (Windows dimming), null when it
      * has none. A PC from before Windows dimming only sends {@code ddc} and {@code brightness}.
      */
-    private static String brightnessVia(JSONObject m) {
+    static String brightnessVia(JSONObject m) {
         if (m.has("brightnessVia")) {
             return m.isNull("brightnessVia") ? null : m.optString("brightnessVia", null);
         }

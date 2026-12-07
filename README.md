@@ -273,6 +273,9 @@ What PocketPC can't do through G HUB, and says so:
 - **Lock, Sleep, Restart, Shut down:** the phone asks first ("Shut down the PC?", with what it means), then the PC shows
   **Shutting down in 10 s (asked by your phone) – Cancel** on top of everything. **Cancel** works on the phone and at the
   PC (closing the notice or pressing Esc cancels too). One action at a time. If Windows refuses, the phone says so.
+- **One-tap Lock (🔒)** beside **⌨ Keyboard**, on the stream and the touchpad: locks at once, no question and no
+  countdown (see [Lock and brightness beside ⌨ Keyboard](#lock-and-brightness-beside--keyboard)). The phone says
+  "locked" only after Windows reports the session locked.
 - **Night light** and **Do Not Disturb** (Windows' notifications off: no banners, no notification sounds). A switch is
   hidden when this Windows doesn't offer it.
 - Everything is in the command log, including the countdown's end: `PC (countdown) | - | power.shutdown | done (asked by Pixel)`.
@@ -593,6 +596,30 @@ From your screen recording (Roblox, on-screen controller on):
   goes to the phone, never which window or what's in it. When no phone streams, it doesn't look at all.
 - It doesn't pop up while someone types at the PC itself.
 
+### Lock and brightness beside ⌨ Keyboard
+Two small buttons sit right next to **⌨ Keyboard**: at the top of a stream (as **🔒** and **☀**) and in the
+touchpad's button row (as **🔒 Lock** and **☀**). They need the PC to be paired with PocketPC, so they don't appear
+in a stream of a PC that isn't.
+- **🔒 Lock** locks the PC at once: Windows' lock screen, like Win+L. Nothing closes, games and downloads keep
+  running, and you unlock it at the PC with your Windows PIN or password. There's no question and no countdown,
+  because locking loses nothing and only protects the PC (sleep, restart and shut down still ask and count down, in
+  Remote → Power). **Verified:** the phone says "🔒 *PC* is locked." only after the PC has read Windows' own lock flag
+  for its session (it waits up to 3 s for it). If Windows refuses, or accepts but doesn't lock, the phone says that
+  instead. A lock that was already counting down from Remote → Power is replaced by this one; a shutdown counting down
+  carries on.
+- **☀** opens **Screen brightness**: one slider with **−** and **+** (5 % steps) for every screen that takes
+  brightness, like Remote → Screens → All screens: through the screen's own control (DDC/CI), or Windows dimming for
+  a screen that ignores it (see [When the brightness slider doesn't change the screen](#when-the-brightness-slider-doesnt-change-the-screen)).
+  Screens that can't (a virtual screen) are listed with the reason. While privacy mode is on, brightness waits
+  (privacy mode puts the screens back exactly when it ends). **Verified:** 2 s after a change the phone asks the PC
+  whether the screen reported the new value back, and shows **✓ The screen reports 60 % back.** (or **✓ Windows
+  dimmed the screen to 60 %.**), or what the screen really reports and why. If the screen ignored the change, it
+  says PocketPC switches it to Windows dimming if it happens again; the next change then really dims the screen.
+- They use the stream's or the touchpad's own connection to PocketPC, so they work at home and through Tailscale. If
+  the phone's PocketPC session has run out, tapping one asks for the passkey (in place during a stream).
+- **Where they sit in a stream:** right of ⌨ Keyboard, unless the on-screen controller's top-right buttons (its default
+  layout) or the screen's edge are in the way; then they move to the left of ✕ Exit.
+
 ### Touchpad: the phone as the PC's mouse and keyboard
 Remote tab → **Touchpad**. It works at home and away (through Tailscale), with or without a stream.
 
@@ -610,6 +637,7 @@ Remote tab → **Touchpad**. It works at home and away (through Tailscale), with
 - **Buttons under the pad:** **Left**, **Middle**, **Right** (held as long as your finger is on them, so you can drag
   with them too) and **Hold (drag)**, which keeps the left button down until you switch it off or tap the pad.
 - **⌨ Keyboard** opens the phone's keyboard; what you type is typed on the PC (Backspace, Enter, arrows included).
+- **🔒 Lock** and **☀** (brightness), beside it: see [Lock and brightness beside ⌨ Keyboard](#lock-and-brightness-beside--keyboard).
 - **Shortcuts:** Esc, Enter, Tab, Alt+Tab, Win, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+A, Backspace, Delete, the
   arrows, Win+D, Alt+F4 and Ctrl+Shift+Esc (Task Manager).
 - **Ctrl+Alt+Del isn't possible from any app.** Windows reserves it for the person at the PC: that's how it makes sure
@@ -1303,16 +1331,29 @@ Hardware-test fixes ("verify, never assume"):
      (a web page doesn't). If UI Automation isn't available, a blinking text cursor counts.
 123. **Guide is the chat key (/)** in keyboard-keys mode and opens the phone's keyboard with it. It's sent as the US
      key position, like every key Moonlight sends.
-124. **Brightness is "Automatic" for every monitor**: the screen's own control (DDC/CI) first, Windows dimming after
+124. **The one-tap Lock acts at once (you chose this).** It's a new command, `power.lockNow`, so the countdown rule
+     for Remote → Power stays as it was. It isn't a risky action (no fresh passkey): locking only protects the PC.
+     "Locked" comes from Windows' session lock flag (`WTSQuerySessionInformation`, no administrator needed), checked
+     every 0.1 s for up to 3 s; a PC that can't tell answers "can't confirm" rather than "locked".
+125. **One brightness slider for all screens**, with − and + in 5 % steps, rather than one per screen: it's a quick
+     control. The slider starts at the average of the screens; a screen can still be set on its own in Remote →
+     Screens. It sends at most one change every 0.15 s while dragged, and the final value on release.
+126. **The brightness check waits 2 s** after the last change, then asks the PC once. A screen's earlier "confirmed"
+     no longer counts for a new value: the PC clears it as soon as a new value is queued (this also makes
+     Remote → Screens more exact).
+127. **In a stream, 🔒 and ☀ are icons only** (the description is read out by TalkBack) so they fit beside ⌨ Keyboard on
+     a 20:9 phone in landscape without covering the on-screen controller's top-right buttons. If you moved those
+     buttons in the layout editor, the quick buttons don't know; drag the controller's buttons elsewhere if they meet.
+128. **Brightness is "Automatic" for every monitor**: the screen's own control (DDC/CI) first, Windows dimming after
      the screen ignored or refused brightness **twice in a row**. One miss could be the cable; two is the monitor.
      A monitor that doesn't answer at all (asleep, unplugged) doesn't count.
-125. **Each DDC/CI write is tried 3 times** (50 ms, then 100 ms apart), and checked **250 ms** later, with **one**
+129. **Each DDC/CI write is tried 3 times** (50 ms, then 100 ms apart), and checked **250 ms** later, with **one**
      rewrite if the value didn't stick. More tries would make a dragged slider lag on a flaky cable.
-126. **Windows dimming stops at 20 %** even if Windows would accept darker, so a mistaken drag can't make the screen
+130. **Windows dimming stops at 20 %** even if Windows would accept darker, so a mistaken drag can't make the screen
      unreadable. Windows' own limit on your PC is higher (about 50 %), and the phone shows it.
-127. **Windows dimming is put back when PocketPC closes and applied again when it starts**, so a crash, uninstall or
+131. **Windows dimming is put back when PocketPC closes and applied again when it starts**, so a crash, uninstall or
      another user never inherits a dimmed screen; after a crash or in safe mode it starts at normal brightness.
-128. **When another program changes the colour table, PocketPC leaves it alone** (no fight with Night light or
+132. **When another program changes the colour table, PocketPC leaves it alone** (no fight with Night light or
      f.lux); move the slider again to dim from what that program set.
 
 ## Tests
@@ -1358,6 +1399,7 @@ Hardware-test fixes ("verify, never assume"):
 | Works over mobile data through Tailscale, no ports open on the router | **C#:** the router check (SSDP and UPnP answers from a fake router: a forward to this PC found, others counted, only read-only actions used, no UPnP = nothing open, Sunshine's UPnP setting = open, an address outside the home network never contacted). **Java:** the check from outside tells open from closed and only takes an address. **CI on Windows:** `--test-exposure` asks the runner's network. **Manual:** with Tailscale set up, switch Wi-Fi off: the top line says **Tailscale over mobile data** with the delay; use the touchpad and stream Desktop; tap **Check from outside (mobile data)**: all ports closed. |
 | Emergency hotkey and "real input wins" while controlling remotely | **C#:** the real mouse on the PC wins and lets go of the phone's drag; the emergency stop blocks the touchpad. **Java ↔ C# interop:** `realInputAndTheEmergencyHotkeyStillWinDuringRemoteControl`, also with the data saver on (`onMobileDataTheSaverStillMovesClicksAndKeepsTheConnectionAlive`). **Manual:** use the touchpad over Tailscale, move the PC's mouse, then press Ctrl+Alt+Shift+P. |
 | Debug trace | **C#:** each step is reported with timestamps (received, done, result, window). **Java ↔ C# interop:** each traced event comes back with its result and round trip. |
+| One-tap Lock and quick brightness | **C# (`PowerTests`):** `power.lockNow` locks at once with no countdown and answers "locked" only when the session reports locked; Windows refusing is `device_error`; accepted but never locked is `not_applied` with the reason; a PC that can't tell says so (also in the command log); it replaces a lock countdown but leaves a shutdown counting; it isn't a risky action. **C# (`DisplayTests`):** a new brightness value isn't "confirmed" by the previous value's read-back. **On this PC:** Windows' session lock flag read as "unlocked" (session 1, Console) before any lock. **Manual** (phone and PC): during a stream and on the touchpad, tap 🔒 (the PC locks, the phone says it's locked); tap ☀, move the slider and − / +, and watch the monitor change and the ✓ line appear. |
 
 ## Development
 

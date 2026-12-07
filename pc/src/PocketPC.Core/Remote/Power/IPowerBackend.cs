@@ -27,6 +27,12 @@ public interface IPowerBackend
     /// <summary>Locks, sleeps, restarts or shuts down now. False when Windows refused.</summary>
     bool Execute(PowerAction action);
 
+    /// <summary>
+    /// Whether PocketPC's Windows session is locked right now (the lock screen is up); null when this backend can't tell.
+    /// Used to check that a lock really happened: Windows' lock call only starts it.
+    /// </summary>
+    bool? IsLocked() => null;
+
     /// <summary>Night light on or off; null when this Windows doesn't have it (or its layout is unknown).</summary>
     bool? NightLight();
 
