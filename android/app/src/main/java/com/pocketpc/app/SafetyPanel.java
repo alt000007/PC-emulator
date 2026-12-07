@@ -35,7 +35,9 @@ import java.util.Locale;
 /**
  * Phone control and the ways out (the PC's {@code input} section): whether this phone may use the PC's mouse and
  * keyboard, whether the on-screen controller is allowed, whether the PC's own mouse and keyboard pause the phone, when
- * dark screens come back by themselves, the emergency hotkey, resetting settings and restoring a backup.
+ * dark screens come back by themselves, whether risky actions ask for the passkey again, running PocketPC as
+ * administrator (for administrator windows), the virtual gamepad driver, the emergency hotkey, resetting settings and
+ * restoring a backup.
  * <p>
  * A riskier change ("Keep these settings?") is undone by the PC after 15 seconds unless Keep is pressed here; the PC
  * counts, so it is undone even if this phone goes away. Reset works without the PC too: then only this phone's
@@ -63,6 +65,10 @@ final class SafetyPanel implements RemotePanel {
     private final Switch overlayAllowed;
     private final Switch localWins;
     private final TextView localNote;
+    private final Switch riskyPasskey;
+    private final Switch adminMode;
+    private final TextView adminNote;
+    private final TextView gamepadNote;
     private final Button autoRestore;
     private final TextView autoRestoreNote;
     private final TextView pendingNote;
@@ -146,6 +152,31 @@ final class SafetyPanel implements RemotePanel {
         localNote = small();
         root.addView(localNote);
 
+        riskyPasskey = new Switch(context);
+        riskyPasskey.setText(R.string.pocketpc_safety_risky_passkey);
+        riskyPasskey.setPadding(0, gap, 0, 0);
+        riskyPasskey.setOnCheckedChangeListener((b, checked) -> {
+            if (!updating) {
+                set("riskyNeedsPasskey", checked);
+            }
+        });
+        root.addView(riskyPasskey);
+        controls.add(riskyPasskey);
+
+        adminMode = new Switch(context);
+        adminMode.setText(R.string.pocketpc_safety_admin_mode);
+        adminMode.setPadding(0, gap, 0, 0);
+        adminMode.setOnCheckedChangeListener((b, checked) -> {
+            if (!updating) {
+                setAdminMode(checked);
+            }
+        });
+        root.addView(adminMode);
+        controls.add(adminMode);
+
+        adminNote = small();
+        root.addView(adminNote);
+
         autoRestore = new Button(context);
         autoRestore.setAllCaps(false);
         autoRestore.setOnClickListener(v -> chooseAutoRestore());
@@ -167,6 +198,11 @@ final class SafetyPanel implements RemotePanel {
         hotkey = small();
         hotkey.setPadding(0, gap, 0, 0);
         root.addView(hotkey);
+
+        gamepadNote = small();
+        gamepadNote.setPadding(0, gap, 0, 0);
+        gamepadNote.setVisibility(View.GONE);
+        root.addView(gamepadNote);
 
         LinearLayout buttons = new LinearLayout(context);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
@@ -205,7 +241,32 @@ final class SafetyPanel implements RemotePanel {
         phoneInput.setChecked(input);
         overlayAllowed.setChecked(section.optBoolean("overlayAllowed", true));
         localWins.setChecked(section.optBoolean("localInputWins", true));
+        riskyPasskey.setChecked(section.optBoolean("riskyNeedsPasskey", true));
+        adminMode.setChecked(section.optBoolean("adminMode"));
         updating = false;
+
+        boolean adminSupported = section.optBoolean("adminModeSupported", section.has("adminMode"));
+        adminMode.setVisibility(adminSupported ? View.VISIBLE : View.GONE);
+        adminNote.setVisibility(adminSupported ? View.VISIBLE : View.GONE);
+        boolean elevated = section.optBoolean("elevated");
+        if (section.optBoolean("adminMode") && !elevated) {
+            adminNote.setText(R.string.pocketpc_safety_admin_waiting);
+        } else if (elevated) {
+            adminNote.setText(R.string.pocketpc_safety_admin_on_note);
+        } else {
+            adminNote.setText(R.string.pocketpc_safety_admin_off_note);
+        }
+
+        String driver = section.optString("gamepadDriver", "unknown");
+        if ("missing".equals(driver)) {
+            gamepadNote.setText(R.string.pocketpc_safety_gamepad_missing);
+            gamepadNote.setVisibility(View.VISIBLE);
+        } else if ("installed".equals(driver)) {
+            gamepadNote.setText(R.string.pocketpc_safety_gamepad_installed);
+            gamepadNote.setVisibility(View.VISIBLE);
+        } else {
+            gamepadNote.setVisibility(View.GONE);
+        }
 
         if (section.optBoolean("localActive")) {
             localNote.setText(R.string.pocketpc_safety_local_active);
@@ -254,6 +315,59 @@ final class SafetyPanel implements RemotePanel {
     }
 
     // ---- Changes, and "Keep these settings?" ----
+
+    /**
+     * Running PocketPC as administrator: on asks the PC (the passkey first, then someone at the PC must say yes to
+     * Windows' prompt); off takes effect when PocketPC next starts.
+     */
+    private void setAdminMode(boolean on) {
+        if (!on) {
+            sendAdminMode(false);
+            return;
+        }
+        new AlertDialog.Builder(context)
+                .setTitle(R.string.pocketpc_touchpad_admin_title)
+                .setMessage(R.string.pocketpc_touchpad_admin_message)
+                .setPositiveButton(R.string.pocketpc_touchpad_admin_go, (d, which) -> sendAdminMode(true))
+                .setNegativeButton(R.string.pocketpc_unlock_cancel, (d, which) -> {
+                    if (last != null) {
+                        render(last);
+                    }
+                })
+                .setOnCancelListener(d -> {
+                    if (last != null) {
+                        render(last);
+                    }
+                })
+                .show();
+    }
+
+    private void sendAdminMode(boolean on) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("enabled", on);
+        } catch (JSONException e) {
+            return;
+        }
+        requests.request("input.adminMode", args, new Reply() {
+            @Override
+            public void onResult(JSONObject result) {
+                if (on && result.optBoolean("restart")) {
+                    toast(context.getString(R.string.pocketpc_touchpad_admin_sent));
+                } else if (!on) {
+                    toast(context.getString(R.string.pocketpc_safety_admin_off_done));
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                toast(message);
+                if (last != null) {
+                    render(last);
+                }
+            }
+        });
+    }
 
     private void set(String key, Object value) {
         JSONObject args = new JSONObject();

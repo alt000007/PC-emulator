@@ -223,6 +223,7 @@ public class RemoteActivity extends Activity {
                 }
             } else if (retry != null) {
                 toast(getString(R.string.pocketpc_remote_not_confirmed));
+                renderSections(); // a switch flipped for the unconfirmed action goes back to what the PC has
             }
         }
     }

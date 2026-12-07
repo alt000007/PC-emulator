@@ -2795,10 +2795,21 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * sent as mouse input, so it works on the desktop and needs no virtual gamepad driver on the PC.
      */
     public void setOscMouseMode(boolean on) {
-        if (defaultContext.mouseEmulationActive != on) {
-            defaultContext.mouseEmulationLastInputMap = 0;
-            defaultContext.toggleMouseEmulation();
+        if (defaultContext.mouseEmulationActive == on) {
+            return;
         }
+        if (defaultContext.mouseEmulationActive) {
+            // Leaving mouse mode with A or B still down: let go of the click, so nothing stays pressed on the PC.
+            int held = defaultContext.mouseEmulationLastInputMap;
+            if ((held & ControllerPacket.A_FLAG) != 0) {
+                conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+            }
+            if ((held & ControllerPacket.B_FLAG) != 0) {
+                conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+            }
+        }
+        defaultContext.mouseEmulationLastInputMap = 0;
+        defaultContext.toggleMouseEmulation();
     }
 
     public void reportOscState(int buttonFlags,
