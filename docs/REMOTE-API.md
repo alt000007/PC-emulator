@@ -8,7 +8,8 @@ The phone's **Remote** tab talks to the PocketPC companion on the PC over the sa
 - only home-network and Tailscale addresses are allowed
 
 Every request below needs a **paired** phone whose **Allow Remote control** switch is on (in the PocketPC window on
-the PC). JSON is camelCase.
+the PC), and a **session token** from a recent passkey unlock in the `X-PocketPC-Session` header (see
+[Passkey and sessions](#passkey-and-sessions)). JSON is camelCase.
 
 ## Endpoints
 
@@ -17,6 +18,8 @@ the PC). JSON is camelCase.
 | `GET /v1/remote/state` | `{"remoteApi":1,"sections":{…}}`: every section the PC offers right now |
 | `POST /v1/remote/command` with `{"action":"…","args":{…}}` | `{"ok":true,"result":{…}}`, or an error (below) |
 | `GET /v1/remote/live` | A live connection (Server-Sent Events, `text/event-stream`), below. `?stream=1` while the phone streams, `&overlay=1` when its on-screen controller is shown |
+| `GET /v1/remote/input` | The touchpad: a WebSocket of mouse and keyboard events ([Touchpad](#touchpad)) |
+| `GET /v1/auth/status`, `POST /v1/auth/challenge`, `/register`, `/unlock`, `/lock` | The passkey lock ([Passkey and sessions](#passkey-and-sessions)); these need pairing but no session |
 
 ### Sections
 
@@ -371,7 +374,19 @@ roles: console, multimedia, communications).
   "keyExpiryDays": 177,
   "addresses": ["192.168.1.20", "100.101.102.103"],
   "port": 47880,
-  "checkedAt": "2026-12-03T21:00:00+01:00"
+  "checkedAt": "2026-12-03T21:00:00+01:00",
+  "exposure": {
+    "verdict": "closed",
+    "router": "upnp",
+    "routerError": null,
+    "publicAddress": "203.0.113.7",
+    "sharedPublicAddress": false,
+    "mappings": [],
+    "otherMappings": 1,
+    "sunshineUpnp": false,
+    "checkPorts": [47880, 47984, 47989, 47990, 48010],
+    "checkedAt": "2026-12-03T21:00:03+01:00"
+  }
 }
 ```
 
@@ -386,6 +401,21 @@ roles: console, multimedia, communications).
 - The PC asks Tailscale (its command-line tool) when PocketPC starts, when a phone opens the Remote tab, on
   `access.check`, and 3 s after the PC's addresses change while a phone watches. Nothing is polled. Only the PC's own
   state, address, name and key expiry are taken from Tailscale's answer: never the account name or other devices.
+- `exposure`: whether anything at home is open to the internet for this PC. Right after Tailscale, the PC asks the
+  home router over UPnP (an SSDP search on the home network, then the router's `WANIPConnection` service; read-only,
+  nothing outside the home network is contacted) which ports it forwards, and reads Sunshine's `upnp` setting.
+  - `verdict`: `closed` (nothing forwarded to this PC and Sunshine's UPnP off), `open` (a forwarded port reaches this
+    PC, or Sunshine's UPnP is on), `unknown` (couldn't ask), `checking` (not asked yet).
+  - `router`: `upnp` (it answered and listed its forwards), `none` (no router takes UPnP: no program can open a port
+    by itself), `error` (`routerError` says why).
+  - `mappings`: forwards that reach this PC (`protocol`, `externalPort`, `internalPort`, `description`, `enabled`).
+    Other devices' forwards are only counted (`otherMappings`).
+  - `publicAddress`: the router's internet address, if it says; `sharedPublicAddress` is true when that's itself a
+    private or carrier-grade NAT address (then nothing from the internet reaches home at all).
+  - `checkPorts`: the TCP ports the phone tries at `publicAddress` in its **check from outside** (on mobile data):
+    PocketPC's, then Sunshine's HTTPS, HTTP, web UI and RTSP ports. The phone only connects and closes; every port
+    must be refused or unanswered.
+  - `PocketPC.exe --test-exposure [file]` writes the same check to `%TEMP%\pocketpc-exposure.json`.
 
 #### The `input` section
 
@@ -409,6 +439,13 @@ roles: console, multimedia, communications).
   "resetSupported": true,
   "streaming": 1,
   "overlayInUse": 0,
+  "touchpadOpen": 0,
+  "touchpadSupported": true,
+  "riskyNeedsPasskey": true,
+  "elevated": false,
+  "adminMode": false,
+  "adminModeSupported": true,
+  "gamepadDriver": "installed",
   "pending": [{"id": "a1b2c3d4", "what": "phone input on", "by": "Pixel", "seconds": 12}]
 }
 ```
@@ -430,6 +467,22 @@ roles: console, multimedia, communications).
   what it held.
 - `pending`: changes waiting to be kept, with the seconds left when the section was sent. The PC counts; the phone
   only shows it.
+- `touchpadOpen` / `touchpadSupported`: how many touchpads are connected ([Touchpad](#touchpad)), and whether this PC
+  offers one.
+- `riskyNeedsPasskey`: risky actions ask for a fresh passkey unlock (on by default). Switching it off with `input.set`
+  is itself risky.
+- `elevated`: PocketPC runs as administrator right now. `adminMode`: it's set to run as administrator (off by default).
+  Windows doesn't let a normal program send input into a window that runs as administrator, so without it the
+  touchpad reports `admin_window` for those.
+- `gamepadDriver`: `installed`, `missing` or `unknown`: the virtual gamepad driver (ViGEmBus) Sunshine needs for the
+  phone's on-screen controller to act as a gamepad. Without it, the phone offers the on-screen controller's mouse mode.
+
+Commands for this section:
+
+| Action | Args | Notes |
+|---|---|---|
+| `input.set` | any of `phoneInput`, `overlayAllowed`, `localInputWins`, `riskyNeedsPasskey` (bool), `displayAutoRestoreMinutes` (int) | Riskier changes return `{"confirmId","what","seconds"}`: "Keep these settings?" |
+| `input.adminMode` | `{"enabled": bool}` | On: `{"restart":true,"pcMustApprove":true}`: PocketPC restarts as administrator once someone at the PC says yes to Windows' prompt. Off: takes effect at the next start. Turning it on asks for a fresh unlock |
 
 The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only be done at the PC. It's logged as
 `PC (hotkey) | - | emergency.stop | 1 stream ended; privacy mode off; …`.
@@ -442,7 +495,7 @@ The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only b
 |---|---|
 | `snapshot` (always first) | `{"remoteApi":1,"sections":{…}}` |
 | `state` (one per change) | `{"section":"sound","value":{…}}`. `value` is `null` when the section went away. |
-| `bye` (just before the PC closes it) | `{"reason":"revoked" \| "remote_not_allowed" \| "shutting_down"}` |
+| `bye` (just before the PC closes it) | `{"reason":"revoked" \| "remote_not_allowed" \| "shutting_down" \| "session_expired" \| "locked"}` |
 
 The stream screen opens its own live connection with `?stream=1` (and `&overlay=1` when the on-screen controller is
 shown), only to follow the `input` section. That's how the PC knows a phone streams, and lets go of what it held when
@@ -453,6 +506,76 @@ the connection ends. It's logged as `remote.live (streaming)` or `remote.live (s
 - If a section changes many times while the connection is busy (a slider being dragged), only the latest value is
   sent.
 - Sections are pushed when they change. Nothing is polled.
+
+## Passkey and sessions
+
+The phone's passkey is a P-256 key in its Android Keystore, one per PC, usable only for 30 s after the person unlocks
+with their fingerprint, face or screen lock. The PC keeps the public key; nothing secret is stored on the PC.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET /v1/auth/status` | | `{"registered":bool,"sessionValid":bool,"riskyNeedsPasskey":bool,"idleTimeoutSeconds":600}` (not logged: the phone uses it to keep its session alive and to measure the delay) |
+| `POST /v1/auth/challenge` | | `{"challenge":"…","expiresInSeconds":120}`: one use, this phone only |
+| `POST /v1/auth/register` | `{"publicKey":"<SPKI, base64>","challenge":"…","signature":"<base64>"}` | `{"token":"…","expiresAt":"…","idleTimeoutSeconds":600}`. Once per phone: `409 passkey_already_registered` after that |
+| `POST /v1/auth/unlock` | `{"challenge":"…","signature":"<base64>"}` | The same session answer. `409 passkey_not_registered` before registering |
+| `POST /v1/auth/lock` | | `204`: the app locked; every session of this phone ends and its live connections and touchpad close (`bye: locked`) |
+
+- The phone signs the UTF-8 text `pocketpc-session-v1\n{purpose}\n{deviceId}\n{challenge}` (`purpose` is `register`
+  or `unlock`, `deviceId` the id the PC gave at pairing) with SHA256withECDSA (DER, or raw `r|s`).
+- A session ends after **10 minutes without a request**, after **12 hours** in any case, when the app locks, when
+  the phone is revoked, and when its passkey is reset on the PC (tray → **Phone control → Reset a phone's passkey**:
+  the only way to reset it; the phone alone can't).
+- Every `/v1/remote/*` request and `/v1/sunshine/pair` need `X-PocketPC-Session: <token>`. Without one: `401
+  session_required`; an ended one: `401 session_expired`; no passkey yet: `401 passkey_not_registered`. Refusals are in
+  the command log.
+- **Risky actions** (when `riskyNeedsPasskey` is on): `power.action` shutdown/restart/sleep, `status.peek`, the
+  touchpad, `input.set` switching phone input or the on-screen controller on or a protection off, and
+  `input.adminMode` on. They need an unlock in the last **2 minutes**, else `403 fresh_unlock_required` with `detail`
+  saying what ("shut down the PC"); the phone asks for the passkey and sends the request again. The ways out
+  (emergency stop, resets, privacy off) never ask.
+
+## Touchpad
+
+`GET /v1/remote/input` with the session header opens a WebSocket. It's a risky action (fresh unlock). Messages are JSON
+text frames, `t` is the type. Coordinates are the PC's pixels; wheel units are 120 per notch.
+
+Phone → PC:
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `hello` | `debug` (bool) | Optional, first: ask for a `trace` of each event |
+| `move` | `dx`, `dy` | Move the pointer (merged on the phone, at most every 8 ms; 24 ms on mobile data) |
+| `abs` | `x`, `y` (0..1) | Absolute mode: put the pointer there on the main screen |
+| `click` | `b` (`left`/`right`/`middle`), `n` (1–3) | Press and let go `n` times (2 = double click) |
+| `button` | `b`, `down` | Hold or let go (drag, the Hold toggle, the Left/Right buttons) |
+| `scroll` | `v`, `h` | Positive `v` scrolls up, positive `h` right |
+| `key` | `k`: `enter`, `esc`, `tab`, `alt+tab`, `win`, `ctrl+c`, `ctrl+shift+esc`, `f5`, … | A key or shortcut. `ctrl+alt+del` is refused (`error: ctrl_alt_del`): Windows only takes it from the real keyboard |
+| `text` | `s` (≤ 400 characters) | Types text (Unicode, whatever the PC's keyboard layout). Logged by length only |
+| `release` | | Let go of everything |
+| `ping` | `i` | Every 500 ms (1 s on mobile data); answered with `pong` |
+
+Each message may carry `i` (a number) in debug mode, echoed in its `trace`.
+
+PC → phone:
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `hello` | `v`, `screen {w,h}`, `elevated` | First message |
+| `status` | `state` (`ok`/`blocked`), `reason`, `window`, `elevated`, `injected` | Sent at the start and whenever it changes |
+| `pong` | `i`, `state`, `reason`, `injected` | Answer to `ping` |
+| `trace` | `i`, `type`, `rx`, `done` (PC clock, ms), `result`, `window` | Debug mode only |
+| `error` | `error`, `detail` | One message refused (`ctrl_alt_del`, `unknown_key`, `unknown_type`, `invalid`) |
+| `released` | `what`, `why` (`quiet`, `asked`) | The PC let go of held buttons/keys by itself |
+| `bye` | `reason` (`session_expired`) | Just before the PC closes (the app locked, the session ran out, the passkey was reset) |
+
+`reason` when blocked: `admin_window` (the window under the pointer or in front runs as administrator; `window` names
+it), `secure_desktop` (UAC prompt, lock screen, Ctrl+Alt+Del screen: no program can send input there),
+`local_input` (someone uses the PC's own mouse or keyboard, which always wins), `phone_input_off` (emergency stop or
+switched off), `safe_mode`.
+
+Nothing stays pressed: the PC lets go of everything this connection holds when it ends (even a dropped one), after
+2 s without a message while something is held, when input becomes blocked, and on the emergency stop. Opening and
+closing are logged (`input.touchpad opened` / `closed (why): 12 clicks, 3 keys, 40 characters…`).
 
 ## Errors
 
@@ -468,6 +591,14 @@ Errors are `{"error":"code"}`, sometimes with `"detail"`.
 | 400 | `invalid_args` | An argument is missing or out of range. `detail` names it. |
 | 429 | `rate_limited` | More than 40 commands at once or 20 per second, sustained (Peek: more than one per second). |
 | 500 | `internal_error` | The command failed on the PC. Details go to `companion.log`, never to the phone. |
+| 401 | `session_required` | No `X-PocketPC-Session` header: unlock with the passkey first. |
+| 401 | `session_expired` | The session ended (idle 10 min, 12 h, app locked, passkey reset). Unlock again. |
+| 401 | `passkey_not_registered` | This phone has no passkey on this PC yet (or it was reset): register one. |
+| 401 | `bad_signature` / `invalid_challenge` / `invalid_key` | The unlock or registration didn't verify (or the challenge was used, expired, or another phone's). |
+| 403 | `fresh_unlock_required` | A risky action: unlock with the passkey again (within 2 min). `detail` says what the action is. |
+| 409 | `passkey_already_registered` | Register called when this phone already has a passkey here. Reset it on the PC first. |
+| 409 | `passkey_not_registered` | Unlock called before registering. |
+| 501 | `not_supported` | This PC has no touchpad. |
 
 ## Security rules
 

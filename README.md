@@ -14,7 +14,7 @@ Use your Windows PC and play PC games on your Android phone:
 | 2. Streaming with auto quality | next |
 | 3. Touch controls + editor | – |
 | 4. Game launcher + profiles | – |
-| 5. Wake-on-LAN + remote access | – |
+| 5. Wake-on-LAN + remote access | Remote access ✅ (Tailscale, streams too). Wake-on-LAN needs a device at home ([why](#wake-on-lan-away-from-home-honest-answer)) |
 | 6. Local mode (Mode 2) | – |
 | 7. Extras | – |
 | 8. Polish | – |
@@ -48,7 +48,8 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
 | 8. Remote access away from home (Tailscale) | ✅ |
 | 9. Polish (measured idle CPU/RAM, RGB off, a checklist for your PC) | ✅ |
 | 10. Fixes from your hardware test (verify, never assume; self-check) | ✅ live tests on your PC pending |
-| 11. Controller lockout fix: your own input always wins, emergency hotkey, safe mode, reset and backups ([ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out)) | ✅ this version |
+| 11. Controller lockout fix: your own input always wins, emergency hotkey, safe mode, reset and backups ([ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out)) | ✅ |
+| 12. Controller fix, touchpad with mouse gestures, passkey lock, remote access checks ([details](#controller-touchpad-passkey-lock-and-remote-access)) | ✅ this version |
 
 ### What works now (Remote)
 - **Phone:** a new **Remote** button (sliders icon) next to Settings and Help opens the Remote screen. It shows:
@@ -68,7 +69,13 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
   - **Status:** see [Status](#status) below
   - **Away from home:** see [Away from home (Tailscale)](#away-from-home-tailscale) below
   - **Phone control & safety:** whether the phone may use the PC's mouse and keyboard, the on-screen controller,
-    the emergency hotkey, **Reset settings…** and **Restore a backup…**: see [ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out) below
+    the emergency hotkey, **Reset settings…** and **Restore a backup…**: see [ways out](#if-the-phone-takes-over-your-pcs-mouse-safety-and-ways-out) below.
+    Also: the passkey for risky actions, **Run PocketPC as administrator**, and whether the PC has the virtual
+    gamepad driver
+- **Touchpad** button: the phone as the PC's mouse and keyboard, see [Touchpad](#touchpad-the-phone-as-the-pcs-mouse-and-keyboard).
+  **Lock now** locks the app at once (see [Passkey lock](#passkey-lock)).
+- **The top line** says which network the phone uses (home network, or Tailscale over mobile data or another Wi-Fi),
+  how long the PC takes to answer, and the mobile data used
 - **Live connection:** while the screen is open, the PC pushes every change to the phone. Nothing is polled.
   Leaving the screen closes the connection, and the phone reconnects by itself if it drops.
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
@@ -319,7 +326,8 @@ on and back off. The checks that change what you see or need your eyes are separ
 
 ### Away from home (Tailscale)
 Away from home, the phone reaches the PC through **Tailscale**: a private network between your own devices. Nothing is
-opened on your router, and the free Personal plan is enough. Setup, once:
+opened on your router, and the free Personal plan is enough. (Why Tailscale and not Radmin VPN:
+[which private network](#away-from-home-which-private-network).) Setup, once:
 1. **Install Tailscale on the PC** ([tailscale.com/download](https://tailscale.com/download)) and sign in. It starts
    with Windows.
 2. **Install Tailscale on the phone** (Play Store) and sign in to the **same account**. Leave it connected (on
@@ -328,6 +336,14 @@ opened on your router, and the free Personal plan is enough. Setup, once:
    Otherwise the PC drops off every few months until you sign in again at it.
 4. **Open the Remote screen once at home.** The phone learns the PC's Tailscale address from the PC (no need to pair
    again), and the **Away from home** section shows **Ready** after you tap **Test through Tailscale**.
+5. **Go back to the PC list once.** The phone hands the Tailscale address to the streaming part, so **Desktop** and your
+   games stream through Tailscale too when you're away. At home the stream still goes straight over your home network.
+6. **Try it away:** switch the phone's Wi-Fi off. The Remote tab's top line says **Tailscale over mobile data** with
+   the time the PC takes to answer; the touchpad and streaming work the same way. Then check that
+   [nothing is open to the internet](#verify-nothing-is-open-to-the-internet) (**Check from outside**).
+
+Away from home, everything still needs the pairing, your passkey and a session: Tailscale only carries the connection.
+On mobile data the app saves data by itself (see [Mobile data](#mobile-data)).
 
 What the phone shows:
 - **Away from home** section: whether Tailscale on the PC is connected (or why not: switched off, signed out, not
@@ -430,6 +446,229 @@ powershell -ExecutionPolicy Bypass -File .\check.ps1
 ```
 The result is saved to your Desktop as `PocketPC-hardware-check.txt` and copied to the clipboard.
 
+## Controller, touchpad, passkey lock and remote access
+
+### Why the on-screen controller did nothing (the cause)
+I followed each step: phone touch → event sent → received → injected → result. The PocketPC companion wasn't in
+that path at all.
+- **The path:** the on-screen controller is Moonlight's touch gamepad. Your touches become **Xbox gamepad input**,
+  which goes to **Sunshine** (not to the PocketPC companion). Sunshine plays it on the PC through a **virtual Xbox pad**.
+- **Break 1: the desktop ignores a gamepad.** Windows' desktop, File Explorer, browsers and most programs don't react to
+  an Xbox pad. Only games and Steam Big Picture do. So on the desktop the controller did nothing, even with every step
+  working: it sent gamepad input to something that expects a mouse and keyboard. Moonlight has a "gamepad as a mouse"
+  mode, but only a real controller's Start button could switch it on, never the on-screen one.
+- **Break 2: no virtual gamepad driver.** Sunshine needs **ViGEmBus** to create the virtual pad. PocketPC's installer
+  never installed or checked for it. Without it, Sunshine drops all gamepad input, even in games (its log says
+  "ViGEmBus is not installed or running").
+- **Break 3: a bug from the last update.** The rule "let go of everything after 5 s without touching" counted a finger
+  resting still on the screen as idle. A stick or button you were holding still was let go while you held it.
+- **Ruled out:**
+  - **Administrator windows:** Sunshine runs as a Windows service (SYSTEM), so its input reaches them too.
+  - **"Your own input wins" pausing the phone by mistake:** it only reacts to input from a real device, and Sunshine's
+    input has none (CI checks this on Windows).
+  - **Wrong message format or coordinates:** that's Moonlight's and Sunshine's protocol, unchanged upstream code.
+  - **The secure desktop** (administrator prompt, lock screen): it blocks input only while one is showing.
+
+### What's fixed
+- **The on-screen controller can be a mouse:** ✕ Exit → **Use the on-screen controller as a mouse**. The left stick
+  moves the pointer, A = left click, B = right click, the D-pad scrolls. It's sent as mouse input, so it works on the
+  desktop and needs no driver. ✕ Exit → **On-screen controller back to gamepad** for games. Switching lets go of any
+  button the controller held.
+- **A missing driver is reported:** the PC checks for ViGEmBus. When it's missing, the stream says so once and offers
+  mouse mode, and the Remote tab → **Phone control & safety** shows it. The installer now offers to install it. See
+  [On-screen controller does nothing](#on-screen-controller-does-nothing).
+- **The idle rule counts fingers:** a finger on the screen is never idle. Everything is still let go 5 s after the last
+  finger lifts.
+- **A real touchpad for the desktop:** Remote tab → **Touchpad** (below). It goes through the PocketPC companion,
+  which tells the phone at every moment whether input reaches the PC, and if not, why.
+
+### On-screen controller does nothing
+1. **On the desktop:** a gamepad does nothing there. Use the **Touchpad** (Remote tab), or the controller in mouse mode
+   (✕ Exit → **Use the on-screen controller as a mouse**).
+2. **In a game:** the PC needs the virtual gamepad driver **ViGEmBus**. The Remote tab → **Phone control & safety**
+   says whether it's installed. To install it:
+   - run `install-pc.ps1` again and answer **Y** at "Install ViGEmBus now?", or
+   - open Sunshine's web page on the PC (`https://localhost:47990`) → **Troubleshooting** → install ViGEmBus.
+
+   Restart the PC afterwards.
+3. **Still nothing in a game:** check that the game accepts an Xbox controller, and look for "ViGEmBus" in Sunshine's
+   log (web page → **Troubleshooting** → **Logs**).
+
+### Touchpad: the phone as the PC's mouse and keyboard
+Remote tab → **Touchpad**. It works at home and away (through Tailscale), with or without a stream.
+
+| On the pad | On the PC |
+|---|---|
+| Move one finger | Move the pointer |
+| Tap | Left click (sent after 0.28 s, in case a second tap follows; the **Left** button clicks at once) |
+| Tap twice | Double click |
+| Tap, then touch again and move | Drag (select text, move windows and files); lifting the finger drops |
+| Two-finger tap | Right click |
+| Long press (0.55 s, one finger still) | Right click (can be switched off) |
+| Three-finger tap | Middle click |
+| Two fingers moving | Scroll up/down and sideways |
+
+- **Buttons under the pad:** **Left**, **Middle**, **Right** (held as long as your finger is on them, so you can drag
+  with them too) and **Hold (drag)**, which keeps the left button down until you switch it off or tap the pad.
+- **⌨ Keyboard** opens the phone's keyboard; what you type is typed on the PC (Backspace, Enter, arrows included).
+- **Shortcuts:** Esc, Enter, Tab, Alt+Tab, Win, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+A, Backspace, Delete, the
+  arrows, Win+D, Alt+F4 and Ctrl+Shift+Esc (Task Manager).
+- **Ctrl+Alt+Del isn't possible from any app.** Windows reserves it for the person at the PC: that's how it makes sure
+  the sign-in and security screens are real. The button explains this and offers Task Manager instead.
+- **⚙ Settings:** pointer speed (0.2× to 5×), acceleration (fast swipes go further, 0 to 3), **Absolute mode** (the pad
+  is the PC's main screen: touch where the pointer should go), long press = right click, reverse scrolling, and the
+  debug trace.
+
+**The status line** at the top always says what's happening:
+
+| It says | What it means and what to do |
+|---|---|
+| **Connected · input reaching the PC** (green) | Everything works. |
+| **Blocked: the window in front (…) runs as administrator** | Windows doesn't let a normal program click or type into administrator windows (Task Manager, installers, some settings). Click another window at the PC, or see [Run as administrator](#run-pocketpc-as-administrator-off-by-default). |
+| **Blocked: the PC shows a Windows security screen** | An administrator prompt, the lock screen or the Ctrl+Alt+Del screen. No app can click there; answer it at the PC. |
+| **Paused: someone is using the PC's own mouse or keyboard** | Your own input always wins. The touchpad works again a few seconds after it stops. |
+| **Off: phone input is switched off on the PC** | Switched off in Safety, or by the emergency hotkey. Switch it on in Remote tab → **Phone control & safety**. |
+| **Off: PocketPC on the PC started in safe mode** | Start it normally from the tray menu. |
+| **Unlock with your passkey…** / **Confirm with passkey** | See [Passkey lock](#passkey-lock). |
+| **Connection to … lost: reconnecting… (every button was let go)** | The phone reconnects by itself. |
+
+Below the status line: which network the phone uses (**Home network**, **Tailscale over mobile data** or **Tailscale
+over another Wi-Fi**), how long the PC takes to answer, and the mobile data used.
+
+**Nothing stays held:**
+- the PC lets go of every button and key the phone held when the connection drops, when it hears nothing from the phone
+  for 2 s (the phone sends a ping every 0.5 s while connected), when the PC's own mouse or keyboard is used, on the
+  emergency hotkey, and when the session ends;
+- the phone lets go before it disconnects, when the screen goes away, when input is blocked, and when the Hold toggle
+  goes off;
+- every press is followed by its release, also when the connection is cut mid-drag: CI checks on Windows that the left
+  button isn't held after the connection drops in the middle of a drag.
+
+**Debug trace** (⚙ → **Debug trace**, off by default): the pad shows the last lines, and every line also goes to the
+phone's log. For each event: the touch (time), "sent", when the PC got it, how long the PC took, the result
+(`injected`, or the reason it was blocked), the round trip and the window in front. That's the whole path from your
+finger to Windows, with timestamps.
+
+#### Run PocketPC as administrator (off by default)
+Windows doesn't let a normal program send mouse and keyboard input into windows that run as administrator. When one is
+in front, the touchpad says so and offers **Run PocketPC as administrator…** (also in Remote tab → **Phone control &
+safety** and the tray menu → **Phone control**).
+- **What it does:** PocketPC restarts as administrator. Windows shows its administrator prompt on the PC, and nothing
+  changes until someone at the PC clicks **Yes**.
+- **The trade-off:** PocketPC then has full control of the PC, so a bug, or someone with your unlocked phone, could do
+  more damage. That's why it's off by default and needs the passkey again.
+- **What it still can't do:** nothing can click Windows' security screens (administrator prompts, lock screen,
+  Ctrl+Alt+Del screen), not even as administrator.
+- **Turning it off** takes effect the next time PocketPC starts.
+
+### Passkey lock
+PocketPC's passkey is your phone's own **fingerprint, face or screen lock** (PIN, pattern or password). PocketPC is a
+native app, so it uses Android's biometric prompt with a key stored in the phone's secure hardware (Android Keystore),
+not a browser (WebAuthn) passkey. The key can only be used right after you unlock with it, and it never leaves the
+phone.
+
+**Setting it up (once per PC):** right after pairing, the phone asks you to set up the passkey: one touch. A phone
+paired before this update asks the next time you open the Remote tab. Your phone needs a screen lock; if it has none,
+the app tells you where to set one.
+
+**When it asks:**
+- when the app starts;
+- when you come back after the app was in the background longer than **Lock the app after** (PocketPC's settings,
+  under **PocketPC** in the app's Settings: right away, 1, **5** (default), 15 or 30 minutes);
+- when you tap **Lock now** on the Remote tab;
+- before a **risky action**: shut down, restart, sleep, **Peek**, taking over the mouse and keyboard (the
+  **Touchpad**, switching phone input on, allowing the on-screen controller), **Run as administrator**, and switching
+  off a protection ("your own input wins", or this question itself). It doesn't ask again within 2 minutes of the last
+  unlock. The ways out never ask: emergency stop, resets, privacy mode off, letting go of buttons. This can be switched
+  off in Remote tab → **Phone control & safety**, or the tray menu → **Phone control** → **Ask for the phone's passkey
+  again for risky actions**.
+
+**The PC checks too, not just the app.** Unlocking signs a one-time challenge from the PC with the phone's key. The PC
+checks the signature against the key it saved when you set the passkey up, and gives the phone a short-lived
+**session**. Every command, the live connection and the touchpad need a valid session:
+- a session ends after **10 minutes** without use, and after **12 hours** at most;
+- locking the app (or the "Lock the app after" time running out) ends the phone's sessions right away and tells the
+  PC, so a stolen phone with the app open in the background still has to unlock;
+- a request with a missing or expired session is refused (`401`), and nothing is done;
+- a cancelled or failed unlock leaves the phone without a session: the PC takes no commands from it.
+
+Streaming isn't locked out by the PC (Sunshine has its own pairing), but the app lock covers the stream screen too.
+
+**If the passkey is lost** (new phone lock, app data cleared, phone reset): only the PC can reset it, never the phone
+alone. On the PC, right-click the PocketPC tray icon → **Phone control** → **Reset a phone's passkey** → the phone (or
+the **Reset passkey** button in the PocketPC window). The phone stays paired, is locked out at once, and asks to set up
+a new passkey the next time the app opens.
+
+### HTTPS: there's no certificate to install
+The phone and the companion already talk only over **HTTPS with mutual TLS** (TLS 1.2 or 1.3):
+- the PC's certificate is **pinned**: the pairing QR code carries its fingerprint, and the phone refuses any other
+  certificate, so no certificate authority (and no "trust this certificate" step) is involved;
+- the phone has its own certificate, created at pairing and kept in the Android Keystore; the PC refuses phones it
+  didn't pair.
+
+WebAuthn passkeys are a browser feature that needs a trusted HTTPS site. PocketPC is a native app, so it uses Android's
+biometric API instead (as the task allowed for a native app), and needs no extra certificate, Tailscale HTTPS or local
+certificate authority. Tailscale's own HTTPS certificates (`tailscale cert`) would put your PC's name in public
+certificate logs, which is another reason not to use them here.
+
+**The QR scanner** is part of the app: it uses the camera directly and doesn't need HTTPS, so HTTPS wasn't why it
+failed. If scanning doesn't work, check the camera permission (Settings → Apps → PocketPC → Permissions), or use **Read
+QR from a photo or screenshot** or type the address and code. Pairing itself always runs over the pinned HTTPS
+connection, whichever way you enter the code; the interop tests pair over it in CI.
+
+### Away from home: which private network
+| Option | Phone app | Ports on your router | Verdict |
+|---|---|---|---|
+| **Tailscale** (chosen) | Android, iOS, Windows, Mac, Linux | none | **Recommended.** Free for personal use, works over mobile data and through carrier-grade NAT, encrypted end to end (WireGuard), only your own devices can join. |
+| Radmin VPN | **Windows only** | none | **Can't be used:** it has no Android app, so the phone can't join it. Uninstall it if nothing else needs it. |
+| ZeroTier | Android, Windows | none | Works similarly, but Tailscale is simpler to set up and PocketPC already supports it. |
+| Opening ports (port forwarding, UPnP) | – | opens ports | **Never.** It puts PocketPC and Sunshine on the internet. |
+
+Setup is in [Away from home (Tailscale)](#away-from-home-tailscale). Away from home, everything still needs the
+pairing, the passkey and a session: Tailscale only carries the encrypted connection.
+
+### Wake-on-LAN away from home: honest answer
+It **can't work through Tailscale alone** on your setup. Wake-on-LAN is a "magic packet" sent on the home network's
+own level (a broadcast). A sleeping or switched-off PC isn't running Tailscale, so nothing on the Tailscale network can
+reach it, and Tailscale doesn't carry broadcasts.
+
+What would be needed (one of these):
+- **A small always-on device at home running Tailscale** (a Raspberry Pi, an old Android phone, a NAS) that sends the
+  magic packet for you. This is the usual solution. PocketPC doesn't do it yet (step 5 in the status table).
+- **A router with Wake-on-LAN in its own app** (some FRITZ!Box, ASUS and TP-Link models): wake the PC from the
+  router's app.
+- **Instead of waking it:** don't let it sleep. Keep-awake (Remote tab → Power) keeps the PC on while you're away, and
+  privacy mode keeps its screens dark.
+
+The PC must also allow Wake-on-LAN: in its BIOS/UEFI, and in Device Manager → network adapter → Power Management.
+Wake from shut down usually needs a wired connection.
+
+### Mobile data
+**Save mobile data** (app Settings → **PocketPC**, on by default) applies only on mobile data:
+- streams are limited to **4 Mbps and 30 FPS** (instead of your normal stream settings);
+- the touchpad sends pointer updates every 24 ms instead of every 8 ms, and pings every second instead of every half
+  second.
+
+The Remote tab and the touchpad show the data used, and a stream says how much mobile data it used when it ends. The
+counts come from Android's own per-app traffic numbers. A 30-minute stream at 4 Mbps uses about 0.9 GB.
+
+### Verify nothing is open to the internet
+PocketPC never asks your router to open anything. To check that nothing else did:
+1. **On the PC:** Remote tab → **Away from home** shows **Router: no ports open to this PC ✓**, or the ports your router
+   forwards to this PC. The PC asks the router through UPnP, read-only (it lists the router's forwarding rules and
+   changes nothing), and only on the home network. It also checks Sunshine's own UPnP setting, which would ask the router
+   to open the streaming ports. `PocketPC.exe --test-exposure` writes the same to `%TEMP%\pocketpc-exposure.json`.
+2. **From outside, with the phone:** switch Wi-Fi off and tap **Check from outside (mobile data)**. The phone tries to
+   connect to PocketPC's and Sunshine's ports at your home's internet address, like a stranger would. Every port must
+   be closed. This needs the router to have told the PC its internet address; if your provider shares one address
+   between many homes (carrier-grade NAT), nothing from the internet can reach you at all, and the phone says so.
+3. **By hand:** open your router's page (usually `http://192.168.1.1` or `http://192.168.0.1`) → port forwarding /
+   virtual servers / UPnP list. Nothing should point at your PC. While you're there, switching UPnP off on the router is
+   a good idea.
+
+If anything is open: in Sunshine's web page → **Configuration** → **Network** → **UPnP: Disabled**, delete the rules on
+the router, and restart the PC.
+
 ## If the phone takes over your PC's mouse: safety and ways out
 
 ### What happened (the controller lockout)
@@ -455,7 +694,8 @@ PocketPC was killed. The cause was on the **phone side**, and the PC had nothing
 - **Nothing stays held:**
   - The phone lets go of every key, button, touch and the controller's sticks and triggers when it pauses for any
     reason: the app leaves the screen, the phone sleeps, the stream ends, you edit the layout, or the PC says so.
-  - It also lets go when you haven't touched the phone for 5 s.
+  - It also lets go 5 s after your last finger left the screen (a finger resting on the screen, even still, counts
+    as touching).
   - The PC does the same on its side: when a streaming phone disconnects, and when held input has had nothing sent
     for 7 s.
   - The emergency stop also ends the stream, and Sunshine then removes the virtual gamepad.
@@ -603,6 +843,7 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 1. Open this repository's **Actions** tab, open the latest green run, and download **PocketPC-Windows** (or take it from **Releases**). Unzip it.
 2. Right-click `install-pc.ps1` → **Run with PowerShell** and approve the admin prompt. It:
    - installs **Sunshine** (with `winget`)
+   - offers the virtual gamepad driver **ViGEmBus** (needed for the on-screen controller in games; answer **Y**)
    - installs PocketPC into your user folder and adds a Start-menu shortcut
    - allows PocketPC through the firewall on **private (home) networks only**
 3. The PocketPC window opens:
@@ -613,7 +854,11 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 1. Download **PocketPC-Android** from the same Actions run, then open `PocketPC.apk` on the phone to install it. Allow "install unknown apps" when asked.
 2. On the PC, click **Pair new phone…**. On the phone, open **PocketPC**, tap **+** → **Scan QR code** (allow the
    camera when asked). If scanning doesn't work, use **Read QR from a photo or screenshot**, or type the address and code.
-3. Wait for "Paired with …". Then tap **Desktop** (or a game) to stream.
+3. When asked, **set up your passkey**: one touch of your fingerprint, face or screen lock. From now on the app asks
+   for it when it opens ([Passkey lock](#passkey-lock)).
+4. Wait for "Paired with …". Then tap **Desktop** (or a game) to stream, or open the Remote tab → **Touchpad** to use
+   the PC's desktop with the phone as its mouse.
+5. For use away from home, set up Tailscale once: [Away from home (Tailscale)](#away-from-home-tailscale).
 
 ## Your phone (Redmi Note 14 4G) and Roblox
 - **Streaming:** fully supported (hardware HEVC/H.264). Defaults will be 1080p, 60 fps, HEVC.
@@ -630,6 +875,13 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
   - The companion drops connections from public IP addresses before TLS starts.
   - Its firewall rule only covers private networks.
   - There is no UPnP and no port forwarding. Away from home it works only through Tailscale.
+  - The PC checks the router (read-only) for ports forwarded to it and for Sunshine's UPnP setting, and the phone can
+    check from outside over mobile data: [Verify nothing is open](#verify-nothing-is-open-to-the-internet).
+- **A passkey and a short-lived session for every command.** The phone's fingerprint, face or screen lock unlocks a
+  key in its secure hardware; the PC checks its signature and gives a session that ends after 10 minutes without use
+  (12 hours at most) or when the app locks. No session, no command. Only the PC can reset a lost passkey.
+  Risky actions (power, Peek, taking over the mouse and keyboard, run as administrator, switching a protection off)
+  ask for the passkey again. See [Passkey lock](#passkey-lock).
 - **No passwords are stored in plain text.** The Sunshine login and the PC's key are encrypted with Windows DPAPI for your user. You sign in to Steam and other game launchers yourself; PocketPC never sees those passwords.
 - Protocol details: [docs/PAIRING.md](docs/PAIRING.md).
 
@@ -886,6 +1138,55 @@ Hardware-test fixes ("verify, never assume"):
     Restoring never brings back a running state (privacy mode, a muted room, keep-awake) and keeps the PC's id and port.
 94. **The phone's "Reset everything"** also sets the app's stream settings back to their defaults. It keeps the PC
     list and pairing, and auto-Away stays as it is.
+95. **Passkey = Android's biometric prompt with a Keystore key, not WebAuthn.** PocketPC is a native app; WebAuthn is
+    for browsers and would need a trusted HTTPS site. The key (ECDSA P-256) stays in the phone's secure hardware, can
+    only be used for 30 s after you unlock, and there's one per PC. The fingerprint or face never leaves the phone.
+96. **No HTTPS certificate to install.** The companion was already HTTPS-only with the PC's certificate pinned by the
+    QR code and mutual TLS, which is stronger than trusting a certificate authority. Tailscale's HTTPS certificates
+    aren't used: they'd publish your PC's name in public certificate logs.
+97. **The app locks after 5 minutes in the background** (choices: right away, 1, 5, 15, 30 minutes) and always when it
+    starts. A phone without a screen lock can't have a passkey: it gets **Continue without remote control** (streaming
+    still works, the Remote tab and the touchpad don't).
+98. **Skipping the passkey at pairing** leaves the phone paired but without commands and without streaming set up,
+    until you set the passkey up on the Remote tab and pair again for streaming.
+99. **Sessions last 10 minutes without use and 12 hours at most.** While the app is on screen it keeps them alive
+    every 4 minutes. Locking ends them at once on the phone and on the PC.
+100. **Risky actions ask for the passkey again, on by default**, and an unlock counts for 2 minutes. Risky: shut down,
+     restart, sleep, Peek, anything that takes over the mouse and keyboard (the touchpad, phone input on, the on-screen
+     controller allowed), run as administrator, and switching a protection off. Lock, screens, sound and presets
+     aren't risky, and the ways out never ask.
+101. **A tap clicks after 0.28 s**, so a second tap can still make a double click or a drag. The **Left** button clicks
+     at once. Long press = right click (0.55 s) is on by default.
+102. **Scrolling follows your fingers** (like scrolling on the phone). **Reverse scrolling** gives mouse-wheel direction.
+103. **Absolute mode maps the pad to the PC's main display** (Windows' Settings → Display → "Make this my main
+     display"). Other screens are reached in normal mode.
+104. **Typed text is logged by length only** (`input.text (12 characters)`), never the text, since it may be a
+     password. The touchpad's log line when it closes counts moves, clicks, keys and characters.
+105. **Debug trace is off by default:** it adds a little traffic per event. The PC only reports steps for a phone that
+     asked for it.
+106. **Run as administrator is off by default** and needs someone at the PC to click Yes on Windows' prompt. Switching
+     it off takes effect when PocketPC next starts (a running program can't drop administrator rights).
+107. **Ctrl+Alt+Del is refused with an explanation** (no app can send it); Ctrl+Shift+Esc opens Task Manager instead.
+108. **Save mobile data is on by default** and applies only on mobile data: streams at most 4 Mbps and 30 FPS, the
+     touchpad sends every 24 ms and pings every second (2 s without a ping still lets go of held buttons).
+109. **Streams use the PC's Tailscale IPv4 address** in Moonlight's "manual address" slot, tried after the home address.
+     A PC reached through Tailscale reports its Tailscale address as "local"; PocketPC keeps the home address there,
+     so at home the stream stays on the home network.
+110. **Tailscale, not Radmin VPN:** Radmin VPN has no Android app. Tailscale was already supported and needs nothing
+     opened on the router.
+111. **No Wake-on-LAN away from home yet:** it can't cross Tailscale, and a home relay device (step 5) isn't built yet.
+112. **The router check only reads**, through UPnP, on the home network only, and never changes the router. The
+     check from outside only opens and closes TCP connections, needs mobile data (from home Wi-Fi it would test the
+     router from the inside) and uses the internet address the router reported, so nothing is looked up. Sunshine's
+     UDP ports can't be tested this way (UDP doesn't answer), so the router's list and Sunshine's UPnP setting cover
+     them.
+113. **During a stream, a lapsed session doesn't end the stream.** A banner offers to unlock in place with fingerprint
+     or face. A phone that can only use its screen lock is sent to the Remote tab, because the screen-lock screen
+     would end the stream.
+114. **The installer offers ViGEmBus, default yes.** It's the driver Sunshine needs for the virtual gamepad. Its
+     project is archived upstream, but it's still what Sunshine uses on Windows; answering **n** skips it.
+115. **The on-screen controller's mouse mode is Moonlight's own mouse emulation** (left stick = pointer, A = left
+     click, B = right click, D-pad = scroll). The ✕ Exit menu switches it; switching lets go of held buttons.
 
 ## Tests
 
@@ -918,6 +1219,15 @@ Hardware-test fixes ("verify, never assume"):
 | Reset and backups | Automated (C#, and Java ↔ C# interop): input-only reset from the phone applies at once; everything from the tray restarts and keeps pairing; from the phone it can also forget pairing; in place without a restart; backups keep 5, skip duplicates and never bring back a running state; restoring from the phone; unknown and invalid backup ids are refused. **Manual:** the phone's reset dialog, and resetting the phone alone with the PC off. |
 | Dark screens come back | Automated: armed when the last phone leaves while the screens are dark, and fires after the set time; a phone coming back, or "never", cancels it; screens darkened with no phone connected are left alone; the lighting comes back with them. |
 | Phone: exit button and layout editing | **Manual** (Android screen): ✕ Exit is visible over the controller, also while editing the layout; ⚙ needs a long press; the banner says why input is paused. |
+| Touchpad moves the PC's pointer and clicks in a normal window; the status explains a block | **CI on Windows** (`--test-touchpad`, real Windows input into a test window): absolute and relative moves land where expected; 3 left clicks, a right, a middle and a double click reach the window; the drag holds the button; scrolling and typing arrive; PocketPC's own window never reads as blocked; a normal-user copy facing an **administrator window** reports `admin_window` and the phone is told. **C#:** the hello and status messages, moves, clicks, scrolls and keys reaching the PC, administrator window and secure desktop reported with nothing sent, bad messages answered with an error. **Java ↔ C# interop:** `thePcExplainsWhenInputIsBlocked`. **Manual:** open Task Manager at the PC and watch the touchpad say why it's blocked. |
+| On-screen controller on the desktop and in games | **Java:** a finger held still on the on-screen controller isn't idle; a lost finger lift is still let go. **Manual** (needs the phone and Sunshine): ✕ Exit → **Use the on-screen controller as a mouse**, then move and click on the desktop; switch back and try a game with ViGEmBus installed; with ViGEmBus missing the stream says so. |
+| Left, right, middle, double click, drag, scroll; no stuck button after a forced disconnect mid-drag | **Java (gestures):** tap, double tap, two- and three-finger taps, long press, tap-and-drag, Hold, two-finger scrolling both ways, small shakes, fast swipes, absolute mode, and going away mid-drag lets go. **C#:** drag holds until let go; nothing stays held when the connection ends mid-drag; a phone that goes quiet is let go after 2 s; flooding drops movement but never buttons. **Java ↔ C# interop:** `movesClicksDragsScrollsAndTypes`, `noStuckButtonWhenThePhoneDropsOffMidDrag`. **CI on Windows:** the left button isn't held after the connection drops mid-drag. |
+| Passkey on open and after the timeout; a wrong or cancelled unlock = no commands | **Java ↔ C# interop:** a new phone registers its passkey once before it can control the PC; a wrong, reused or cancelled unlock gets no session; locking ends the live connection and the touchpad. **C#:** unlock needs the registered passkey and a fresh challenge; only the PC resets a passkey; Sunshine pairing needs a session too. **Manual** (Android screen): open the app (it asks), leave it in the background past **Lock the app after** (it asks again), cancel the prompt (the Remote tab shows "Unlock with your passkey…" and the command log shows the refusals). |
+| Expired or missing session token rejected | **C#:** a paired phone without a session can do nothing (`401`); sessions expire when idle and when too old; risky actions ask for a fresh unlock. **Java ↔ C# interop:** a missing, made-up or old token is refused. |
+| QR pairing over HTTPS | Automated (the Pairing row): pairing always runs over the pinned, mutual-TLS HTTPS connection, with the QR link and with the typed code. **Java:** a pairing QR is read from a screenshot. **Manual:** scan the QR on the PC with the app. |
+| Works over mobile data through Tailscale, no ports open on the router | **C#:** the router check (SSDP and UPnP answers from a fake router: a forward to this PC found, others counted, only read-only actions used, no UPnP = nothing open, Sunshine's UPnP setting = open, an address outside the home network never contacted). **Java:** the check from outside tells open from closed and only takes an address. **CI on Windows:** `--test-exposure` asks the runner's network. **Manual:** with Tailscale set up, switch Wi-Fi off: the top line says **Tailscale over mobile data** with the delay; use the touchpad and stream Desktop; tap **Check from outside (mobile data)**: all ports closed. |
+| Emergency hotkey and "real input wins" while controlling remotely | **C#:** the real mouse on the PC wins and lets go of the phone's drag; the emergency stop blocks the touchpad. **Java ↔ C# interop:** `realInputAndTheEmergencyHotkeyStillWinDuringRemoteControl`, also with the data saver on (`onMobileDataTheSaverStillMovesClicksAndKeepsTheConnectionAlive`). **Manual:** use the touchpad over Tailscale, move the PC's mouse, then press Ctrl+Alt+Shift+P. |
+| Debug trace | **C#:** each step is reported with timestamps (received, done, result, window). **Java ↔ C# interop:** each traced event comes back with its result and round trip. |
 
 ## Development
 

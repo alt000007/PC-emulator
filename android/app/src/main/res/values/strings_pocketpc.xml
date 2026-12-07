@@ -617,7 +617,7 @@
     <string name="pocketpc_touchpad_gestures_help">Tap = left click (sent after a short moment, in case a second tap follows: use the Left button for an instant click). Tap twice = double click. Tap, then touch again and move = drag. Two-finger tap = right click. Three-finger tap = middle click. Two fingers moving = scroll, up/down and sideways. Hold keeps the left button down until you tap it off or tap the pad.</string>
 
     <!-- Safety section: passkey for risky actions, run as administrator, gamepad driver -->
-    <string name="pocketpc_safety_risky_passkey">Ask for the passkey again for risky actions (shut down, restart, sleep, Peek, the touchpad, run as administrator)</string>
+    <string name="pocketpc_safety_risky_passkey">Ask for the passkey again for risky actions (shut down, restart, sleep, Peek, the touchpad, phone input, the on-screen controller, run as administrator, switching a protection off)</string>
     <string name="pocketpc_safety_admin_mode">Run PocketPC as administrator (so the touchpad reaches administrator windows)</string>
     <string name="pocketpc_safety_admin_off_note">Off (recommended): PocketPC runs as a normal user. The touchpad can\'t click into windows that run as administrator, and says so when one is in front.</string>
     <string name="pocketpc_safety_admin_on_note">PocketPC runs as administrator: the touchpad reaches administrator windows too. Switch it off when you no longer need it.</string>

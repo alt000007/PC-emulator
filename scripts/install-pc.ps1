@@ -51,6 +51,28 @@ if (Test-Path $sunshineExe) {
     Write-Ok 'Installed. Sunshine runs as a Windows service and starts with Windows.'
 }
 
+# --- 1b. Virtual gamepad driver (for the phone's on-screen controller in games) ----------------
+Write-Step 'Virtual gamepad driver (ViGEmBus)'
+if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ViGEmBus') {
+    Write-Ok 'Already installed.'
+} else {
+    Write-Warn "Without it, the phone's on-screen controller does nothing in games (Sunshine needs it to create a virtual Xbox pad)."
+    Write-Warn 'The desktop never uses a gamepad: for that, use the Touchpad in the Remote tab, or the controller in mouse mode.'
+    $answer = Read-Host '    Install ViGEmBus now? (Y/n)'
+    if ($answer -notmatch '^[nN]') {
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install --id ViGEm.ViGEmBus --exact --silent --accept-source-agreements --accept-package-agreements
+        }
+        if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ViGEmBus') {
+            Write-Ok 'Installed. Restart the PC before using the on-screen controller in a game.'
+        } else {
+            Write-Warn "Didn't install. Install it later from Sunshine's web page (https://localhost:47990 -> Troubleshooting)."
+        }
+    } else {
+        Write-Ok "Skipped. Install it later from Sunshine's web page (https://localhost:47990 -> Troubleshooting)."
+    }
+}
+
 # --- 2. PocketPC companion --------------------------------------------------------------------
 Write-Step 'PocketPC companion'
 if (-not $CompanionExe) {
