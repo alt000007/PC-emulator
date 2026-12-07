@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,6 +22,7 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
 {
     private readonly object _lock = new();
     private readonly ILogger _logger;
+    private readonly Dictionary<string, string> _lastErrors = new(StringComparer.Ordinal);
     private Dictionary<string, IntPtr> _handles = new(StringComparer.Ordinal);
 
     public WindowsDisplayBackend(ILogger? logger = null)
@@ -105,6 +107,7 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
             }
 
             _handles = handles;
+            _lastErrors.Clear();
             return scans;
         }
     }
@@ -121,19 +124,89 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
 
     public bool SetVcp(string monitorId, byte code, uint value)
     {
+        int error;
         lock (_lock)
         {
-            return _handles.TryGetValue(monitorId, out var handle) && SetVCPFeature(handle, code, value);
+            if (!_handles.TryGetValue(monitorId, out var handle))
+            {
+                _lastErrors[monitorId] = "Windows gave no DDC/CI handle for this monitor at the last scan";
+                return false;
+            }
+
+            if (SetVCPFeature(handle, code, value))
+            {
+                _lastErrors.Remove(monitorId);
+                return true;
+            }
+
+            error = Marshal.GetLastWin32Error();
+            _lastErrors[monitorId] = DescribeError(error);
         }
+
+        _logger.LogDebug("SetVCPFeature {Code:X2} = {Value} failed: {Error}", code, value, DescribeError(error));
+        if (StaleHandle(error))
+        {
+            DisplaysChanged?.Invoke(this, EventArgs.Empty); // the handle went stale: find the monitor again
+        }
+
+        return false;
     }
 
     public VcpReading? GetVcp(string monitorId, byte code)
     {
         lock (_lock)
         {
-            return _handles.TryGetValue(monitorId, out var handle) ? Vcp(handle, code) : null;
+            if (!_handles.TryGetValue(monitorId, out var handle))
+            {
+                return null;
+            }
+
+            var reading = Vcp(handle, code, out var error);
+            if (reading is null && error != 0)
+            {
+                _lastErrors[monitorId] = DescribeError(error);
+            }
+
+            return reading;
         }
     }
+
+    public string? LastError(string monitorId)
+    {
+        lock (_lock)
+        {
+            return _lastErrors.GetValueOrDefault(monitorId);
+        }
+    }
+
+    /// <summary>
+    /// Windows' DDC/CI error codes (winerror.h, ERROR_GRAPHICS_*) in words. The code itself is always included, so it
+    /// can be looked up.
+    /// </summary>
+    public static string DescribeError(int error)
+    {
+        var code = unchecked((uint)error);
+        var meaning = code switch
+        {
+            0 => "no reason given",
+            0xC0262580 => "the graphics driver doesn't offer DDC/CI on this output",
+            0xC0262581 => "no DDC/CI device answered on this cable",
+            0xC0262582 => "the graphics driver couldn't send it to the monitor",
+            0xC0262583 => "the graphics driver couldn't read the monitor's answer",
+            0xC0262584 => "the monitor says it doesn't support that setting",
+            0xC0262585 => "the monitor's answer was invalid",
+            0xC0262586 => "the monitor answered with an invalid timing status",
+            0xC0262588 => "internal error in Windows' monitor configuration",
+            0xC0262589 or 0xC026258A or 0xC026258B => "the monitor's answer was garbled",
+            0xC026258C => "the monitor handle is no longer valid",
+            0xC026258D => "the monitor is no longer connected",
+            0x1F => "a device attached to the system is not functioning",
+            _ => null,
+        };
+        return string.Create(CultureInfo.InvariantCulture, $"Windows error 0x{code:X8}") + (meaning is null ? "" : ": " + meaning);
+    }
+
+    private static bool StaleHandle(int error) => unchecked((uint)error) is 0xC026258C or 0xC026258D or 0x6; // 6: invalid handle
 
     public void Dispose()
     {
@@ -201,8 +274,11 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
     }
 
     /// <summary>Monitors drop DDC/CI replies now and then; try a few times.</summary>
-    private static VcpReading? Vcp(IntPtr handle, byte code)
+    private static VcpReading? Vcp(IntPtr handle, byte code) => Vcp(handle, code, out _);
+
+    private static VcpReading? Vcp(IntPtr handle, byte code, out int error)
     {
+        error = 0;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             if (GetVCPFeatureAndVCPFeatureReply(handle, code, IntPtr.Zero, out var current, out var maximum))
@@ -210,6 +286,7 @@ internal sealed class WindowsDisplayBackend : IDisplayBackend, IDisposable
                 return new VcpReading(current, maximum);
             }
 
+            error = Marshal.GetLastWin32Error();
             Thread.Sleep(40);
         }
 

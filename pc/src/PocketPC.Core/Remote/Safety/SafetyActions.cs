@@ -17,7 +17,10 @@ public interface ISafetyActions
     /// <summary>Privacy mode is on, or a phone switched a screen off.</summary>
     bool DisplayDark { get; }
 
-    /// <summary>Turns privacy mode off (screens restored exactly) and every screen a phone switched off back on.</summary>
+    /// <summary>
+    /// Turns privacy mode off (screens restored exactly), every screen a phone switched off back on, and Windows
+    /// dimming back to 100 %.
+    /// </summary>
     Task<string> RestoreDisplayAsync(string source);
 
     /// <summary>Unmutes what privacy mode muted and lifts the volume cap (which would otherwise push the PC's own volume back down).</summary>
@@ -65,10 +68,20 @@ public sealed class CompanionSafetyActions(
                 display.SetPower(id, true);
             }
 
-            if (off.Count > 0)
+            var undimmed = display.ClearWindowsDimming();
+            if (off.Count + undimmed > 0)
             {
                 await display.FlushAsync();
+            }
+
+            if (off.Count > 0)
+            {
                 parts.Add(off.Count == 1 ? "1 screen on" : $"{off.Count} screens on");
+            }
+
+            if (undimmed > 0)
+            {
+                parts.Add(undimmed == 1 ? "Windows dimming off on 1 screen" : $"Windows dimming off on {undimmed} screens");
             }
         }
 

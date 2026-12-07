@@ -26,6 +26,9 @@ public sealed class CompanionPaths(string root)
     /// <summary>Privacy mode: per-monitor method choices and, while it's on, the values to restore.</summary>
     public string Privacy => Path.Combine(Root, "privacy.json");
 
+    /// <summary>Screens: each monitor's brightness method and the Windows dimming in use (with the colour table to put back).</summary>
+    public string Display => Path.Combine(Root, "display.json");
+
     /// <summary>Sound: the volume cap, which outputs the room hears and, while privacy mode mutes them, what to unmute.</summary>
     public string Sound => Path.Combine(Root, "sound.json");
 
@@ -57,5 +60,5 @@ public sealed class CompanionPaths(string root)
     /// The settings files: backed up, restored and reset. Never the pairing keys (devices.json, server-identity.bin),
     /// the Sunshine login or the logs.
     /// </summary>
-    public IReadOnlyList<string> SettingsFiles => [Settings, Safety, Privacy, Sound, Power, Presets, Status];
+    public IReadOnlyList<string> SettingsFiles => [Settings, Safety, Privacy, Display, Sound, Power, Presets, Status];
 }

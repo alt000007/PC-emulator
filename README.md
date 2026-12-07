@@ -61,9 +61,13 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
     **Change** to pick another way. **Mute the room sound too** can be switched off, and **Switch the RGB lighting off
     too** switched on (SteelSeries GG and Logitech G HUB).
   - **Presets:** see [Presets and schedules](#presets-and-schedules) below
-  - **Screens:** brightness, contrast and an on/off switch for each monitor that supports hardware control
-    (DDC/CI), plus an **All screens** brightness slider when there are two or more. A monitor without DDC/CI says so
-    and tells you where to switch it on. **Find screens again** rescans after you plug in a monitor or change its menu.
+  - **Screens:** a brightness slider for every real monitor, contrast and an on/off switch for each monitor that
+    supports hardware control (DDC/CI), plus an **All screens** brightness slider when there are two or more. Under
+    each brightness slider a line says how it works (the screen's own control, or Windows dimming) with **Change**
+    to pick the other. If a monitor ignores its own brightness control, the slider switches to Windows dimming by
+    itself and says so: see [When the brightness slider doesn't change the screen](#when-the-brightness-slider-doesnt-change-the-screen).
+    A monitor without DDC/CI says so and tells you where to switch it on. **Find screens again** rescans after you
+    plug in a monitor or change its menu.
   - **Sound:** see [Sound](#sound) below
   - **Power:** see [Power](#power) below
   - **Status:** see [Status](#status) below
@@ -91,6 +95,45 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
   again…"), and every change is read back from the monitor: if it doesn't report the new value, the phone says
   "didn't confirm" and shows what the monitor really reports. To see what the PC finds, run
   `PocketPC.exe --list-monitors` and open `%TEMP%\pocketpc-monitors.json`.
+- **Your MAG 242F's brightness slider did nothing:** see the next section. In short: each change is now tried 3 times
+  and checked, the phone shows Windows' own reason when the monitor refuses, and if the monitor still ignores it the
+  slider switches to Windows dimming, which always works (darker only).
+
+### When the brightness slider doesn't change the screen
+The slider used to send one DDC/CI command and hope. On your PC (MSI MAG 242F, HDMI, Radeon RX 580) DDC/CI is
+flaky: commands get lost on the cable, and MSI monitors also **accept a brightness command and ignore it** in some
+picture modes. Now:
+1. **Every change is tried up to 3 times**, then the monitor is asked for its brightness 250 ms later. A value it
+   didn't take is written once more and checked again.
+2. **If it still refuses, the phone says why**: Windows' own reason in words (e.g. "the graphics driver couldn't
+   send it to the monitor"), not just "check DDC/CI".
+3. **If the monitor ignores brightness twice in a row, the slider switches to Windows dimming by itself** and the
+   phone says so. Windows dimming darkens the picture on the graphics card (a darker colour table for that screen),
+   so it works on any monitor. It can only go **darker** than the monitor's own brightness, and Windows refuses
+   tables that are too dark: **on your PC the lowest is about 50 %**, and the phone shows "lowest 50 %". For darker,
+   set the monitor's own brightness low once in its menu and use the slider from there.
+4. **Change** (under the slider) lets you pick: **Automatic** (the default: the screen's own control, Windows dimming
+   if the screen ignores it), **The screen's own control (DDC/CI)** or **Windows dimming**. The choice is kept per
+   monitor. **Find screens again** gives the screen's own control another try after you changed the monitor's menu.
+
+**To make the MAG 242F's own brightness control work** (it's better: it really dims the backlight), open the
+monitor's menu with the joystick at the back. Menu names differ a little between firmware versions:
+- **MPRT (Anti Motion Blur): Off**, in the **Gaming** menu. MPRT locks the brightness on MSI monitors; it's the most
+  common cause. If the monitor's own **Image › Brightness** is greyed out, this (or the next point) is why.
+- **Night Vision: Off**, and **HDR: Off** if the menu has it.
+- **Picture mode: User** (in **Gaming** or **Professional**). Modes like **sRGB**, **Eco** or **Anti-Blue** can
+  lock the brightness.
+- **DDC/CI: On**, if the menu has the setting (the scan already finds yours, so it's probably on).
+
+Then on the PC: **Self-check… › Test brightness (screen changes)…** changes the brightness by 40 % for a moment,
+asks whether you saw it, puts it back, and if the screen didn't change, offers to switch that monitor to Windows
+dimming. Or run `PocketPC.exe --test-brightness` (PocketPC closed) and open `%TEMP%\pocketpc-brightness.json`: per
+monitor, whether each write was accepted, what the monitor read back, and Windows' error if any.
+
+Windows dimming is **never left behind**: it's put back to normal when PocketPC closes (and applied again when it
+starts), reset after a crash or in safe mode, and undone by the emergency hotkey and by "dark screens come back".
+If Night light or a colour tool (f.lux, the AMD software's colour settings) changes the picture, PocketPC leaves it
+alone instead of fighting it. Privacy mode keeps working as before and puts the dimmed level back when it ends.
 
 ### Privacy mode
 Hides the screens from the room while the PC keeps working. Windows stays unlocked and awake, and screen capture
@@ -852,7 +895,7 @@ Quit PocketPC first (tray › **Quit PocketPC**, or end `PocketPC.exe` in Task M
 |---|---|
 | `safety.json` | phone input, on-screen controller, real-input pause, dark screens' auto-restore (**delete this one to undo a lockout by hand**) |
 | `settings.json` | the PC's id and port, start with Windows |
-| `privacy.json`, `sound.json`, `power.json`, `presets.json`, `status.json` | each feature's settings (privacy mode's saved brightness values are in `privacy.json`) |
+| `privacy.json`, `display.json`, `sound.json`, `power.json`, `presets.json`, `status.json` | each feature's settings (privacy mode's saved brightness values are in `privacy.json`; each monitor's brightness method and Windows dimming level are in `display.json`) |
 | `devices.json`, `server-identity.bin`, `sunshine-login.bin` | pairing (deleting them unpairs every phone) |
 | `session.json` | the "is PocketPC running" marker for crash detection |
 | `backups\` | the last 5 settings backups |
@@ -1260,6 +1303,17 @@ Hardware-test fixes ("verify, never assume"):
      (a web page doesn't). If UI Automation isn't available, a blinking text cursor counts.
 123. **Guide is the chat key (/)** in keyboard-keys mode and opens the phone's keyboard with it. It's sent as the US
      key position, like every key Moonlight sends.
+124. **Brightness is "Automatic" for every monitor**: the screen's own control (DDC/CI) first, Windows dimming after
+     the screen ignored or refused brightness **twice in a row**. One miss could be the cable; two is the monitor.
+     A monitor that doesn't answer at all (asleep, unplugged) doesn't count.
+125. **Each DDC/CI write is tried 3 times** (50 ms, then 100 ms apart), and checked **250 ms** later, with **one**
+     rewrite if the value didn't stick. More tries would make a dragged slider lag on a flaky cable.
+126. **Windows dimming stops at 20 %** even if Windows would accept darker, so a mistaken drag can't make the screen
+     unreadable. Windows' own limit on your PC is higher (about 50 %), and the phone shows it.
+127. **Windows dimming is put back when PocketPC closes and applied again when it starts**, so a crash, uninstall or
+     another user never inherits a dimmed screen; after a crash or in safe mode it starts at normal brightness.
+128. **When another program changes the colour table, PocketPC leaves it alone** (no fight with Night light or
+     f.lux); move the slider again to dim from what that program set.
 
 ## Tests
 
@@ -1283,6 +1337,7 @@ Hardware-test fixes ("verify, never assume"):
 | Idle CPU and memory | **CI on Windows, every change:** `--measure 45` runs the whole companion and must finish without errors; a warning is shown if idle CPU goes above 1 % of one core. Latest numbers in [How much CPU and memory PocketPC uses](#how-much-cpu-and-memory-pocketpc-uses). **Manual:** `PocketPC.exe --measure` on your PC. |
 | Privacy mode: RGB off | Automated (C#): every installed lighting app is switched off and kept off (again every 5 s, nothing after letting go); one app failing never stops the others; GG starting later is picked up and the phone told; both handed back, even one that failed halfway; off by default, on with privacy mode, survives a restart, the option applies at once while on and is refused on a PC without lighting support. **SteelSeries (C#, a fake GameSense server):** registration with solid black handlers for keyboards, mice, headsets and zoned devices; the keep-alive only sends events; letting go stops and removes PocketPC from GG; GG not running, on an old port, restarted, or refusing one kind of device; only loopback addresses. **CI on Windows:** `--test-lights` runs (no lighting apps there). **Manual:** close PocketPC, run `PocketPC.exe --test-lights` and watch the keyboard, mouse and headset go dark for 10 s and come back; then switch **Switch the RGB lighting off too** on and use privacy mode. |
 | Screens: brightness, contrast, on/off | Automated (C#, with a simulated monitor set): percent ↔ the monitor's own scale, "all" skipping monitors without DDC/CI, clear errors, a dragged slider writing only the latest value, standby/on values, a refused write reported and cleared, rescans. Capabilities-string parsing is tested on real-world formats. CI also runs the real Windows monitor scan. **Manual:** on your PC, move the sliders and turn a DDC/CI monitor off and on. |
+| Screens: brightness that really changes | Automated (C#, a simulated flaky monitor and Windows colour tables): a write the cable drops is retried; a refused write gives Windows' reason after 3 tries; a value the monitor dropped is written again; a monitor ignoring brightness twice switches to Windows dimming and **Find screens again** switches back; Windows' dimming limit is found and shown (50 % like on your PC) and the exact table comes back at 100 %; choosing a method, its errors, and privacy mode pausing it; put back on exit and applied again at the next start; reset after a crash or in safe mode; a table Windows reset is dimmed again but another program's table is left alone; the emergency restore undoes it; `display.json` survives a restart and a broken file is set aside. **CI on Windows:** `--test-brightness` must run and report every monitor. **Manual:** **Self-check… › Test brightness (screen changes)…** on your PC, then move the slider on the phone and watch the screen. |
 | Hardware-test fixes (verify, never assume) | Automated (C#): lights are never "off" unless read back; an app needing setup gets nothing sent and the phone gets the reason and fix; G HUB is asked one read-only question (against a fake G HUB agent answering like the real one) and another app on top (Opera GX) is "needs setup" naming it, with an error, a silent agent or no agent reported instead of assumed, and PocketPC still let go when privacy mode ends; an app that throws or hangs is a failure; GG not offered without a SteelSeries device; gamma goes as dark as Windows allows, restores the exact table, is re-applied when reset, survives a restart, and a refusal everywhere leaves the table untouched; "Automatic" never picks the black window; a monitor change is "confirmed" only when the monitor reports it back, and a silent monitor is asked again a few times then left alone; keep-awake refused by Windows is an error with the reason; status notes (needs setup with the fix, unavailable, "No reading yet"), GPU source and card; LibreHardwareMonitor values with a decimal comma and the CPU sensor picked over GPU and disks; one app on several outputs and processes is one entry with its outputs, and a partly applied change is reported. **Java:** a pairing QR is read from a screenshot, also inverted; no QR gives nothing. **On your PC:** **Self-check…** (pass/fail per area), **Test dimming**, **Test lights…**, and `--measure-cycles 30` for the 30-minute connect/disconnect memory test. |
 | Controller lockout: your own input wins | Automated (C#, a stand-in for the PC's real mouse and keyboard): real input pauses phone input at once and lets go of what the phone held; the phone takes over again 3 s after it stops; nothing is watched while no phone streams; switching it off must be kept. **Java:** the phone's input gate drops presses and movement while paused but never a release. **CI on Windows:** `--test-safety` checks that simulated input is never taken for the real mouse and keyboard, and that a held mouse button and Shift are let go of. |
 | Nothing stays held | Automated: a streaming phone that disconnects, sleeps or is killed has everything let go of at once on the PC; held input with nothing sent is let go of after 7 s. **Java:** pausing for any reason, the idle time, the app leaving the screen, layout editing and disconnecting let go of every key, button, touch and the controller's sticks and triggers. |

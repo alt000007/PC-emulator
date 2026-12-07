@@ -94,7 +94,24 @@
     <string name="pocketpc_remote_ddc_nothing">This screen answers DDC/CI but offers no brightness, contrast or power control.</string>
     <string name="pocketpc_remote_ddc_retrying">The screen didn\'t answer just now; the PC is asking it again…</string>
     <string name="pocketpc_remote_not_confirmed">The screen took the command but didn\'t confirm it: %1$s The values shown are what the screen reports.</string>
-    <string name="pocketpc_remote_monitor_no_reply">The screen didn\'t accept the last change. Try again; if it keeps failing, check DDC/CI in the screen\'s menu.</string>
+    <string name="pocketpc_remote_monitor_no_reply">The screen didn\'t accept the last change, even after 3 tries. If it keeps failing, tap \"Change\" above the slider and pick Windows dimming, or check DDC/CI in the screen\'s menu.</string>
+    <string name="pocketpc_remote_windows_said">Windows said: %1$s</string>
+    <string name="pocketpc_remote_no_ddc_windows">This screen doesn\'t answer hardware controls (DDC/CI), so the slider uses Windows dimming instead.</string>
+    <string name="pocketpc_remote_brightness_via_monitor">Brightness: the screen\'s own control (DDC/CI)</string>
+    <string name="pocketpc_remote_brightness_via_windows">Brightness: Windows dimming</string>
+    <string name="pocketpc_remote_brightness_via_windows_floor">Brightness: Windows dimming, lowest %1$d%%</string>
+    <string name="pocketpc_remote_brightness_automatic">automatic</string>
+    <string name="pocketpc_remote_brightness_monitor_tip">If the slider moves but the screen doesn\'t change, tap \"Change\" and pick Windows dimming.</string>
+    <string name="pocketpc_remote_brightness_windows_tip">Windows dimming darkens the picture the PC sends: it can\'t go brighter than the screen\'s own setting, and the PC puts the picture back when PocketPC closes.</string>
+    <string name="pocketpc_remote_brightness_change">Change</string>
+    <string name="pocketpc_remote_brightness_choice_title">Brightness for %1$s</string>
+    <string name="pocketpc_remote_brightness_choice_auto">Automatic (the screen\'s own control, Windows dimming if the screen ignores it)</string>
+    <string name="pocketpc_remote_brightness_choice_monitor">The screen\'s own control (DDC/CI)</string>
+    <string name="pocketpc_remote_brightness_choice_windows">Windows dimming (always works, only darker)</string>
+    <string name="pocketpc_remote_brightness_ignored">%1$s didn\'t change its brightness when asked, so the slider now uses Windows dimming. On MSI screens, turning off MPRT (Anti Motion Blur), Night Vision and HDR, and picking the User picture mode, usually lets the screen\'s own control work: then tap \"Find screens again\".</string>
+    <string name="pocketpc_remote_brightness_try_windows">If the screen really didn\'t change, tap \"Change\" and pick Windows dimming.</string>
+    <string name="pocketpc_remote_windows_dim_refused">Windows wouldn\'t dim this screen. Another program (a colour or night-light tool) may be holding the picture; close it and move the slider again.</string>
+    <string name="pocketpc_remote_windows_dim_unreadable">Windows couldn\'t read this screen\'s colour table, so it can\'t be dimmed from here.</string>
     <string name="pocketpc_remote_power_note">Off is the screen\'s own standby: Windows and your programs keep running.</string>
     <string name="pocketpc_remote_power_note_dp">Off is the screen\'s own standby: Windows and your programs keep running. Some DisplayPort screens disappear from Windows while off; if this one does, it comes back when you move the mouse on the PC.</string>
 

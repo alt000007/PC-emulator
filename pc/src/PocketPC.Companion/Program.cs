@@ -140,6 +140,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-brightness [file]": changes each DDC/CI monitor's brightness by 40 points, reads it back
+        // and puts it back exactly; says "refused" (with Windows' reason) or "took it but still reports the old value".
+        var testBrightness = Array.IndexOf(args, "--test-brightness");
+        if (testBrightness >= 0)
+        {
+            Diagnostics.TestBrightness(testBrightness + 1 < args.Length ? args[testBrightness + 1] : null);
+            return;
+        }
+
         // "PocketPC.exe --test-safety [file]": the ways out of a lockout, on this Windows: the emergency hotkey is
         // registered and fires, simulated input never reads as the person's own mouse and keyboard, and simulated
         // buttons and keys left held are let go of.
@@ -681,6 +690,27 @@ internal static class Diagnostics
 
     private static bool SendTestInput(params WindowsEmergencyHotkey.Input[] inputs) =>
         WindowsEmergencyHotkey.SendInput((uint)inputs.Length, inputs, System.Runtime.InteropServices.Marshal.SizeOf<WindowsEmergencyHotkey.Input>()) == inputs.Length;
+
+    public static void TestBrightness(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-brightness.json");
+        object report;
+        try
+        {
+            var results = new Companion.SelfCheck(null).BrightnessTest();
+            report = new
+            {
+                windowsVersion = Environment.OSVersion.Version.ToString(),
+                results = results.Select(r => new { result = r.OutcomeText, check = r.Name, r.Detail, r.Fix }),
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
 
     public static void TestGamma(string? file)
     {

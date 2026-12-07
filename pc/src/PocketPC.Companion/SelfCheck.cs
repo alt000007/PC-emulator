@@ -367,12 +367,185 @@ internal sealed class SelfCheck
 
             if (_host is not null)
             {
+                var via = _host.Display.BrightnessVia(m.Id);
+                add(new CheckResult("Monitors", name + ": brightness slider", via is null ? CheckOutcome.Unavailable : CheckOutcome.Info,
+                    via switch
+                    {
+                        BrightnessMethod.Monitor => "Changes the monitor's own brightness (DDC/CI). \"Test brightness\" checks it really does.",
+                        BrightnessMethod.Windows => string.Create(CultureInfo.InvariantCulture,
+                            $"Windows dimming (the colour table), now at {Math.Round(_host.Display.WindowsDimming(m.Id) * 100)}%."),
+                        _ => "No brightness control: no DDC/CI, and Windows can't dim this display.",
+                    }));
+
                 var method = _host.Privacy.Resolve(m);
                 add(new CheckResult("Monitors", name + ": privacy method", method == PrivacyMethod.None ? CheckOutcome.Fail : CheckOutcome.Info,
                     "Privacy mode would use: " + PrivacyController.MethodName(method) + "."));
             }
         }
     }
+
+    /// <summary>
+    /// The brightness test: for each monitor that answers DDC/CI, its brightness is changed by 40 points, read back
+    /// (written once more if it doesn't report it), and put back exactly. Tells apart "refused" (with Windows' reason),
+    /// "took it but still reports the old value" and, when <paramref name="sawChange"/> is given (the window asks you
+    /// while the screen is changed), "reports it but the screen didn't change" (a picture mode locks brightness).
+    /// <paramref name="offerWindowsDimming"/> is asked whether to use Windows dimming for a monitor that fails.
+    /// </summary>
+    public List<CheckResult> BrightnessTest(Func<string, bool>? sawChange = null, Func<string, bool>? offerWindowsDimming = null)
+    {
+        var results = new List<CheckResult>();
+        if (_host?.Privacy.IsOn == true)
+        {
+            results.Add(new CheckResult("Brightness", "Brightness test", CheckOutcome.Info, "Skipped: privacy mode is on."));
+            return results;
+        }
+
+        var own = _host is null ? new WindowsDisplayBackend() : null;
+        try
+        {
+            IDisplayBackend backend = (IDisplayBackend?)own ?? _host!.DisplayBackend;
+            var monitors = own?.Scan() ?? _host!.Display.Monitors;
+            foreach (var m in monitors)
+            {
+                var name = $"{m.Name}{(m.Connection is null ? "" : " (" + m.Connection + ")")}";
+                if (!m.Ddc || m.Brightness is not { Maximum: > 0 })
+                {
+                    results.Add(new CheckResult("Brightness", name, CheckOutcome.Info,
+                        m.Ddc ? "Answers DDC/CI but offers no brightness." : $"No DDC/CI answer ({m.NoDdcReason ?? "unknown"}), so nothing to test.",
+                        "The phone's slider uses Windows dimming for it."));
+                    continue;
+                }
+
+                var failed = BrightnessTest(backend, m, name, results, sawChange);
+                if (failed && _host is not null && offerWindowsDimming is not null && _host.Display.BrightnessVia(m.Id) != BrightnessMethod.Windows
+                    && offerWindowsDimming(m.Name))
+                {
+                    var set = _host.Display.SetBrightnessMethod(m.Id, BrightnessMethod.Windows);
+                    results.Add(new CheckResult("Brightness", name + ": slider", set == DisplayResult.Ok ? CheckOutcome.Pass : CheckOutcome.Fail,
+                        set == DisplayResult.Ok
+                            ? "The phone's brightness slider now uses Windows dimming for this monitor (Brightness → Change on the phone to switch back)."
+                            : "Couldn't switch to Windows dimming: " + set + "."));
+                }
+            }
+        }
+        finally
+        {
+            own?.Dispose();
+        }
+
+        if (results.Count == 0)
+        {
+            results.Add(new CheckResult("Brightness", "Brightness test", CheckOutcome.Unavailable, "Windows didn't list any monitor."));
+        }
+
+        return results;
+    }
+
+    /// <summary>One monitor; true when brightness over DDC/CI doesn't work on it.</summary>
+    private static bool BrightnessTest(IDisplayBackend backend, MonitorScan m, string name, List<CheckResult> results, Func<string, bool>? sawChange)
+    {
+        const string LockedFix =
+            "The monitor ignores brightness from the PC. Usually a picture setting locks it: on MSI monitors turn off MPRT (Anti Motion Blur) " +
+            "and Night Vision (Gaming menu), HDR if there is one, and pick the User picture mode (sRGB, Eco and Anti-Blue lock it too). " +
+            "Or use Windows dimming: on the phone, Screens → your monitor → Change → Windows dimming.";
+        var original = backend.GetVcp(m.Id, MccsCapabilities.Brightness);
+        if (original is not { } before)
+        {
+            results.Add(new CheckResult("Brightness", name, CheckOutcome.Fail,
+                "Didn't answer when asked for its brightness" + Reason(backend, m.Id) + ".",
+                "Check DDC/CI is on in the monitor's own menu, then try again."));
+            return true;
+        }
+
+        var step = (uint)Math.Max(1, Math.Round(before.Maximum * 0.4));
+        var target = before.Current > before.Maximum / 2 ? before.Current - step : before.Current + step;
+        var failed = false;
+        try
+        {
+            var attempts = 0;
+            var ok = false;
+            while (!ok && attempts < DisplayController.WriteAttempts)
+            {
+                attempts++;
+                ok = backend.SetVcp(m.Id, MccsCapabilities.Brightness, target);
+                if (!ok)
+                {
+                    Thread.Sleep(100 * attempts);
+                }
+            }
+
+            if (!ok)
+            {
+                results.Add(new CheckResult("Brightness", name + ": write", CheckOutcome.Fail,
+                    $"Refused brightness {target} {attempts} times" + Reason(backend, m.Id) + ".",
+                    "Check DDC/CI is on in the monitor's menu. If it is, the graphics driver isn't passing DDC/CI on (try another cable or port, or update the driver). Meanwhile the phone's slider uses Windows dimming."));
+                return true;
+            }
+
+            Thread.Sleep(400);
+            var after = backend.GetVcp(m.Id, MccsCapabilities.Brightness);
+            var second = false;
+            if (after?.Current != target && backend.SetVcp(m.Id, MccsCapabilities.Brightness, target))
+            {
+                second = true;
+                Thread.Sleep(400);
+                after = backend.GetVcp(m.Id, MccsCapabilities.Brightness) ?? after;
+            }
+
+            var tries = attempts == 1 ? "" : $" (on try {attempts})";
+            if (after is not { } read)
+            {
+                results.Add(new CheckResult("Brightness", name + ": read back", CheckOutcome.Fail,
+                    $"Took brightness {before.Current} → {target}{tries}, but didn't answer when asked for it again" + Reason(backend, m.Id) + ".",
+                    "Look at the screen next time: if it doesn't change, use Windows dimming on the phone."));
+                failed = true;
+            }
+            else if (read.Current != target)
+            {
+                results.Add(new CheckResult("Brightness", name + ": read back", CheckOutcome.Fail,
+                    $"Took the command{tries} but still reports brightness {read.Current}, not {target}.", LockedFix));
+                failed = true;
+            }
+            else
+            {
+                results.Add(new CheckResult("Brightness", name + ": write and read back", CheckOutcome.Pass,
+                    $"Took brightness {before.Current} → {target} of {before.Maximum}{tries}{(second ? ", after a second write (it dropped the first)" : "")}, and reported it back."));
+            }
+
+            if (sawChange is not null && !failed)
+            {
+                var seen = sawChange(m.Name);
+                results.Add(new CheckResult("Brightness", name + ": on screen", seen ? CheckOutcome.Pass : CheckOutcome.Fail,
+                    seen ? "You saw the screen change." : "The monitor reported the new value, but you didn't see the screen change.",
+                    seen ? null : LockedFix));
+                failed = !seen;
+            }
+        }
+        finally
+        {
+            var back = false;
+            for (var attempt = 1; attempt <= DisplayController.WriteAttempts && !back; attempt++)
+            {
+                back = backend.SetVcp(m.Id, MccsCapabilities.Brightness, before.Current);
+                if (!back)
+                {
+                    Thread.Sleep(100 * attempt);
+                }
+            }
+
+            Thread.Sleep(300);
+            var now = backend.GetVcp(m.Id, MccsCapabilities.Brightness);
+            results.Add(new CheckResult("Brightness", name + ": put back", back && now?.Current == before.Current ? CheckOutcome.Pass : CheckOutcome.Fail,
+                back && now?.Current == before.Current
+                    ? $"Brightness {before.Current} again, as before."
+                    : $"Brightness reads {now?.Current.ToString(CultureInfo.InvariantCulture) ?? "?"}; it was {before.Current}.",
+                back && now?.Current == before.Current ? null : "Set it back with the monitor's buttons or the phone's slider."));
+        }
+
+        return failed;
+    }
+
+    private static string Reason(IDisplayBackend backend, string id) => backend.LastError(id) is { } error ? $" ({error})" : "";
 
     /// <summary>
     /// The gamma test, on the UI thread (it shows a test window): for each monitor, how dark Windows lets the colour

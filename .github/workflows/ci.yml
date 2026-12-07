@@ -43,6 +43,18 @@ jobs:
           if ($s.DISPLAYCONFIG_PATH_INFO -ne 72 -or $s.DISPLAYCONFIG_MODE_INFO -ne 64 -or $s.DISPLAYCONFIG_SOURCE_DEVICE_NAME -ne 84 -or
               $s.DISPLAYCONFIG_TARGET_DEVICE_NAME -ne 420 -or $s.PHYSICAL_MONITOR -ne 264) { Write-Error 'Struct sizes differ from the Windows SDK'; exit 1 }
 
+      # The brightness test (change, read back, put back) runs to the end on a machine without DDC/CI and says why
+      # there's nothing to test, instead of crashing. On a real PC it tells "refused" from "ignored".
+      - name: Brightness test smoke test
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'brightness.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-brightness', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Brightness test crashed'; exit 1 }
+          if (@($r.results).Count -eq 0) { Write-Error 'The brightness test reported nothing'; exit 1 }
+
       # Privacy mode's fallback for monitors without DDC/CI: a black window that screen capture must not see.
       # Puts a magenta window on screen, covers it, and checks capture still shows magenta, plus the cover's
       # window properties (click-through, never focused, on top) and the "keep the display on" power request.

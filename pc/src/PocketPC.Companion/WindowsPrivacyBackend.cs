@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Privacy;
 
 namespace PocketPC.Companion;
@@ -25,7 +26,7 @@ namespace PocketPC.Companion;
 /// </list>
 /// The windows live on their own thread with its own message loop, separate from the tray UI.
 /// </summary>
-internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IDisposable
+internal sealed class WindowsPrivacyBackend : IPrivacyBackend, IGammaControl, IDisposable
 {
     private const string ClassName = "PocketPC.PrivacyCover";
 

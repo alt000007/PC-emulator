@@ -90,12 +90,17 @@ internal sealed class CompanionHost : IAsyncDisposable
         Revoker = new DeviceRevoker(Devices, Sunshine, LoggerFactory.CreateLogger<DeviceRevoker>());
         Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory);
         _displayBackend = new WindowsDisplayBackend(LoggerFactory.CreateLogger<WindowsDisplayBackend>());
-        Display = new DisplayController(_displayBackend, Remote, LoggerFactory.CreateLogger<DisplayController>());
+        _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
+
+        // Brightness: the monitor's own (DDC/CI), or Windows dimming through the same colour tables privacy mode uses.
+        // Safe mode or a crash puts any Windows dimming back instead of applying it again.
+        Display = new DisplayController(
+            _displayBackend, Remote, LoggerFactory.CreateLogger<DisplayController>(), gamma: _privacyBackend, settingsPath: paths.Display,
+            resetDimmingOnStart: restoreReason is not null);
         _soundBackend = new WindowsSoundBackend(LoggerFactory.CreateLogger<WindowsSoundBackend>());
         _mediaBackend = new WindowsMediaBackend(LoggerFactory.CreateLogger<WindowsMediaBackend>());
         _sonar = new SonarClient(logger: LoggerFactory.CreateLogger<SonarClient>());
         Sound = new SoundController(_soundBackend, _mediaBackend, _sonar, Remote, paths.Sound, LoggerFactory.CreateLogger<SoundController>());
-        _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
         // SteelSeries GG is only offered when a SteelSeries device is plugged in (USB vendor 1038): GG itself can't
         // say whether anything it drives has lights. Checked at most every 10 s (it's asked whenever the phone looks).
         _gameSense = new GameSenseLighting(
@@ -266,6 +271,9 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>The Windows side of privacy mode (gamma dimming), for the self-check.</summary>
     public WindowsPrivacyBackend PrivacyBackend => _privacyBackend;
 
+    /// <summary>The monitors' DDC/CI, for the self-check's brightness test.</summary>
+    public WindowsDisplayBackend DisplayBackend => _displayBackend;
+
     /// <summary>Keep-awake as Windows took it, for the self-check.</summary>
     public WindowsPowerBackend PowerBackend => _powerBackend;
 
@@ -408,7 +416,6 @@ internal sealed class CompanionHost : IAsyncDisposable
         Power.Dispose();
         _powerBackend.Dispose();
         Privacy.Dispose();
-        _privacyBackend.Dispose();
         Lighting.Dispose();
         _gameSense.Dispose();
         _logitech.Dispose(); // G HUB shows your own lighting again
@@ -416,7 +423,8 @@ internal sealed class CompanionHost : IAsyncDisposable
         _mediaBackend.Dispose();
         _soundBackend.Dispose();
         _sonar.Dispose();
-        Display.Dispose();
+        Display.Dispose(); // puts Windows dimming back to 100 %, through the privacy backend's colour tables
+        _privacyBackend.Dispose();
         _displayBackend.Dispose();
         Remote.Dispose();
         Sunshine.Dispose();

@@ -62,4 +62,10 @@ public interface IDisplayBackend
 
     /// <summary>Reads one VCP value now (slow; a few retries). Null when the monitor doesn't answer.</summary>
     VcpReading? GetVcp(string monitorId, byte code);
+
+    /// <summary>
+    /// Why the last read or write to this monitor failed, as Windows put it (e.g. "Windows error 0xC0262582: the
+    /// graphics driver couldn't send it to the monitor"); null when unknown or nothing failed.
+    /// </summary>
+    string? LastError(string monitorId) => null;
 }

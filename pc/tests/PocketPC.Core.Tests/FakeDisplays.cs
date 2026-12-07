@@ -23,6 +23,21 @@ internal sealed class FakeDisplays : IDisplayBackend
 
     public bool Refuse { get; set; }
 
+    /// <summary>What Windows says when a write is refused (<see cref="LastError"/>).</summary>
+    public string? RefuseError { get; set; }
+
+    /// <summary>Refuses this many writes, then takes them again (a flaky cable or graphics driver).</summary>
+    public int FailNextWrites { get; set; }
+
+    /// <summary>Acknowledges this many writes without changing (a monitor that drops one now and then).</summary>
+    public int IgnoreNextWrites { get; set; }
+
+    /// <summary>Every write tried, taken or not.</summary>
+    public int Attempts => _attempts;
+
+    private int _attempts;
+    private string? _lastError;
+
     /// <summary>Monitors that don't answer reads (like many monitors in standby).</summary>
     public HashSet<string> Silent { get; } = [];
 
@@ -72,19 +87,33 @@ internal sealed class FakeDisplays : IDisplayBackend
             Thread.Sleep(WriteDelay);
         }
 
+        Interlocked.Increment(ref _attempts);
         if (Refuse)
         {
+            _lastError = RefuseError;
+            return false;
+        }
+
+        if (FailNextWrites > 0)
+        {
+            FailNextWrites--;
             return false;
         }
 
         _writes.Enqueue((monitorId, code, value));
-        if (!IgnoreWrites.Contains(monitorId))
+        if (IgnoreNextWrites > 0)
+        {
+            IgnoreNextWrites--;
+        }
+        else if (!IgnoreWrites.Contains(monitorId))
         {
             _values[(monitorId, code)] = value;
         }
 
         return true;
     }
+
+    public string? LastError(string monitorId) => _lastError;
 
     public VcpReading? GetVcp(string monitorId, byte code)
     {
@@ -107,7 +136,7 @@ internal sealed class FakeDisplays : IDisplayBackend
 }
 
 /// <summary>Simulated cover windows, power request and exit hotkey.</summary>
-internal sealed class FakePrivacyBackend : IPrivacyBackend
+internal sealed class FakePrivacyBackend : IPrivacyBackend, IGammaControl
 {
     public event EventHandler? ExitHotkeyPressed;
 

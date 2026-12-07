@@ -49,7 +49,8 @@ actions; this document lists them as they arrive.
 | `display.setBrightness` | `{"monitor":"m1a2b3c4d5e" \| "all","value":0-100}` | none | step 2 |
 | `display.setContrast` | `{"monitor":"…" \| "all","value":0-100}` | none | step 2 |
 | `display.setPower` | `{"monitor":"…" \| "all","on":true \| false}` | none | step 2 |
-| `display.refresh` | none | none (finds the monitors again; the new list arrives as a `display` update) | step 2 |
+| `display.setBrightnessMethod` | `{"monitor":"…","method":"auto" \| "monitor" \| "windows"}` | none (how that monitor's brightness slider works; kept in `display.json`) | brightness fix |
+| `display.refresh` | none | none (finds the monitors again, and gives the monitor's own brightness another try where "auto" had switched to Windows dimming; the new list arrives as a `display` update) | step 2 |
 | `privacy.set` | `{"on":true \| false}` | none | step 3 |
 | `privacy.setMethod` | `{"monitor":"…","method":"auto" \| "off" \| "dim" \| "cover" \| "dimCover"}` | none | step 3 |
 | `privacy.setOptions` | `{"muteSound":true \| false, "lightsOff":true \| false}` (either or both) | none (applies at once while privacy mode is on); `lightsOff:true` is `409 not_supported` on a PC without lighting support | step 4, `lightsOff` step 9 |
@@ -87,6 +88,10 @@ actions; this document lists them as they arrive.
 `display.*` errors: `unknown_monitor` (404), `no_ddc` (409, the monitor doesn't answer DDC/CI), `not_supported`
 (409, it answers but doesn't offer that setting) and `privacy_on` (409, privacy mode is on: screen settings wait
 until it's off, so it can restore them exactly).
+`display.setBrightness` works on any monitor whose `brightnessVia` isn't `null`, DDC/CI or not.
+`display.setBrightnessMethod` errors: `unknown_monitor` (404), `no_ddc` (409, `"monitor"` on a monitor without
+DDC/CI brightness), `not_supported` (409, `"windows"` where Windows can't dim that screen, e.g. a virtual one),
+`invalid_args` (unknown method) and `privacy_on` (409).
 `privacy.setMethod` errors: `unknown_monitor` (404), `not_supported` (409, the method isn't in the monitor's
 `available` list) and `invalid_args` (unknown method name). While privacy mode is on, the monitor switches to the new
 method at once.
@@ -163,13 +168,23 @@ roles: console, multimedia, communications).
       "name": "MSI MAG 242F",
       "primary": true,
       "connection": "HDMI",
-      "ddc": false,
-      "noDdcReason": "no_handle (Windows error 0xC0262582)",
-      "brightness": null,
-      "contrast": null,
-      "canTurnOff": false,
-      "on": null,
-      "error": null
+      "ddc": true,
+      "noDdcReason": null,
+      "ddcRetrying": false,
+      "brightness": 50,
+      "brightnessVia": "windows",
+      "brightnessMethod": "auto",
+      "brightnessMethods": ["auto", "monitor", "windows"],
+      "brightnessIgnored": true,
+      "windowsFloor": 50,
+      "windowsError": null,
+      "contrast": 70,
+      "canTurnOff": true,
+      "on": true,
+      "error": null,
+      "errorDetail": null,
+      "verified": "not_confirmed",
+      "verifyDetail": "brightness reads 80, not 30."
     }
   ]
 }
@@ -181,9 +196,29 @@ roles: console, multimedia, communications).
   offer the setting.
 - `noDdcReason` (only when `ddc` is false) starts with `built_in`, `virtual`, `no_handle` or `no_reply`.
 - `on` is `null` when the monitor doesn't report its power state.
-- `error` is `"no_reply"` while the last change was refused by the monitor; the next accepted change clears it.
+- `error` is `"no_reply"` while the last change was refused by the monitor (after 3 tries); the next accepted change
+  clears it. `errorDetail` is Windows' reason in words when it gave one, e.g.
+  `"Windows error 0xC0262582: the graphics driver couldn't send it to the monitor"`.
 - Changes are shown at once and written to the monitor in the background, one at a time with 50 ms between writes.
-  While a slider is dragged, only the latest value is written next.
+  While a slider is dragged, only the latest value is written next. A write the monitor refuses is tried 3 times;
+  250 ms later the monitor is asked for the value, and a value it didn't take is written once more and checked again.
+  `verified` is then `"confirmed"` or `"not_confirmed"` (with `verifyDetail`), `null` before any change.
+- **Brightness has two ways of working** (`brightnessVia`):
+  - `"monitor"`: the monitor's own brightness over DDC/CI. `brightness` is what the monitor reports.
+  - `"windows"`: Windows dimming, a darker colour table on the graphics card for that screen. It works on any real
+    screen, but only darkens (100 % = the screen's own brightness), and Windows refuses tables that are too dark:
+    `windowsFloor` is the lowest percent this PC's Windows accepted for that screen (`null` until a limit was
+    found). `brightness` is the dimming level. `windowsError` is `"gamma_unreadable"` or `"gamma_refused"` when
+    dimming failed, else `null`.
+  - `null`: no brightness control (e.g. a virtual screen).
+- `brightnessMethod` is the choice for that monitor, `brightnessMethods` the choices it offers (`"auto"` always,
+  `"monitor"` with DDC/CI brightness, `"windows"` where Windows can dim it). `"auto"` uses the monitor's own control
+  and switches to Windows dimming after the monitor ignored or refused brightness twice in a row; then
+  `brightnessIgnored` is `true`. `display.refresh` gives the monitor's own control another try.
+- Windows dimming is put back to normal when PocketPC closes, and applied again when it starts. After a crash or in
+  safe mode it's reset instead, and the emergency hotkey and "dark screens come back" also undo it. When Windows or
+  a driver resets the colour table (e.g. after a display change), the dimming is applied again; when another program
+  (Night light, f.lux, a colour tool) sets its own table, PocketPC leaves it alone.
 - `locked` is `"privacy"` while privacy mode is on (phone changes are refused with `privacy_on`), else `null`.
 
 #### The `privacy` section

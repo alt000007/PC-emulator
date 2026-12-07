@@ -21,6 +21,7 @@ internal sealed class SelfCheckForm : Form
 
     private readonly Label _summary = new() { AutoSize = true, Margin = new Padding(3, 8, 3, 3) };
     private readonly Button _run = new() { Text = "Run again", AutoSize = true };
+    private readonly Button _brightness = new() { Text = "Test brightness (screen changes)…", AutoSize = true };
     private readonly Button _gamma = new() { Text = "Test dimming (screen goes dark ~2 s)", AutoSize = true };
     private readonly Button _lights = new() { Text = "Test lights…", AutoSize = true };
     private readonly Button _restartGHub = new() { Text = "Restart G HUB", AutoSize = true };
@@ -44,7 +45,7 @@ internal sealed class SelfCheckForm : Form
         _list.Columns.Add("What PocketPC saw / what to do", 520);
 
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        buttons.Controls.AddRange([_run, _gamma, _lights, _restartGHub, _copy]);
+        buttons.Controls.AddRange([_run, _brightness, _gamma, _lights, _restartGHub, _copy]);
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -56,6 +57,7 @@ internal sealed class SelfCheckForm : Form
         Controls.Add(layout);
 
         _run.Click += async (_, _) => await RunAsync();
+        _brightness.Click += (_, _) => RunBrightness();
         _gamma.Click += (_, _) => RunGamma();
         _lights.Click += async (_, _) => await TestLightsAsync();
         _restartGHub.Click += async (_, _) => await RestartGHubAsync();
@@ -76,6 +78,39 @@ internal sealed class SelfCheckForm : Form
             _list.Items.Clear();
             var progress = new Progress<CheckResult>(Add);
             await new SelfCheck(_host).RunAsync(progress);
+        }
+        finally
+        {
+            End();
+        }
+    }
+
+    /// <summary>
+    /// Changes each DDC/CI monitor's brightness for a moment and asks whether you saw it: only your eyes can tell a
+    /// monitor that reports the new value but keeps showing the old one (a picture mode locking brightness).
+    /// </summary>
+    private void RunBrightness()
+    {
+        if (!Begin("Testing brightness…"))
+        {
+            return;
+        }
+
+        try
+        {
+            var check = new SelfCheck(_host);
+            var results = check.BrightnessTest(
+                sawChange: name => MessageBox.Show(this,
+                    $"PocketPC just changed the brightness of {name} (darker or brighter).\n\nDid the screen change?",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes,
+                offerWindowsDimming: name => MessageBox.Show(this,
+                    $"Brightness over DDC/CI doesn't work on {name}.\n\nUse Windows dimming for its brightness slider on the phone instead? " +
+                    "(It can only darken, as far as Windows allows. You can switch back on the phone.)",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes);
+            foreach (var result in results)
+            {
+                Add(result);
+            }
         }
         finally
         {
