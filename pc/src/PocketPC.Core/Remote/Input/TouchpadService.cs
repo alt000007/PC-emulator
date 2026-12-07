@@ -114,6 +114,11 @@ public sealed class TouchpadService
             {
                 foreach (var message in messages)
                 {
+                    if (socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
+                    {
+                        return; // closing (the PC said goodbye): nothing more goes out
+                    }
+
                     var bytes = JsonSerializer.SerializeToUtf8Bytes(message, Json);
                     await socket.SendAsync(bytes, WebSocketMessageType.Text, true, stop.Token);
                 }
@@ -150,7 +155,24 @@ public sealed class TouchpadService
                     why = "session_expired";
                     Locked(() => session.ReleaseAll("session ended (app locked or passkey reset)"));
                     await Send([new { t = "bye", reason = "session_expired" }]);
-                    await stop.CancelAsync();
+                    // Close politely so the "bye" arrives before the connection ends (cancelling the read would abort
+                    // the connection, and an abort can overtake the "bye"). The phone answers the close and the read
+                    // loop ends; one that doesn't answer is cut off shortly after.
+                    await sendLock.WaitAsync(stop.Token);
+                    try
+                    {
+                        using var closing = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session_expired", closing.Token);
+                    }
+                    catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException)
+                    {
+                    }
+                    finally
+                    {
+                        sendLock.Release();
+                    }
+
+                    stop.CancelAfter(TimeSpan.FromSeconds(2));
                     return;
                 }
 
@@ -201,7 +223,10 @@ public sealed class TouchpadService
         }
         catch (WebSocketException)
         {
-            why = "connection lost";
+            if (why != "session_expired")
+            {
+                why = "connection lost";
+            }
         }
         finally
         {

@@ -625,4 +625,29 @@
     <string name="pocketpc_safety_admin_off_done">PocketPC runs as a normal user again the next time it starts.</string>
     <string name="pocketpc_safety_gamepad_missing">The PC has no virtual gamepad driver (ViGEmBus), so the on-screen controller can\'t act as a gamepad there. During a stream, switch it to mouse mode (the ⋮ menu), or install the driver on the PC (see the README, \"On-screen controller does nothing\").</string>
     <string name="pocketpc_safety_gamepad_installed">Virtual gamepad driver: installed on the PC.</string>
+
+    <!-- Access: nothing at home open to the internet -->
+    <string name="pocketpc_exposure_closed">Router: no ports open to this PC ✓</string>
+    <string name="pocketpc_exposure_open">Router: ports are open from the internet to this PC</string>
+    <string name="pocketpc_exposure_checking">Router: checking for open ports…</string>
+    <string name="pocketpc_exposure_unknown">Router: couldn\'t check for open ports</string>
+    <string name="pocketpc_exposure_no_upnp">Your router doesn\'t take UPnP requests, so no program can open a port on it by itself. Only a rule made by hand on the router\'s own page could, and PocketPC never needs one.</string>
+    <string name="pocketpc_exposure_upnp_nothing">The router lists no forwarded port to this PC, and Sunshine\'s UPnP setting is off.</string>
+    <string name="pocketpc_exposure_mapping">%1$s port %2$d → this PC\'s port %3$d (%4$s)</string>
+    <string name="pocketpc_exposure_mapping_disabled">(switched off on the router)</string>
+    <string name="pocketpc_exposure_sunshine_upnp">Sunshine\'s UPnP setting is on: it asks the router to open its streaming ports to the internet.</string>
+    <string name="pocketpc_exposure_fix">PocketPC doesn\'t need any of this: away from home it goes through Tailscale. Turn off UPnP in Sunshine (web UI → Configuration → Network → UPnP: Disabled), delete these rules on your router\'s port-forwarding page, and ideally switch off UPnP on the router too.</string>
+    <string name="pocketpc_exposure_unknown_detail">The router answered but its list couldn\'t be read (%1$s). Look at the router\'s port-forwarding page: it should have no rule pointing at this PC.</string>
+    <string name="pocketpc_exposure_cgnat">Your internet provider shares one internet address between many homes (carrier-grade NAT), so nothing from the internet can reach your home network at all.</string>
+    <plurals name="pocketpc_exposure_other_devices">
+        <item quantity="one">The router forwards %1$d port to another device at home (not this PC).</item>
+        <item quantity="other">The router forwards %1$d ports to other devices at home (not this PC).</item>
+    </plurals>
+    <string name="pocketpc_exposure_outside">Check from outside (mobile data)</string>
+    <string name="pocketpc_exposure_outside_running">Checking from outside…</string>
+    <string name="pocketpc_exposure_outside_ok">Checked from outside: all %1$d ports are closed (%2$s). Nobody on the internet can reach PocketPC or Sunshine.</string>
+    <string name="pocketpc_exposure_outside_open">Open from the internet: port(s) %1$s answered. Remove the forwarding rule(s) on your router and turn off UPnP in Sunshine.</string>
+    <string name="pocketpc_exposure_outside_failed">The check from outside didn\'t run: %1$s</string>
+    <string name="pocketpc_exposure_outside_no_address">The router didn\'t tell the PC its internet address (UPnP is off on the router, which is good), so the phone can\'t check from outside. See the README, \"Verify nothing is open\", for a manual check.</string>
+    <string name="pocketpc_exposure_outside_needs_mobile">Switch Wi-Fi off first: the check must come from outside your home network, over mobile data.</string>
 </resources>

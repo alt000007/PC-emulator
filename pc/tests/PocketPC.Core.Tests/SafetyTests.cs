@@ -756,7 +756,20 @@ public sealed class SafetyTests : IDisposable
         await Eventually(() => !privacy2.IsOn);
         await display2.FlushAsync();
         Assert.Equal(MccsCapabilities.PowerOn, monitors.Value("hdmi", MccsCapabilities.PowerMode));
-        Assert.Contains("PC (start) | - | privacy.off | last run crashed; screens restored", File.ReadAllText(_dir.Paths.CommandLog));
+        // The log line is written after the screens come back, so wait for it rather than reading at once.
+        await Eventually(() => LogContains("PC (start) | - | privacy.off | last run crashed; screens restored"));
+    }
+
+    private bool LogContains(string text)
+    {
+        try
+        {
+            return File.Exists(_dir.Paths.CommandLog) && File.ReadAllText(_dir.Paths.CommandLog).Contains(text, StringComparison.Ordinal);
+        }
+        catch (IOException)
+        {
+            return false; // being written right now
+        }
     }
 
     [Fact]

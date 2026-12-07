@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PocketPC.Core.Net;
 
 namespace PocketPC.Core.Remote.Access;
 
@@ -12,6 +13,9 @@ namespace PocketPC.Core.Remote.Access;
 /// the PC's network addresses change while a phone watches. Nothing is polled.</item>
 /// <item>Nothing here opens anything to the internet: the companion still only answers home-network and Tailscale
 /// addresses.</item>
+/// <item>It also checks that nothing at home is open to the internet for this PC (<c>exposure</c>): the router is asked
+/// over UPnP, on the home network only, which ports it forwards to this PC, and Sunshine's own UPnP setting is read.
+/// The phone can then try the PC's ports from outside (on mobile data) at the router's internet address.</item>
 /// </list>
 /// </summary>
 public sealed class AccessController : IDisposable
@@ -21,7 +25,13 @@ public sealed class AccessController : IDisposable
     /// <summary>Network changes come in bursts (an adapter going up changes several addresses): wait for them to settle.</summary>
     public static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(3);
 
+    /// <summary>The router check gives up after this long (a router that answers slowly is reported as not answering).</summary>
+    public static readonly TimeSpan RouterTimeout = TimeSpan.FromSeconds(10);
+
     private readonly ITailscaleProbe _probe;
+    private readonly IRouterProbe? _router;
+    private readonly Func<bool?> _sunshineUpnp;
+    private readonly Func<int> _sunshineBasePort;
     private readonly Func<IReadOnlyList<string>> _addresses;
     private readonly Func<int> _port;
     private readonly RemoteStateHub _state;
@@ -33,21 +43,33 @@ public sealed class AccessController : IDisposable
     private TailscaleStatus? _status;
     private IReadOnlyList<string> _hosts = [];
     private DateTimeOffset? _checkedAt;
+    private RouterReport? _routerReport;
+    private bool? _sunshineUpnpValue;
+    private DateTimeOffset? _routerCheckedAt;
     private ITimer? _settleTimer;
     private bool _watched;
     private bool _disposed;
 
     /// <param name="addresses">The PC's addresses for phones, home network first (see <see cref="Net.HostAddresses"/>).</param>
     /// <param name="port">The companion's port.</param>
+    /// <param name="router">Asks the home router which ports it forwards to this PC; null: not checked.</param>
+    /// <param name="sunshineUpnp">Sunshine's UPnP setting (on asks the router to open its ports), null if unknown.</param>
+    /// <param name="sunshineBasePort">Sunshine's base port (47989 unless changed), for the phone's check from outside.</param>
     public AccessController(
         ITailscaleProbe probe,
         RemoteControl remote,
         Func<IReadOnlyList<string>> addresses,
         Func<int> port,
         ILogger? logger = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IRouterProbe? router = null,
+        Func<bool?>? sunshineUpnp = null,
+        Func<int>? sunshineBasePort = null)
     {
         _probe = probe;
+        _router = router;
+        _sunshineUpnp = sunshineUpnp ?? (() => null);
+        _sunshineBasePort = sunshineBasePort ?? (() => Sunshine.SunshineInstallation.DefaultBasePort);
         _addresses = addresses;
         _port = port;
         _state = remote.State;
@@ -73,7 +95,22 @@ public sealed class AccessController : IDisposable
         }
     }
 
-    /// <summary>Asks Tailscale now (on a background thread) and publishes the result. One at a time.</summary>
+    /// <summary>What the router said last (null until asked, or when there's no router check).</summary>
+    public RouterReport? Router
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _routerReport;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Asks Tailscale now (on a background thread) and publishes the result, then asks the router which ports it
+    /// forwards to this PC and publishes that too. One at a time.
+    /// </summary>
     public async Task RefreshAsync()
     {
         await _refreshing.WaitAsync();
@@ -126,11 +163,69 @@ public sealed class AccessController : IDisposable
             }
 
             Publish();
+
+            if (_router is not null)
+            {
+                await CheckRouterAsync(hosts);
+            }
         }
         finally
         {
             _refreshing.Release();
         }
+    }
+
+    private async Task CheckRouterAsync(IReadOnlyList<string> hosts)
+    {
+        var home = hosts.Where(h => !(System.Net.IPAddress.TryParse(h, out var ip) && HostAddresses.IsTailnet(ip))).ToList();
+        RouterReport report;
+        using var timeout = new CancellationTokenSource(RouterTimeout);
+        try
+        {
+            report = await _router!.CheckAsync(home, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            report = new RouterReport("error", null, [], 0, "the router didn't answer in time");
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Asking the router about forwarded ports failed");
+            report = new RouterReport("error", null, [], 0, e.Message);
+        }
+
+        bool? sunshineUpnp;
+        try
+        {
+            sunshineUpnp = _sunshineUpnp();
+        }
+        catch (Exception)
+        {
+            sunshineUpnp = null;
+        }
+
+        var verdict = Exposure.Verdict(report, sunshineUpnp);
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (verdict == "open" && Exposure.Verdict(_routerReport, _sunshineUpnpValue) != "open")
+            {
+                _logger.LogWarning(
+                    "The router forwards ports from the internet to this PC: {Mappings}{Sunshine}",
+                    string.Join(", ", report.ToThisPc.Select(m => $"{m.Protocol} {m.ExternalPort} → {m.InternalPort} ({m.Description})")),
+                    sunshineUpnp == true ? "; Sunshine's UPnP setting is on" : "");
+            }
+
+            _routerReport = report;
+            _sunshineUpnpValue = sunshineUpnp;
+            _routerCheckedAt = _time.GetLocalNow();
+        }
+
+        Publish();
     }
 
     public void Dispose()
@@ -209,6 +304,43 @@ public sealed class AccessController : IDisposable
         TaskContinuationOptions.OnlyOnFaulted,
         TaskScheduler.Default);
 
+    /// <summary>Called with <see cref="_lock"/> held.</summary>
+    private object ExposureSection(int port)
+    {
+        var r = _routerReport;
+        int sunshineBase;
+        try
+        {
+            sunshineBase = _sunshineBasePort();
+        }
+        catch (Exception)
+        {
+            sunshineBase = Sunshine.SunshineInstallation.DefaultBasePort;
+        }
+
+        return new
+        {
+            verdict = r is null ? "checking" : Exposure.Verdict(r, _sunshineUpnpValue),
+            router = r?.Router,
+            routerError = r?.Error,
+            publicAddress = r?.PublicAddress,
+            sharedPublicAddress = Exposure.IsSharedPublicAddress(r?.PublicAddress),
+            mappings = (r?.ToThisPc ?? []).Select(m => new
+            {
+                protocol = m.Protocol,
+                externalPort = m.ExternalPort,
+                internalPort = m.InternalPort,
+                description = m.Description,
+                enabled = m.Enabled,
+            }).ToList(),
+            otherMappings = r?.OtherMappings ?? 0,
+            sunshineUpnp = _sunshineUpnpValue,
+            // TCP ports the phone tries from outside: PocketPC's, then Sunshine's.
+            checkPorts = new[] { port }.Where(p => p > 0).Concat(Exposure.SunshineTcpPorts(sunshineBase)).ToList(),
+            checkedAt = _routerCheckedAt,
+        };
+    }
+
     private void Publish()
     {
         lock (_publishLock)
@@ -238,6 +370,7 @@ public sealed class AccessController : IDisposable
                     addresses = _hosts,
                     port,
                     checkedAt = _checkedAt,
+                    exposure = _router is null ? null : ExposureSection(port),
                 };
             }
 

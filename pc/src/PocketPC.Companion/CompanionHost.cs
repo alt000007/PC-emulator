@@ -42,6 +42,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly WindowsStatusSampler _statusSampler;
     private readonly ObsClient _obs;
     private readonly WindowsTailscaleProbe _tailscale;
+    private readonly UpnpRouterProbe _router;
 
     private readonly WindowsEmergencyHotkey _hotkey;
     private readonly WindowsLocalInput _localInput;
@@ -187,8 +188,12 @@ internal sealed class CompanionHost : IAsyncDisposable
 
         // After the server: the section names the port it listens on.
         _tailscale = new WindowsTailscaleProbe(LoggerFactory.CreateLogger<WindowsTailscaleProbe>());
+        _router = new UpnpRouterProbe();
         Access = new AccessController(
-            _tailscale, Remote, HostAddresses.Discover, () => Server.BoundPort, LoggerFactory.CreateLogger<AccessController>());
+            _tailscale, Remote, HostAddresses.Discover, () => Server.BoundPort, LoggerFactory.CreateLogger<AccessController>(),
+            router: _router,
+            sunshineUpnp: () => Sunshine.Installation is { } sunshine ? Exposure.SunshineUpnp(sunshine.ReadCurrentConfig()) : null,
+            sunshineBasePort: () => Sunshine.BasePort);
     }
 
     public CompanionPaths Paths { get; }
@@ -392,6 +397,7 @@ internal sealed class CompanionHost : IAsyncDisposable
         _statusSampler.Dispose();
         Access.Dispose();
         _tailscale.Dispose();
+        _router.Dispose();
         Presets.Dispose();
         Power.Dispose();
         _powerBackend.Dispose();

@@ -57,6 +57,23 @@ public sealed class SunshineInstallation
         yield return @"C:\Program Files\Sunshine";
     }
 
+    /// <summary>
+    /// sunshine.conf as it is now (it changes when settings are saved in Sunshine's web UI), or the values read at
+    /// start if it can't be read.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> ReadCurrentConfig()
+    {
+        try
+        {
+            var file = Path.Combine(ConfigDirectory, "sunshine.conf");
+            return File.Exists(file) ? ParseConfig(File.ReadAllLines(file)) : new Dictionary<string, string>();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return Config;
+        }
+    }
+
     /// <summary>Reads Sunshine's PEM certificate and returns its fingerprint, or null if unreadable.</summary>
     public string? TryReadCertificateFingerprint()
     {

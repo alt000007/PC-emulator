@@ -65,6 +65,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-exposure [file]": asks the home router (UPnP, on the home network only) which ports it
+        // forwards from the internet to this PC, and reads Sunshine's UPnP setting. Only reads; changes nothing.
+        var testExposure = Array.IndexOf(args, "--test-exposure");
+        if (testExposure >= 0)
+        {
+            Diagnostics.TestExposure(testExposure + 1 < args.Length ? args[testExposure + 1] : null);
+            return;
+        }
+
         // "PocketPC.exe --test-lights [seconds] [file]": switches the RGB lighting off through SteelSeries GG and Logitech
         // G HUB for a few seconds (default 10), then hands it back, and reports which apps did it. Close PocketPC first.
         var testLights = Array.IndexOf(args, "--test-lights");
@@ -924,6 +933,42 @@ internal static class Diagnostics
                 tailscale = status,
                 askedInMs = Environment.TickCount64 - started,
                 addresses = Core.Net.HostAddresses.Discover(),
+            };
+        }
+        catch (Exception e)
+        {
+            report = new { error = e.ToString() };
+        }
+
+        Write(file, report);
+    }
+
+    public static void TestExposure(string? file)
+    {
+        file ??= Path.Combine(Path.GetTempPath(), "pocketpc-exposure.json");
+        object report;
+        try
+        {
+            using var probe = new Core.Net.UpnpRouterProbe();
+            var started = Environment.TickCount64;
+            var home = Core.Net.HostAddresses.Discover()
+                .Where(a => !(System.Net.IPAddress.TryParse(a, out var ip) && Core.Net.HostAddresses.IsTailnet(ip)))
+                .ToList();
+            var router = probe.CheckAsync(home, CancellationToken.None).GetAwaiter().GetResult();
+            var sunshine = Core.Sunshine.SunshineInstallation.Detect(Core.Sunshine.SunshineInstallation.DefaultWindowsCandidates());
+            var sunshineUpnp = sunshine is null ? null : Core.Net.Exposure.SunshineUpnp(sunshine.ReadCurrentConfig());
+            report = new
+            {
+                verdict = Core.Net.Exposure.Verdict(router, sunshineUpnp),
+                router,
+                sharedPublicAddress = Core.Net.Exposure.IsSharedPublicAddress(router.PublicAddress),
+                sunshineInstalled = sunshine is not null,
+                sunshineUpnp,
+                askedInMs = Environment.TickCount64 - started,
+                homeAddresses = home,
+                meaning = "verdict closed: the router forwards no port to this PC (router none: it doesn't take UPnP, so no "
+                    + "program can open one by itself). open: see router.toThisPc and sunshineUpnp. unknown: check the "
+                    + "router's port-forwarding page by hand.",
             };
         }
         catch (Exception e)
