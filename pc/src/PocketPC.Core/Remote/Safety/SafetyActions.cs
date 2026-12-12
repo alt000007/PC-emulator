@@ -68,6 +68,18 @@ public sealed class CompanionSafetyActions(
                 display.SetPower(id, true);
             }
 
+            // Windows HDR back on wherever PocketPC switched it off (a stream, privacy mode), then the dimming is put
+            // back the way that works in the colour mode the screens end up in.
+            var hdrOn = 0;
+            try
+            {
+                hdrOn = await display.ReleaseAllHdrAsync();
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e, "Switching Windows HDR back on failed");
+            }
+
             var undimmed = display.ClearWindowsDimming();
             if (off.Count + undimmed > 0)
             {
@@ -77,6 +89,11 @@ public sealed class CompanionSafetyActions(
             if (off.Count > 0)
             {
                 parts.Add(off.Count == 1 ? "1 screen on" : $"{off.Count} screens on");
+            }
+
+            if (hdrOn > 0)
+            {
+                parts.Add(hdrOn == 1 ? "HDR back on on 1 screen" : $"HDR back on on {hdrOn} screens");
             }
 
             if (undimmed > 0)

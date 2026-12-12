@@ -30,10 +30,12 @@ public static class LiveStream
     public static async Task RunAsync(
         HttpContext http, RemoteControl remote, PairedDevice device, string? address, TimeSpan heartbeat, Func<bool>? sessionValid = null)
     {
-        // "?stream=1&overlay=1": a phone's stream holds this connection open while it streams (its safety link), so
-        // the PC knows a phone is controlling it and whether its on-screen controller is shown.
+        // "?stream=1&overlay=1&sdr=1": a phone's stream holds this connection open while it streams (its safety
+        // link), so the PC knows a phone is controlling it, whether its on-screen controller is shown, and whether it
+        // streams in SDR and wants Windows HDR off meanwhile (so the picture isn't washed out).
         var query = http.Request.Query;
-        var options = new LiveOptions(query["stream"] == "1", query["stream"] == "1" && query["overlay"] == "1");
+        var streaming = query["stream"] == "1";
+        var options = new LiveOptions(streaming, streaming && query["overlay"] == "1", streaming && query["sdr"] == "1");
         using var subscription = remote.State.Subscribe(device, options);
         var snapshot = remote.State.Snapshot();
         var aborted = http.RequestAborted;
@@ -43,7 +45,8 @@ public static class LiveStream
         response.Headers.CacheControl = "no-cache";
         http.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
-        var kind = !options.Streaming ? "remote.live" : options.Overlay ? "remote.live (streaming, on-screen controller)" : "remote.live (streaming)";
+        var kind = !options.Streaming ? "remote.live"
+            : "remote.live (streaming" + (options.Overlay ? ", on-screen controller" : "") + (options.CleanSdr ? ", SDR" : "") + ")";
         remote.Commands.LogEvent(device, address, kind, "opened");
         var outcome = "closed by phone";
         try

@@ -70,6 +70,9 @@ public sealed class PrivacyController : IDisposable
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // HDR switched back on at start (privacy mode isn't staying on): turning privacy mode on waits for it first.
+    private readonly Task _hdrRelease = Task.CompletedTask;
     private readonly Dictionary<string, string> _problems = new(StringComparer.Ordinal);
 
     // Per monitor, per part ("ddc", "gamma", "cover", "none"): the last check. Combined (worst wins) for the phone.
@@ -156,6 +159,13 @@ public sealed class PrivacyController : IDisposable
         {
             // PocketPC stopped between turning privacy mode off and unmuting: finish it.
             _sound.Release();
+        }
+
+        if (_store.Active is null || restoreOnStart is not null)
+        {
+            // Privacy mode isn't staying on: Windows HDR it switched off (it ignores colour tables) goes back on, even
+            // if PocketPC stopped before it could do that itself.
+            _hdrRelease = _display.ReleaseHdrAsync(DisplayController.PrivacyOwner);
         }
 
         Publish();
@@ -373,6 +383,7 @@ public sealed class PrivacyController : IDisposable
         }
 
         // No more phone changes from here; pending slider moves land first, so the saved values are the ones you chose.
+        await _hdrRelease;
         _display.Lock(LockOwner);
         var session = new PrivacySession
         {
@@ -384,6 +395,15 @@ public sealed class PrivacyController : IDisposable
         try
         {
             await _display.FlushAsync();
+
+            // Windows ignores colour tables while HDR is on: switched off first on screens hidden that way (and back
+            // on when privacy mode ends), so the table saved below is the one that counts.
+            var gammaScreens = _display.Monitors.Where(m => Resolve(m) is PrivacyMethod.Gamma or PrivacyMethod.DimGamma).Select(m => m.Id).ToList();
+            if (gammaScreens.Count > 0)
+            {
+                await _display.HoldHdrOffAsync(DisplayController.PrivacyOwner, gammaScreens);
+            }
+
             foreach (var monitor in _display.Monitors)
             {
                 session.Monitors[monitor.Id] = await SnapshotAsync(monitor);
@@ -396,6 +416,7 @@ public sealed class PrivacyController : IDisposable
         catch
         {
             _store.Active = null;
+            await _display.ReleaseHdrAsync(DisplayController.PrivacyOwner);
             _display.Unlock();
             throw;
         }
@@ -457,6 +478,10 @@ public sealed class PrivacyController : IDisposable
         }
 
         await _display.FlushAsync();
+
+        // HDR back on where privacy mode switched it off (before unlocking, so Windows dimming is checked once, with
+        // the colour mode it ends up in).
+        await _display.ReleaseHdrAsync(DisplayController.PrivacyOwner);
         _backend.SetActive(false);
         _display.Unlock();
         notRestored.AddRange(ReleaseSound());
@@ -545,6 +570,17 @@ public sealed class PrivacyController : IDisposable
         var current = _display.Monitors.ToDictionary(m => m.Id, StringComparer.Ordinal);
         var covers = new List<CoverArea>();
         var anyGamma = false;
+
+        // A colour table hides nothing while HDR is on: keep it off on those screens (switched on by hand, a game, or
+        // a restart in between).
+        var gammaScreens = session.Monitors
+            .Where(m => m.Value.Method is PrivacyMethod.Gamma or PrivacyMethod.DimGamma && current.ContainsKey(m.Key))
+            .Select(m => m.Key)
+            .ToList();
+        if (gammaScreens.Count > 0)
+        {
+            await _display.HoldHdrOffAsync(DisplayController.PrivacyOwner, gammaScreens);
+        }
 
         foreach (var (id, saved) in session.Monitors)
         {

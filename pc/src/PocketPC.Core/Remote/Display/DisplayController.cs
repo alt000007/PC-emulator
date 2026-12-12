@@ -49,8 +49,23 @@ public readonly record struct MonitorLevels(uint? Brightness, uint? Contrast, bo
 /// it refused or ignored brightness twice in a row (then Windows dimming, and the phone says why), or has no DDC/CI
 /// brightness at all. Windows dimming scales the display's colour table, as far down as Windows accepts (never below
 /// <see cref="LowestWindowsDimming"/>), reads it back, and remembers the table at 100 % in display.json so it can be
-/// put back exactly: when the slider returns to 100 %, the method changes, PocketPC quits (it's applied again at the
-/// next start), or safe mode / a crash restart asks for the screens back.
+/// put back exactly: when the slider returns to 100 %, the method changes, no phone has been connected for a minute,
+/// PocketPC quits (it's applied again at the next start), or safe mode / a crash restart / the emergency stop asks for
+/// the screens back.
+/// </para>
+/// <para>
+/// Windows HDR: with HDR on, Windows ignores the colour table (writing it "works" and reads back, but the screen doesn't
+/// change). So the colour mode of each screen is read (<see cref="IColorModeControl"/>) at each scan, before each
+/// dimming and every few seconds: with HDR off the colour table is used (it only counts when it reads back and HDR is
+/// still off); with HDR on, Windows' own "SDR content brightness" is lowered instead, read back, and put back exactly
+/// the same ways. The PC can't see its own screen, so the phone asks once per screen and way whether the screen really
+/// got darker (<c>display.confirmDimming</c>).
+/// </para>
+/// <para>
+/// Windows HDR can also be switched off for a while and back on (<see cref="HoldHdrOffAsync"/>): while a phone streams
+/// in SDR and asked for it (so the stream isn't washed out), and while privacy mode hides a screen through its colour
+/// table. Each switch is remembered in display.json first, so HDR comes back on when the last owner lets go, at the
+/// next start after a crash, and with the emergency stop. Only screens that had HDR on are touched.
 /// </para>
 /// </summary>
 public sealed class DisplayController : IDisposable
@@ -67,6 +82,27 @@ public sealed class DisplayController : IDisposable
     /// <summary>Windows dimming never goes darker than this (privacy mode is the way to hide a screen).</summary>
     public const double LowestWindowsDimming = 0.2;
 
+    /// <summary>Windows' lowest SDR content brightness, in nits (its slider at 0).</summary>
+    public const int LowestSdrWhite = 80;
+
+    /// <summary>Who switched Windows HDR off: a phone streaming in SDR.</summary>
+    public const string StreamOwner = "stream";
+
+    /// <summary>Who switched Windows HDR off: privacy mode (its colour tables do nothing while HDR is on).</summary>
+    public const string PrivacyOwner = "privacy";
+
+    /// <summary>No phone connected for this long: Windows dimming is put back (a short network drop doesn't flash the screen).</summary>
+    public static readonly TimeSpan DefaultRestoreAfterDisconnect = TimeSpan.FromSeconds(60);
+
+    /// <summary>How often each screen's colour mode (HDR on/off, SDR content brightness) is read.</summary>
+    public static readonly TimeSpan DefaultColorCheckInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>After an SDR stream ends, HDR is switched back on this much later (a reconnect doesn't flicker twice).</summary>
+    public static readonly TimeSpan DefaultStreamHdrReleaseDelay = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long Windows gets to report an HDR switch (the screen goes black for a moment).</summary>
+    public static readonly TimeSpan DefaultHdrSwitchWait = TimeSpan.FromSeconds(5);
+
     public static readonly TimeSpan DefaultWriteGap = TimeSpan.FromMilliseconds(50);
 
     /// <summary>How long a monitor gets after a burst of writes before it's asked for the values again.</summary>
@@ -81,6 +117,8 @@ public sealed class DisplayController : IDisposable
 
     private readonly IDisplayBackend _backend;
     private readonly IGammaControl? _gamma;
+    private readonly IColorModeControl? _colorMode;
+    private readonly IGammaRangeSetting? _gammaRange;
     private readonly DisplayStore _store;
     private readonly RemoteStateHub _state;
     private readonly RemoteCommandRouter _commands;
@@ -93,6 +131,9 @@ public sealed class DisplayController : IDisposable
     // One colour-table change at a time (slider, reconcile, quitting): each reads the table, then writes it.
     private readonly object _gammaLock = new();
 
+    // One HDR switch at a time (holds and releases): each reads the colour mode, switches, then waits for Windows.
+    private readonly object _hdrLock = new();
+
     // Builds and publishes in one go, so a section built earlier can never be published after a newer one.
     private readonly object _publishLock = new();
     private readonly SemaphoreSlim _scanGate = new(1, 1);
@@ -101,14 +142,27 @@ public sealed class DisplayController : IDisposable
     private readonly Dictionary<string, int> _lastBrightness = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _dimmingRequested = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _dimmingErrors = new(StringComparer.Ordinal);
+
+    // Each screen's colour mode as last read (null: couldn't be read, or no colour mode control).
+    private readonly Dictionary<string, DisplayColorMode?> _colorModes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _hdrErrors = new(StringComparer.Ordinal);
     private readonly Timer _rescanTimer;
     private readonly Timer _ddcRetryTimer;
+    private readonly Timer _disconnectTimer;
+    private readonly Timer _colorTimer;
+    private readonly Timer _streamHdrTimer;
+    private readonly TimeSpan _restoreAfterDisconnect;
+    private readonly TimeSpan _streamHdrReleaseDelay;
+    private readonly TimeSpan _hdrSwitchWait;
     private List<MonitorState> _monitors = [];
     private bool _scanning;
     private string? _lockedBy;
     private int _ddcRetries;
     private bool _ddcRetryPending;
     private bool _resetDimming;
+    private bool _streamHold;
+    private bool _scannedOnce;
+    private int _checkingColor;
     private bool _disposed;
 
     /// <param name="writeGap">Quiet time after each DDC/CI write (and the base of the retry waits).</param>
@@ -119,6 +173,12 @@ public sealed class DisplayController : IDisposable
     /// <param name="gamma">The colour tables, for Windows dimming; null: only the monitor's own brightness.</param>
     /// <param name="settingsPath">display.json; null keeps the brightness methods in memory only.</param>
     /// <param name="resetDimmingOnStart">Safe mode or a crash: put back any Windows dimming instead of applying it again.</param>
+    /// <param name="colorMode">Windows HDR and SDR content brightness per screen; null: every screen counts as SDR.</param>
+    /// <param name="gammaRange">Windows' limit on colour-table dimming (GdiIcmGammaRange), to allow darker dimming.</param>
+    /// <param name="restoreAfterDisconnect">No phone connected for this long puts Windows dimming back.</param>
+    /// <param name="colorCheckInterval">How often colour modes are read; <see cref="Timeout.InfiniteTimeSpan"/>: only at scans and changes.</param>
+    /// <param name="streamHdrReleaseDelay">HDR comes back on this long after the last SDR stream ended.</param>
+    /// <param name="hdrSwitchWait">How long Windows gets to report an HDR switch.</param>
     public DisplayController(
         IDisplayBackend backend,
         RemoteControl remote,
@@ -128,10 +188,21 @@ public sealed class DisplayController : IDisposable
         TimeSpan? settleDelay = null,
         IGammaControl? gamma = null,
         string? settingsPath = null,
-        bool resetDimmingOnStart = false)
+        bool resetDimmingOnStart = false,
+        IColorModeControl? colorMode = null,
+        IGammaRangeSetting? gammaRange = null,
+        TimeSpan? restoreAfterDisconnect = null,
+        TimeSpan? colorCheckInterval = null,
+        TimeSpan? streamHdrReleaseDelay = null,
+        TimeSpan? hdrSwitchWait = null)
     {
         _backend = backend;
         _gamma = gamma;
+        _colorMode = colorMode;
+        _gammaRange = gammaRange;
+        _restoreAfterDisconnect = restoreAfterDisconnect ?? DefaultRestoreAfterDisconnect;
+        _streamHdrReleaseDelay = streamHdrReleaseDelay ?? DefaultStreamHdrReleaseDelay;
+        _hdrSwitchWait = hdrSwitchWait ?? DefaultHdrSwitchWait;
         _state = remote.State;
         _commands = remote.Commands;
         _logger = logger ?? NullLogger.Instance;
@@ -147,7 +218,11 @@ public sealed class DisplayController : IDisposable
 
         _rescanTimer = new Timer(_ => _ = RescanAsync(), null, Timeout.Infinite, Timeout.Infinite);
         _ddcRetryTimer = new Timer(_ => _ = RescanCoreAsync(retry: true), null, Timeout.Infinite, Timeout.Infinite);
+        _disconnectTimer = new Timer(_ => OnNoPhoneForAWhile(), null, Timeout.Infinite, Timeout.Infinite);
+        _colorTimer = new Timer(_ => CheckColorModes(), null, Timeout.Infinite, Timeout.Infinite);
+        _streamHdrTimer = new Timer(_ => _ = ReleaseHdrAsync(StreamOwner), null, Timeout.Infinite, Timeout.Infinite);
         _backend.DisplaysChanged += OnDisplaysChanged;
+        _state.ListenersChanged += OnListenersChanged;
 
         remote.Commands.Register("display.setBrightness", call => Task.FromResult(LevelCommand(call, MccsCapabilities.Brightness)));
         remote.Commands.Register("display.setContrast", call => Task.FromResult(LevelCommand(call, MccsCapabilities.Contrast)));
@@ -159,8 +234,18 @@ public sealed class DisplayController : IDisposable
             await RescanAsync();
             return RemoteReply.Ok();
         });
+        remote.Commands.Register("display.confirmDimming", call => Task.FromResult(
+            Reply(ConfirmDimming(call.GetString("monitor", 64), call.GetBool("worked")))));
+        remote.Commands.Register("display.allowDarkerDimming", _ => AllowDarkerDimmingAsync());
+
+        var every = colorCheckInterval ?? DefaultColorCheckInterval;
+        if (_colorMode is not null && every > TimeSpan.Zero && every != Timeout.InfiniteTimeSpan)
+        {
+            _colorTimer.Change(every, every);
+        }
 
         Publish();
+        OnListenersChanged(this, EventArgs.Empty); // no phone yet: the countdown to put dimming back starts
     }
 
     /// <summary>Raised after every completed scan (start, display change, refresh, power on).</summary>
@@ -228,7 +313,15 @@ public sealed class DisplayController : IDisposable
         }
     }
 
-    public Task StartAsync() => RescanAsync();
+    /// <summary>
+    /// Switches Windows HDR back on where an earlier run switched it off for a stream (it ended with that run) or for
+    /// an owner this version doesn't know, then finds the monitors. Privacy mode's own switch is left to privacy mode.
+    /// </summary>
+    public async Task StartAsync()
+    {
+        await Task.Run(() => ReleaseHdr(owner: null, keep: PrivacyOwner));
+        await RescanAsync();
+    }
 
     /// <summary>Finds the monitors again (and re-reads their values). Concurrent calls wait for one another.</summary>
     public Task RescanAsync() => RescanCoreAsync(retry: false);
@@ -270,12 +363,23 @@ public sealed class DisplayController : IDisposable
                 return;
             }
 
+            // HDR on or off decides how Windows dimming works: read before anything is decided from this scan.
+            var modes = scans.Select(s => (s.Id, Mode: s.GdiDevice is { Length: > 0 } gdi ? ReadColorMode(gdi) : null)).ToList();
             lock (_lock)
             {
                 _monitors = scans
                     .OrderByDescending(s => s.Primary).ThenBy(s => s.Left).ThenBy(s => s.Top)
                     .Select(s => new MonitorState(s))
                     .ToList();
+                _scannedOnce = true;
+                _colorModes.Clear();
+                if (_colorMode is not null)
+                {
+                    foreach (var (id, mode) in modes)
+                    {
+                        _colorModes[id] = mode;
+                    }
+                }
             }
 
             scanned = true;
@@ -284,7 +388,8 @@ public sealed class DisplayController : IDisposable
                 : string.Join("; ", scans.Select(s => $"{s.Name} ({s.Connection ?? "?"}): " + (s.Ddc
                     ? $"DDC/CI, brightness {(s.Brightness is null ? "no" : "yes")}, contrast {(s.Contrast is null ? "no" : "yes")}, off {(s.PowerOffValue is null ? "no" : "yes")}"
                     : "no DDC/CI (" + s.NoDdcReason + ")")
-                    + ", brightness slider: " + (BrightnessVia(s.Id) is { } via ? MethodName(via) : "none"))));
+                    + ", " + ColorModeText(modes.FirstOrDefault(m => m.Id == s.Id).Mode)
+                    + ", brightness slider: " + (BrightnessVia(s.Id) is { } via ? MethodName(via) + DimmingWayText(s.Id, via) : "none"))));
             ScheduleDdcRetry(scans);
             ReconcileDimming();
         }
@@ -642,6 +747,12 @@ public sealed class DisplayController : IDisposable
 
         // Privacy mode has put its colour tables back: check Windows dimming is as it should be.
         _ = Task.Run(ReconcileDimming);
+
+        // Turned off from the PC with no phone connected: the dimming that's back goes again after the usual wait.
+        if (!_disposed && _state.ListenerCount == 0)
+        {
+            _disconnectTimer.Change(_restoreAfterDisconnect, Timeout.InfiniteTimeSpan);
+        }
     }
 
     /// <summary>Waits until every queued write (and its check) was done.</summary>
@@ -679,8 +790,23 @@ public sealed class DisplayController : IDisposable
 
         _disposed = true;
         _backend.DisplaysChanged -= OnDisplaysChanged;
+        _state.ListenersChanged -= OnListenersChanged;
         _rescanTimer.Dispose();
         _ddcRetryTimer.Dispose();
+        _disconnectTimer.Dispose();
+        _colorTimer.Dispose();
+        _streamHdrTimer.Dispose();
+        try
+        {
+            // A stream's HDR switch ends with PocketPC (privacy mode's stays while privacy mode does). First, so the
+            // SDR content brightness below is put back with HDR on, where Windows keeps it.
+            ReleaseHdr(StreamOwner);
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Switching Windows HDR back on at exit failed");
+        }
+
         try
         {
             PutBackDimmingForExit();
@@ -702,9 +828,18 @@ public sealed class DisplayController : IDisposable
 
     private static bool CanMonitor(MonitorScan scan) => scan.Ddc && scan.Brightness is { Maximum: > 0 };
 
+    /// <summary>
+    /// Whether Windows dimming can change this screen: with HDR on through the SDR content brightness, otherwise through
+    /// the colour table. Call with the lock held.
+    /// </summary>
     private bool CanWindows(MonitorScan scan) =>
-        _gamma is { GammaSupported: true } && !string.IsNullOrEmpty(scan.GdiDevice)
-        && scan.NoDdcReason?.StartsWith("virtual", StringComparison.Ordinal) != true;
+        !string.IsNullOrEmpty(scan.GdiDevice)
+        && scan.NoDdcReason?.StartsWith("virtual", StringComparison.Ordinal) != true
+        && (Way(scan.Id) == DimmingWay.SdrWhite || _gamma is { GammaSupported: true });
+
+    /// <summary>How Windows dimming changes this screen now. Call with the lock held.</summary>
+    private DimmingWay Way(string id) =>
+        _colorModes.GetValueOrDefault(id) is { HdrOn: true } ? DimmingWay.SdrWhite : DimmingWay.ColorTable;
 
     /// <summary>How the brightness slider changes this monitor. Call with the lock held.</summary>
     private BrightnessMethod? Via(MonitorScan scan)
@@ -732,20 +867,61 @@ public sealed class DisplayController : IDisposable
 
     /// <summary>The lowest Windows dimming known to work on a monitor. Call with the lock held.</summary>
     private double KnownFloor(string id) =>
-        Math.Max(LowestWindowsDimming, _store.WindowsFloor.TryGetValue(id, out var floor) ? floor : 0);
+        Math.Max(LowestWindowsDimming, (Way(id) == DimmingWay.SdrWhite ? SdrWhiteFloor(id) : _store.WindowsFloor.TryGetValue(id, out var floor) ? floor : null) ?? 0);
+
+    /// <summary>
+    /// With HDR on: the lowest level the SDR content brightness allows (80 nits of what it is at 100 %), or null when
+    /// unknown. Call with the lock held.
+    /// </summary>
+    private double? SdrWhiteFloor(string id)
+    {
+        var full = _store.Dimming.TryGetValue(id, out var saved) && saved.SdrWhiteBase is > 0
+            ? saved.SdrWhiteBase
+            : _colorModes.GetValueOrDefault(id)?.SdrWhiteNits;
+        return full is > 0 and var nits ? Math.Min(1, (double)LowestSdrWhite / nits) : null;
+    }
+
+    private static string ColorModeText(DisplayColorMode? mode) => mode switch
+    {
+        null => "colour mode unknown",
+        { HdrOn: true } => "HDR on" + (mode.SdrWhiteNits is { } nits ? $" (SDR content brightness {nits} nits)" : ""),
+        { WideColorOn: true } => "wide colour",
+        { HdrSupported: true } => "SDR (HDR available)",
+        _ => "SDR",
+    };
+
+    private string DimmingWayText(string id, BrightnessMethod via)
+    {
+        if (via != BrightnessMethod.Windows)
+        {
+            return "";
+        }
+
+        lock (_lock)
+        {
+            return Way(id) == DimmingWay.SdrWhite ? " (SDR content brightness)" : " (colour table)";
+        }
+    }
 
     private void ForgetIgnoredBrightness()
     {
         lock (_lock)
         {
-            if (_store.IgnoresBrightness.Count == 0 && _brightnessFailures.Count == 0)
+            var notSeen = _store.DimmingSeen.Where(s => !s.Value).Select(s => s.Key).ToList();
+            if (_store.IgnoresBrightness.Count == 0 && _brightnessFailures.Count == 0 && notSeen.Count == 0)
             {
                 return;
             }
 
-            // "Find screens again" after changing the monitor's menu: try its own brightness again.
+            // "Find screens again" after changing the monitor's menu (or a setting): try its own brightness again,
+            // and ask again whether Windows dimming shows.
             _store.IgnoresBrightness.Clear();
             _brightnessFailures.Clear();
+            foreach (var key in notSeen)
+            {
+                _store.DimmingSeen.Remove(key);
+            }
+
             SaveStore();
         }
     }
@@ -795,24 +971,23 @@ public sealed class DisplayController : IDisposable
         }
     }
 
-    // ---- Windows dimming (colour tables) ----
+    // ---- Windows dimming (colour tables, or the SDR content brightness with HDR on) ----
 
     /// <summary>
-    /// Dims one monitor to <paramref name="requested"/> (0 … 1) through its colour table: the requested level if
-    /// Windows takes it, else the nearest brighter one it takes, read back each time. 1 writes back the table at
-    /// 100 %. Called from the monitor's writer.
+    /// Dims one monitor to <paramref name="requested"/> (0 … 1): with HDR off through its colour table, with HDR on
+    /// through Windows' SDR content brightness (HDR on or off is read now, not taken from the last scan). The requested
+    /// level if Windows takes it, else the nearest brighter one it takes, read back each time. 1 puts back what was
+    /// there at 100 %. Called from the monitor's writer.
     /// </summary>
     private void ApplyDimming(string id, double requested)
     {
         MonitorScan? scan;
-        SavedDimming? saved;
         lock (_lock)
         {
             scan = _monitors.FirstOrDefault(x => x.Scan.Id == id)?.Scan;
-            _store.Dimming.TryGetValue(id, out saved);
         }
 
-        if (_gamma is null || scan?.GdiDevice is not { Length: > 0 } gdi)
+        if ((_gamma is null && _colorMode is null) || scan?.GdiDevice is not { Length: > 0 } gdi)
         {
             lock (_lock)
             {
@@ -823,48 +998,20 @@ public sealed class DisplayController : IDisposable
             return;
         }
 
-        string? error = null;
-        double? applied = null;
-        ushort[]? baseRamp = null;
+        var mode = ReadColorMode(gdi);
+        if (_colorMode is not null)
+        {
+            lock (_lock)
+            {
+                _colorModes[id] = mode;
+            }
+        }
+
+        string? error;
         var level = Math.Clamp(requested, LowestWindowsDimming, 1);
         lock (_gammaLock)
         {
-            var current = ReadRamp(gdi);
-            if (current is null)
-            {
-                error = "gamma_unreadable";
-            }
-            else
-            {
-                // Still our dimming: scale the same table. Otherwise (first time, or something else set the table
-                // since, e.g. Night light or a colour tool): dim from what's there now.
-                var savedBase = GammaRamp.FromBase64(saved?.Base);
-                baseRamp = savedBase is not null && GammaRamp.Matches(current, GammaRamp.Scale(savedBase, saved!.Level)) ? savedBase : current;
-                if (level >= 0.995)
-                {
-                    applied = WriteRamp(gdi, baseRamp) ? 1 : null;
-                    error = applied is null ? "gamma_refused" : null;
-                }
-                else
-                {
-                    for (var candidate = level; candidate < 0.995; candidate = Math.Round(candidate + DimmingStep, 3))
-                    {
-                        if (WriteRamp(gdi, GammaRamp.Scale(baseRamp, candidate)))
-                        {
-                            applied = candidate;
-                            break;
-                        }
-                    }
-
-                    if (applied is null)
-                    {
-                        // Windows refused every darker table: leave the screen as it was at 100 %.
-                        WriteRamp(gdi, baseRamp);
-                        applied = 1;
-                        error = "gamma_refused";
-                    }
-                }
-            }
+            error = mode is { HdrOn: true } ? DimWithSdrWhite(id, gdi, level, mode) : DimWithColorTable(id, gdi, level);
         }
 
         lock (_lock)
@@ -878,12 +1025,95 @@ public sealed class DisplayController : IDisposable
             {
                 _dimmingErrors[id] = error;
             }
+        }
 
-            if (applied is { } done && baseRamp is not null)
+        if (error is not null)
+        {
+            _logger.LogInformation("Windows dimming on {Monitor}: {Error}", scan.Name, error);
+        }
+
+        Publish();
+    }
+
+    /// <summary>
+    /// HDR off: scales the colour table. It only counts when the display reads it back. An SDR content brightness PocketPC
+    /// lowered while HDR was on is put back (now, or once HDR is on again). Returns the error, or null. Call with the
+    /// colour-table lock held.
+    /// </summary>
+    private string? DimWithColorTable(string id, string gdi, double level)
+    {
+        SavedDimming? saved;
+        lock (_lock)
+        {
+            _store.Dimming.TryGetValue(id, out saved);
+        }
+
+        if (saved is { SdrWhiteSet: { } set, SdrWhiteBase: { } sdrBase })
+        {
+            PutBackSdrWhite(id, gdi, sdrBase, set);
+            lock (_lock)
+            {
+                saved.SdrWhiteSet = null;
+                saved.SdrWhiteBase = null;
+                if (!saved.HasBase)
+                {
+                    _store.Dimming.Remove(id);
+                }
+
+                SaveStore();
+            }
+        }
+
+        if (_gamma is null)
+        {
+            return level >= 0.995 ? null : "gamma_unavailable";
+        }
+
+        var current = ReadRamp(gdi);
+        if (current is null)
+        {
+            return "gamma_unreadable";
+        }
+
+        // Still our dimming: scale the same table. Otherwise (first time, HDR was on, or something else set the table
+        // since, e.g. Night light or a colour tool): dim from what's there now.
+        var savedBase = GammaRamp.FromBase64(saved?.Base);
+        var ours = savedBase is not null && saved!.TableLevel is { } tableLevel && GammaRamp.Matches(current, GammaRamp.Scale(savedBase, tableLevel));
+        var baseRamp = ours ? savedBase! : current;
+        string? error = null;
+        double? applied = null;
+        if (level >= 0.995)
+        {
+            applied = WriteRamp(gdi, baseRamp) ? 1 : null;
+            error = applied is null ? "gamma_refused" : null;
+        }
+        else
+        {
+            for (var candidate = level; candidate < 0.995; candidate = Math.Round(candidate + DimmingStep, 3))
+            {
+                if (WriteRamp(gdi, GammaRamp.Scale(baseRamp, candidate)))
+                {
+                    applied = candidate;
+                    break;
+                }
+            }
+
+            if (applied is null)
+            {
+                // Windows refused every darker table: leave the screen as it was at 100 %.
+                WriteRamp(gdi, baseRamp);
+                applied = 1;
+                error = "gamma_refused";
+            }
+        }
+
+        lock (_lock)
+        {
+            if (applied is { } done)
             {
                 if (done < 0.995)
                 {
-                    _store.Dimming[id] = new SavedDimming { Level = done, Base = GammaRamp.ToBase64(baseRamp) };
+                    _store.Dimming[id] = new SavedDimming { Level = done, Base = GammaRamp.ToBase64(baseRamp), TableLevel = done };
                 }
                 else
                 {
@@ -907,30 +1137,162 @@ public sealed class DisplayController : IDisposable
             }
         }
 
-        if (error is not null)
-        {
-            _logger.LogInformation("Windows dimming on {Monitor}: {Error}", scan.Name, error);
-        }
-
-        Publish();
+        return error;
     }
 
     /// <summary>
-    /// After a scan or privacy mode: each Windows dimming is checked against the colour table the display really
-    /// has. Windows put the table back (display change, sleep, restart): dimmed again. Something else changed it: left
-    /// alone (the next slider move dims from it). No longer wanted (method changed, safe mode): put back to 100 %.
+    /// HDR on: lowers Windows' SDR content brightness (the colour table does nothing while HDR is on). It only counts
+    /// when Windows reads the new value back. A colour table PocketPC dimmed while HDR was off is put back, so it doesn't
+    /// add up once HDR is off again. Returns the error, or null. Call with the colour-table lock held.
+    /// </summary>
+    private string? DimWithSdrWhite(string id, string gdi, double level, DisplayColorMode mode)
+    {
+        SavedDimming? saved;
+        PendingSdrWhite? pending;
+        lock (_lock)
+        {
+            _store.Dimming.TryGetValue(id, out saved);
+            _store.SdrWhiteRestore.TryGetValue(id, out pending);
+        }
+
+        if (_gamma is not null && saved?.TableLevel is not null && PutBackColorTable(gdi, saved))
+        {
+            lock (_lock)
+            {
+                saved.TableLevel = null;
+                saved.Base = null;
+                if (!saved.HasBase)
+                {
+                    _store.Dimming.Remove(id);
+                }
+
+                SaveStore();
+            }
+        }
+
+        if (mode.SdrWhiteNits is not { } current)
+        {
+            return "sdr_white_unreadable";
+        }
+
+        // Still our dimming: scale the same brightness. Otherwise (first time, or it was changed in Windows Settings
+        // since): scale what's set now.
+        var full = saved is { SdrWhiteSet: { } set, SdrWhiteBase: { } savedFull } && NearNits(current, set) ? savedFull
+            : pending is not null && NearNits(current, pending.Set) ? pending.Nits
+            : current;
+        var target = level >= 0.995 ? full : Math.Max(LowestSdrWhite, (int)Math.Round(full * level));
+        var ok = NearNits(current, target) || SetSdrWhite(gdi, target);
+        double? applied = ok ? (level >= 0.995 || target >= full ? 1 : (double)target / full) : null;
+        string? error = !ok ? "sdr_white_refused" : level < 0.995 && applied >= 0.995 ? "sdr_white_lowest" : null;
+        lock (_lock)
+        {
+            if (pending is not null)
+            {
+                _store.SdrWhiteRestore.Remove(id); // taken over (or changed in Settings since)
+            }
+
+            if (applied is { } done)
+            {
+                if (done < 0.995)
+                {
+                    _store.Dimming[id] = new SavedDimming { Level = done, SdrWhiteBase = full, SdrWhiteSet = target };
+                }
+                else
+                {
+                    _store.Dimming.Remove(id);
+                }
+            }
+
+            SaveStore();
+        }
+
+        return error;
+    }
+
+    /// <summary>
+    /// Puts back a colour table PocketPC dimmed, if the display still holds it (something else's table is left alone).
+    /// True when nothing of PocketPC's is left in the table. Call with the colour-table lock held.
+    /// </summary>
+    private bool PutBackColorTable(string gdi, SavedDimming saved)
+    {
+        if (GammaRamp.FromBase64(saved.Base) is not { } baseRamp || saved.TableLevel is not { } tableLevel)
+        {
+            return true;
+        }
+
+        var current = ReadRamp(gdi);
+        if (current is null)
+        {
+            return false;
+        }
+
+        return !GammaRamp.Matches(current, GammaRamp.Scale(baseRamp, tableLevel)) || WriteRamp(gdi, baseRamp);
+    }
+
+    /// <summary>
+    /// Puts back an SDR content brightness PocketPC lowered. Windows keeps it only while HDR is on, so with HDR off it's
+    /// remembered and put back once HDR is on again. A value changed in Windows Settings since is left alone.
+    /// </summary>
+    private void PutBackSdrWhite(string id, string gdi, int full, int set)
+    {
+        var mode = ReadColorMode(gdi);
+        if (mode is { HdrOn: true, SdrWhiteNits: { } now } && (!NearNits(now, set) || SetSdrWhite(gdi, full)))
+        {
+            lock (_lock)
+            {
+                if (_store.SdrWhiteRestore.Remove(id))
+                {
+                    SaveStore();
+                }
+            }
+
+            return;
+        }
+
+        lock (_lock)
+        {
+            _store.SdrWhiteRestore[id] = new PendingSdrWhite { Gdi = gdi, Nits = full, Set = set };
+            SaveStore();
+        }
+    }
+
+    /// <summary>SDR content brightness values PocketPC still has to put back, where HDR is on again now.</summary>
+    private void PutBackPendingSdrWhite()
+    {
+        List<(string Id, PendingSdrWhite Pending)> pending;
+        lock (_lock)
+        {
+            pending = _store.SdrWhiteRestore.Where(p => !_store.Dimming.ContainsKey(p.Key)).Select(p => (p.Key, p.Value)).ToList();
+        }
+
+        foreach (var (id, item) in pending)
+        {
+            if (ReadColorMode(item.Gdi) is { HdrOn: true })
+            {
+                PutBackSdrWhite(id, item.Gdi, item.Nits, item.Set);
+                _logger.LogInformation("SDR content brightness of {Display} put back to {Nits} nits", item.Gdi, item.Nits);
+            }
+        }
+    }
+
+    /// <summary>
+    /// After a scan, privacy mode, or an HDR switch: each Windows dimming is checked against what the display really has.
+    /// HDR was switched on or off since: dimmed again the other way (the old way is put back). Windows put the table or
+    /// SDR content brightness back (display change, sleep, restart): dimmed again. Something else changed it: left
+    /// alone (the next slider move dims from it). No longer wanted (method changed, safe mode, a crash): put back.
     /// </summary>
     private void ReconcileDimming()
     {
-        if (_gamma is null)
+        if (_gamma is null && _colorMode is null)
         {
             return;
         }
 
-        var items = new List<(string Id, string Name, string Gdi, SavedDimming Saved, bool Keep)>();
+        var items = new List<(string Id, string Name, string Gdi, SavedDimming Saved, bool Keep, DimmingWay Way)>();
         lock (_lock)
         {
-            if (_lockedBy is not null || _disposed || _store.Dimming.Count == 0)
+            // Not before the first scan: safe mode / a crash restart's "put it back" is meant for the screens it finds.
+            if (_lockedBy is not null || _disposed || !_scannedOnce || (_store.Dimming.Count == 0 && _store.SdrWhiteRestore.Count == 0))
             {
                 return;
             }
@@ -941,28 +1303,28 @@ public sealed class DisplayController : IDisposable
             {
                 if (_store.Dimming.TryGetValue(m.Scan.Id, out var saved) && m.Scan.GdiDevice is { Length: > 0 } gdi && !_dimmingRequested.ContainsKey(m.Scan.Id))
                 {
-                    items.Add((m.Scan.Id, m.Scan.Name, gdi, saved, !reset && Via(m.Scan) == BrightnessMethod.Windows));
+                    items.Add((m.Scan.Id, m.Scan.Name, gdi, saved, !reset && Via(m.Scan) == BrightnessMethod.Windows, Way(m.Scan.Id)));
                 }
             }
         }
 
+        PutBackPendingSdrWhite();
         var changed = false;
+        var again = new List<(string Id, double Level)>();
         lock (_gammaLock)
         {
-            foreach (var (id, name, gdi, saved, keep) in items)
+            foreach (var (id, name, gdi, saved, keep, way) in items)
             {
-                if (GammaRamp.FromBase64(saved.Base) is not { } baseRamp)
-                {
-                    continue;
-                }
-
-                var expected = GammaRamp.Scale(baseRamp, saved.Level);
-                var current = ReadRamp(gdi);
                 if (!keep)
                 {
-                    if (GammaRamp.Matches(current, expected))
+                    if (_gamma is not null)
                     {
-                        WriteRamp(gdi, baseRamp);
+                        PutBackColorTable(gdi, saved);
+                    }
+
+                    if (saved is { SdrWhiteSet: { } set, SdrWhiteBase: { } full })
+                    {
+                        PutBackSdrWhite(id, gdi, full, set);
                     }
 
                     lock (_lock)
@@ -974,25 +1336,60 @@ public sealed class DisplayController : IDisposable
                     changed = true;
                     _logger.LogInformation("Windows dimming on {Monitor} put back to 100 %", name);
                 }
-                else if (!GammaRamp.Matches(current, expected) && GammaRamp.Matches(current, baseRamp))
+                else if (way == DimmingWay.ColorTable && (saved.TableLevel is null || saved.SdrWhiteSet is not null))
                 {
-                    var again = WriteRamp(gdi, expected);
-                    _logger.LogInformation("Windows dimming on {Monitor} was reset by Windows; {Result}", name, again ? "dimmed again" : "Windows refused it now");
+                    again.Add((id, saved.Level)); // HDR was switched off: dim through the colour table now
+                    _logger.LogInformation("{Monitor} is in SDR now; Windows dimming goes through the colour table", name);
+                }
+                else if (way == DimmingWay.SdrWhite && (saved.SdrWhiteSet is null || saved.TableLevel is not null))
+                {
+                    again.Add((id, saved.Level)); // HDR was switched on: dim through the SDR content brightness now
+                    _logger.LogInformation("{Monitor} is in HDR now; Windows dimming goes through the SDR content brightness", name);
+                }
+                else if (way == DimmingWay.ColorTable && GammaRamp.FromBase64(saved.Base) is { } baseRamp && saved.TableLevel is { } tableLevel)
+                {
+                    var expected = GammaRamp.Scale(baseRamp, tableLevel);
+                    var current = ReadRamp(gdi);
+                    if (!GammaRamp.Matches(current, expected) && GammaRamp.Matches(current, baseRamp))
+                    {
+                        var dimmed = WriteRamp(gdi, expected);
+                        _logger.LogInformation("Windows dimming on {Monitor} was reset by Windows; {Result}", name, dimmed ? "dimmed again" : "Windows refused it now");
+                        changed = true;
+                    }
+                }
+                else if (way == DimmingWay.SdrWhite && saved is { SdrWhiteSet: { } set, SdrWhiteBase: { } full }
+                    && ReadColorMode(gdi)?.SdrWhiteNits is { } now && NearNits(now, full) && !NearNits(now, set))
+                {
+                    var dimmed = SetSdrWhite(gdi, set);
+                    _logger.LogInformation("SDR content brightness on {Monitor} was reset; {Result}", name, dimmed ? "dimmed again" : "Windows refused it now");
                     changed = true;
                 }
             }
         }
 
-        if (changed)
+        foreach (var (id, level) in again)
+        {
+            lock (_lock)
+            {
+                _dimmingRequested[id] = level;
+            }
+
+            Writer(id).EnqueueDimming(level);
+        }
+
+        if (changed || again.Count > 0)
         {
             Publish();
         }
     }
 
-    /// <summary>Quitting: the colour tables PocketPC dimmed go back to 100 % (the levels stay saved for the next start).</summary>
+    /// <summary>
+    /// Quitting: the colour tables and SDR content brightness PocketPC dimmed go back to 100 % (the levels stay saved for
+    /// the next start).
+    /// </summary>
     private void PutBackDimmingForExit()
     {
-        if (_gamma is null)
+        if (_gamma is null && _colorMode is null)
         {
             return;
         }
@@ -1018,13 +1415,579 @@ public sealed class DisplayController : IDisposable
         {
             foreach (var (gdi, saved) in items)
             {
-                if (GammaRamp.FromBase64(saved.Base) is { } baseRamp && GammaRamp.Matches(ReadRamp(gdi), GammaRamp.Scale(baseRamp, saved.Level)))
+                if (_gamma is not null)
                 {
-                    WriteRamp(gdi, baseRamp);
+                    PutBackColorTable(gdi, saved);
+                }
+
+                if (saved is { SdrWhiteSet: { } set, SdrWhiteBase: { } full }
+                    && ReadColorMode(gdi) is { HdrOn: true, SdrWhiteNits: { } now } && NearNits(now, set))
+                {
+                    SetSdrWhite(gdi, full);
                 }
             }
         }
     }
+
+    private static bool NearNits(int a, int b) => Math.Abs(a - b) <= 2;
+
+    private DisplayColorMode? ReadColorMode(string gdi)
+    {
+        if (_colorMode is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return _colorMode.Read(gdi);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Reading the colour mode of {Display} failed", gdi);
+            return null;
+        }
+    }
+
+    /// <summary>Sets the SDR content brightness and reads it back: true only when Windows reports the new value.</summary>
+    private bool SetSdrWhite(string gdi, int nits)
+    {
+        try
+        {
+            return _colorMode!.SetSdrWhiteNits(gdi, nits) && ReadColorMode(gdi)?.SdrWhiteNits is { } now && NearNits(now, nits);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Setting the SDR content brightness of {Display} failed", gdi);
+            return false;
+        }
+    }
+
+    // ---- Colour modes and Windows HDR ----
+
+    /// <summary>
+    /// Reads every screen's colour mode again (every few seconds, and after HDR switches). HDR switched on or off
+    /// (by you, a game, or PocketPC): Windows dimming moves to the way that works now. Also retries switching HDR back on
+    /// where that didn't work before.
+    /// </summary>
+    public void CheckColorModes()
+    {
+        if (_colorMode is null || _disposed || Interlocked.Exchange(ref _checkingColor, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            List<(string Id, string Name, string Gdi)> targets;
+            lock (_lock)
+            {
+                targets = _monitors.Where(m => m.Scan.GdiDevice is { Length: > 0 }).Select(m => (m.Scan.Id, m.Scan.Name, m.Scan.GdiDevice!)).ToList();
+            }
+
+            var reads = targets.Select(t => (t.Id, t.Name, Mode: ReadColorMode(t.Gdi))).ToList();
+            var changed = false;
+            var hdrSwitched = new List<string>();
+            lock (_lock)
+            {
+                foreach (var (id, name, mode) in reads)
+                {
+                    var before = _colorModes.GetValueOrDefault(id);
+                    if (before == mode)
+                    {
+                        continue;
+                    }
+
+                    changed = true;
+                    if (before?.HdrOn != mode?.HdrOn && before is not null && mode is not null)
+                    {
+                        hdrSwitched.Add($"{name}: HDR {(mode.HdrOn ? "on" : "off")}");
+                    }
+
+                    _colorModes[id] = mode;
+                }
+            }
+
+            if (hdrSwitched.Count > 0)
+            {
+                _logger.LogInformation("Colour mode changed ({Changes})", string.Join("; ", hdrSwitched));
+            }
+
+            RetryHdrReleases();
+            ReconcileDimming(); // also puts back SDR content brightness waiting for HDR
+            if (changed)
+            {
+                Publish();
+            }
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Checking colour modes failed");
+        }
+        finally
+        {
+            Volatile.Write(ref _checkingColor, 0);
+        }
+    }
+
+    /// <summary>Whether <paramref name="owner"/> has Windows HDR switched off on any screen.</summary>
+    public bool HoldsHdrOff(string owner)
+    {
+        lock (_lock)
+        {
+            return _store.HdrOff.Values.Any(h => h.Owners.Contains(owner, StringComparer.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// Switches Windows HDR off for <paramref name="owner"/> (<see cref="StreamOwner"/>, <see cref="PrivacyOwner"/>) on
+    /// the given screens (all by default) that have it on, remembering it in display.json first, so it comes back on
+    /// with <see cref="ReleaseHdrAsync"/>, at the next start after a crash, and with the emergency stop. Screens already
+    /// switched off for someone else get this owner too. Verified: it only counts once Windows reports HDR off.
+    /// Returns how many screens have HDR off for the owner now.
+    /// </summary>
+    public Task<int> HoldHdrOffAsync(string owner, IReadOnlyCollection<string>? monitorIds = null) =>
+        Task.Run(() => HoldHdrOff(owner, monitorIds));
+
+    /// <summary>
+    /// <paramref name="owner"/> no longer needs HDR off: switched back on where nobody else does (and it's still off).
+    /// Returns how many screens it switched back on.
+    /// </summary>
+    public Task<int> ReleaseHdrAsync(string owner) => Task.Run(() => ReleaseHdr(owner));
+
+    /// <summary>The emergency stop: HDR back on wherever PocketPC switched it off, for anyone.</summary>
+    public Task<int> ReleaseAllHdrAsync() => Task.Run(() => ReleaseHdr(owner: null));
+
+    private int HoldHdrOff(string owner, IReadOnlyCollection<string>? monitorIds)
+    {
+        if (_colorMode is null || _disposed)
+        {
+            return 0;
+        }
+
+        var held = 0;
+        var switched = false;
+        lock (_hdrLock)
+        {
+            List<(string Id, string Name, string Gdi)> targets;
+            lock (_lock)
+            {
+                targets = _monitors
+                    .Where(m => m.Scan.GdiDevice is { Length: > 0 } && (monitorIds is null || monitorIds.Contains(m.Scan.Id)))
+                    .Select(m => (m.Scan.Id, m.Scan.Name, m.Scan.GdiDevice!))
+                    .ToList();
+            }
+
+            foreach (var (id, name, gdi) in targets)
+            {
+                bool existed;
+                lock (_lock)
+                {
+                    existed = _store.HdrOff.TryGetValue(id, out var existing);
+                    if (existing is not null && !existing.Owners.Contains(owner, StringComparer.Ordinal))
+                    {
+                        existing.Owners.Add(owner);
+                        SaveStore();
+                    }
+                }
+
+                var now = ReadColorMode(gdi);
+                if (existed)
+                {
+                    // Already off for someone: switched off again if it was switched back on meanwhile (by hand, a game).
+                    if (now is { HdrOn: true } && SwitchHdr(gdi, on: false))
+                    {
+                        _logger.LogInformation("Windows HDR was on again on {Monitor}; switched off again for {Owner}", name, owner);
+                        switched = true;
+                    }
+
+                    held++;
+                    continue;
+                }
+
+                if (now is not { HdrOn: true })
+                {
+                    continue; // never switched: PocketPC doesn't switch HDR on where it wasn't on before
+                }
+
+                // Remembered first: if PocketPC stops in between, HDR is still switched back on at the next start.
+                lock (_lock)
+                {
+                    _store.HdrOff[id] = new HdrHold { Gdi = gdi, Owners = [owner] };
+                    SaveStore();
+                }
+
+                var off = SwitchHdr(gdi, on: false);
+                var mode = ReadColorMode(gdi);
+                lock (_lock)
+                {
+                    _colorModes[id] = mode;
+                    if (off)
+                    {
+                        _hdrErrors.Remove(id);
+                        held++;
+                        switched = true;
+                    }
+                    else
+                    {
+                        _store.HdrOff.Remove(id);
+                        _hdrErrors[id] = "hdr_off_refused";
+                    }
+
+                    SaveStore();
+                }
+
+                if (off)
+                {
+                    _logger.LogInformation("Windows HDR switched off on {Monitor} for {Owner}", name, owner);
+                    _commands.LogLocal("automatic", "display.hdr", $"HDR off on {name} ({OwnerText(owner)})");
+                }
+                else
+                {
+                    _logger.LogWarning("Windows didn't switch HDR off on {Monitor} (for {Owner})", name, owner);
+                }
+            }
+        }
+
+        if (switched)
+        {
+            ReconcileDimming();
+        }
+
+        Publish();
+        return held;
+    }
+
+    /// <param name="owner">The owner letting go; null: every owner (except <paramref name="keep"/>).</param>
+    private int ReleaseHdr(string? owner, string? keep = null)
+    {
+        if (_colorMode is null)
+        {
+            return 0;
+        }
+
+        var restored = 0;
+        lock (_hdrLock)
+        {
+            List<(string Id, HdrHold Hold)> holds;
+            lock (_lock)
+            {
+                holds = _store.HdrOff.Select(h => (h.Key, h.Value)).ToList();
+            }
+
+            foreach (var (id, hold) in holds)
+            {
+                lock (_lock)
+                {
+                    var before = hold.Owners.Count;
+                    hold.Owners.RemoveAll(o => owner is null ? o != keep : o == owner);
+                    if (hold.Owners.Count == before && before > 0)
+                    {
+                        continue; // not this owner's
+                    }
+
+                    SaveStore();
+                    if (hold.Owners.Count > 0)
+                    {
+                        continue; // someone else still needs HDR off
+                    }
+                }
+
+                if (SwitchBackOn(id, hold))
+                {
+                    restored++;
+                }
+            }
+        }
+
+        if (restored > 0)
+        {
+            ReconcileDimming();
+        }
+
+        Publish();
+        return restored;
+    }
+
+    /// <summary>Switches HDR back on for a hold nobody needs any more; true when it switched. Call with the HDR lock held.</summary>
+    private bool SwitchBackOn(string id, HdrHold hold)
+    {
+        string? errorBefore;
+        lock (_lock)
+        {
+            errorBefore = _hdrErrors.GetValueOrDefault(id);
+        }
+
+        var mode = ReadColorMode(hold.Gdi);
+        if (mode is null)
+        {
+            // The screen isn't there (unplugged, asleep): kept, and tried again when it's back.
+            lock (_lock)
+            {
+                _hdrErrors[id] = "hdr_on_waiting";
+            }
+
+            return false;
+        }
+
+        var on = mode.HdrOn || (mode.HdrSupported && errorBefore != "hdr_on_refused" && SwitchHdr(hold.Gdi, on: true));
+        if (!on && mode.HdrSupported && errorBefore == "hdr_on_refused")
+        {
+            on = SwitchHdr(hold.Gdi, on: true); // tried again, quietly
+            if (!on)
+            {
+                return false;
+            }
+        }
+
+        var after = ReadColorMode(hold.Gdi);
+        lock (_lock)
+        {
+            if (_monitors.Any(m => m.Scan.Id == id))
+            {
+                _colorModes[id] = after;
+            }
+
+            if (on || !mode.HdrSupported)
+            {
+                _store.HdrOff.Remove(id);
+                _hdrErrors.Remove(id);
+            }
+            else
+            {
+                _hdrErrors[id] = "hdr_on_refused";
+            }
+
+            SaveStore();
+        }
+
+        if (on && !mode.HdrOn)
+        {
+            _logger.LogInformation("Windows HDR switched back on ({Display})", hold.Gdi);
+            _commands.LogLocal("automatic", "display.hdr", $"HDR back on ({hold.Gdi})");
+            return true;
+        }
+
+        if (!on && mode.HdrSupported)
+        {
+            _logger.LogWarning("Windows didn't switch HDR back on ({Display}); trying again later", hold.Gdi);
+        }
+
+        return false;
+    }
+
+    /// <summary>Holds nobody needs any more but that couldn't be switched back yet (screen away, Windows refused).</summary>
+    private void RetryHdrReleases()
+    {
+        List<(string Id, HdrHold Hold)> waiting;
+        lock (_lock)
+        {
+            waiting = _store.HdrOff.Where(h => h.Value.Owners.Count == 0).Select(h => (h.Key, h.Value)).ToList();
+        }
+
+        if (waiting.Count == 0)
+        {
+            return;
+        }
+
+        var restored = false;
+        lock (_hdrLock)
+        {
+            foreach (var (id, hold) in waiting)
+            {
+                restored |= SwitchBackOn(id, hold);
+            }
+        }
+
+        if (restored)
+        {
+            Publish();
+        }
+    }
+
+    /// <summary>Asks Windows to switch HDR, then waits until it reports the new state: true only then.</summary>
+    private bool SwitchHdr(string gdi, bool on)
+    {
+        bool accepted;
+        try
+        {
+            accepted = _colorMode!.SetHdr(gdi, on);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Switching HDR on {Display} failed", gdi);
+            accepted = false;
+        }
+
+        var deadline = DateTime.UtcNow + _hdrSwitchWait;
+        while (true)
+        {
+            if (ReadColorMode(gdi) is { } mode && mode.HdrOn == on)
+            {
+                return true;
+            }
+
+            if (!accepted || DateTime.UtcNow >= deadline)
+            {
+                return false;
+            }
+
+            Thread.Sleep(100);
+        }
+    }
+
+    private static string OwnerText(string owner) => owner switch
+    {
+        StreamOwner => "a phone streams in SDR",
+        PrivacyOwner => "privacy mode",
+        _ => owner,
+    };
+
+    /// <summary>
+    /// Phones connecting and leaving: HDR off while one streams in SDR and asked for it (back on a little after the last
+    /// one ends), and no phone for a while puts Windows dimming back.
+    /// </summary>
+    private void OnListenersChanged(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _disconnectTimer.Change(_state.ListenerCount == 0 ? _restoreAfterDisconnect : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            var want = _colorMode is not null && _state.CleanSdrCount > 0;
+            bool hold;
+            bool release;
+            lock (_lock)
+            {
+                hold = want && !_streamHold;
+                release = !want && _streamHold;
+                _streamHold = want;
+            }
+
+            if (want)
+            {
+                _streamHdrTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+
+            if (hold)
+            {
+                _ = HoldHdrOffAsync(StreamOwner);
+            }
+            else if (release)
+            {
+                _streamHdrTimer.Change(_streamHdrReleaseDelay, Timeout.InfiniteTimeSpan);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // stopping
+        }
+    }
+
+    private void OnNoPhoneForAWhile()
+    {
+        if (_disposed || _state.ListenerCount > 0)
+        {
+            return;
+        }
+
+        var undone = ClearWindowsDimming();
+        if (undone > 0)
+        {
+            _logger.LogInformation("No phone connected for {Seconds} s: Windows dimming put back on {Count} screen(s)", (int)_restoreAfterDisconnect.TotalSeconds, undone);
+            _commands.LogLocal("automatic", "display.dimming", $"No phone connected: Windows dimming put back on {undone} screen(s)");
+        }
+    }
+
+    // ---- "Did it get darker?" and darker dimming ----
+
+    /// <summary>
+    /// Your answer to "did the screen get darker?" for a monitor's Windows dimming, the way it works now (colour table
+    /// or SDR content brightness). The PC can't see its own screen; this is the only proof it shows.
+    /// </summary>
+    public DisplayResult ConfirmDimming(string monitorId, bool worked)
+    {
+        string name;
+        DimmingWay way;
+        lock (_lock)
+        {
+            var m = _monitors.FirstOrDefault(x => x.Scan.Id == monitorId);
+            if (m is null)
+            {
+                return DisplayResult.UnknownMonitor;
+            }
+
+            if (Via(m.Scan) != BrightnessMethod.Windows)
+            {
+                return DisplayResult.NotSupported;
+            }
+
+            way = Way(monitorId);
+            _store.DimmingSeen[DisplayStore.SeenKey(monitorId, way)] = worked;
+            SaveStore();
+            name = m.Scan.Name;
+        }
+
+        if (worked)
+        {
+            _logger.LogInformation("Windows dimming ({Way}) on {Monitor}: you saw it get darker", WayName(way), name);
+        }
+        else
+        {
+            _logger.LogWarning("Windows dimming ({Way}) on {Monitor}: you said the screen didn't change", WayName(way), name);
+        }
+
+        Publish();
+        return DisplayResult.Ok;
+    }
+
+    /// <summary>
+    /// Lifts Windows' limit on colour-table dimming (GdiIcmGammaRange = 256), which needs administrator rights (Windows
+    /// asks on the PC) and a restart before it counts.
+    /// </summary>
+    public async Task<RemoteReply> AllowDarkerDimmingAsync()
+    {
+        if (_gammaRange is null)
+        {
+            return RemoteReply.Fail("not_supported", 409);
+        }
+
+        bool ok;
+        try
+        {
+            ok = _gammaRange.Current >= 256 || await _gammaRange.AllowFullRangeAsync();
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Allowing darker Windows dimming failed");
+            ok = false;
+        }
+
+        if (!ok)
+        {
+            return RemoteReply.Fail("not_allowed", 409, "Windows asked for permission on the PC and it wasn't given.");
+        }
+
+        lock (_lock)
+        {
+            // Ask again after the restart whether the colour table shows.
+            foreach (var key in _store.DimmingSeen.Where(s => !s.Value && s.Key.EndsWith("|colorTable", StringComparison.Ordinal)).Select(s => s.Key).ToList())
+            {
+                _store.DimmingSeen.Remove(key);
+            }
+
+            SaveStore();
+        }
+
+        _logger.LogInformation("Windows' limit on colour-table dimming lifted (GdiIcmGammaRange = 256); counts after a restart");
+        Publish();
+        return RemoteReply.Ok(new { restartNeeded = _gammaRange.RestartNeeded });
+    }
+
+    private static string WayName(DimmingWay way) => way == DimmingWay.SdrWhite ? "sdrWhite" : "colorTable";
 
     private ushort[]? ReadRamp(string gdi)
     {
@@ -1335,6 +2298,9 @@ public sealed class DisplayController : IDisposable
                 {
                     scanning = _scanning,
                     locked = _lockedBy,
+                    // Windows' limit on colour-table dimming: "default" (about half way down at most) or "full".
+                    gammaRange = _gammaRange is null ? null : _gammaRange.Current >= 256 ? "full" : "default",
+                    gammaRangeRestart = _gammaRange?.RestartNeeded == true,
                     monitors = _monitors.Select(m =>
                     {
                         var id = m.Scan.Id;
@@ -1350,6 +2316,11 @@ public sealed class DisplayController : IDisposable
                             methods.Add("windows");
                         }
 
+                        var mode = _colorModes.GetValueOrDefault(id);
+                        var way = Way(id);
+                        double? floorLevel = via != BrightnessMethod.Windows ? (_store.WindowsFloor.TryGetValue(id, out var f) ? f : null)
+                            : way == DimmingWay.SdrWhite ? SdrWhiteFloor(id) is > LowestWindowsDimming and var sdrFloor ? sdrFloor : null
+                            : _store.WindowsFloor.TryGetValue(id, out var tableFloor) ? tableFloor : null;
                         int? brightness = via switch
                         {
                             BrightnessMethod.Monitor => m.BrightnessPercent,
@@ -1372,8 +2343,18 @@ public sealed class DisplayController : IDisposable
                             brightnessMethod = MethodName(_store.ChoiceFor(id)),
                             brightnessMethods = methods,
                             brightnessIgnored = _store.IgnoresBrightness.Contains(id) && via == BrightnessMethod.Windows,
-                            windowsFloor = _store.WindowsFloor.TryGetValue(id, out var floor) ? (int?)Math.Round(floor * 100) : null,
+                            windowsFloor = floorLevel is { } floor ? (int?)Math.Round(floor * 100) : null,
                             windowsError = _dimmingErrors.GetValueOrDefault(id),
+                            colorMode = mode?.Name,
+                            hdrSupported = mode?.HdrSupported,
+                            sdrWhiteNits = mode?.SdrWhiteNits,
+                            bitsPerColor = mode?.BitsPerChannel,
+                            dimmingWay = via == BrightnessMethod.Windows ? WayName(way) : null,
+                            dimmingConfirmed = via == BrightnessMethod.Windows && _store.DimmingSeen.TryGetValue(DisplayStore.SeenKey(id, way), out var seen)
+                                ? (bool?)seen
+                                : null,
+                            hdrHeldBy = _store.HdrOff.TryGetValue(id, out var hold) && hold.Owners.Count > 0 ? hold.Owners.ToList() : null,
+                            hdrError = _hdrErrors.GetValueOrDefault(id),
                             contrast = m.ContrastPercent,
                             canTurnOff = m.Scan.PowerOffValue is not null,
                             on = m.On,

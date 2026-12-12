@@ -26,8 +26,14 @@ public sealed class CompanionPaths(string root)
     /// <summary>Privacy mode: per-monitor method choices and, while it's on, the values to restore.</summary>
     public string Privacy => Path.Combine(Root, "privacy.json");
 
-    /// <summary>Screens: each monitor's brightness method and the Windows dimming in use (with the colour table to put back).</summary>
+    /// <summary>
+    /// Screens: each monitor's brightness method, the Windows dimming in use (with the colour table and SDR content
+    /// brightness to put back), and where PocketPC switched Windows HDR off (so it's switched back on after a crash).
+    /// </summary>
     public string Display => Path.Combine(Root, "display.json");
+
+    /// <summary>When PocketPC allowed darker Windows dimming (to tell whether Windows has restarted since).</summary>
+    public string GammaRangeChanged => Path.Combine(Root, "darker-dimming-allowed.txt");
 
     /// <summary>Sound: the volume cap, which outputs the room hears and, while privacy mode mutes them, what to unmute.</summary>
     public string Sound => Path.Combine(Root, "sound.json");

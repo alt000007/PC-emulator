@@ -11,6 +11,15 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // "PocketPC.exe --allow-darker-dimming" / "--default-dimming-limit": the administrator copy PocketPC starts (Windows
+        // asks you first) to lift Windows' limit on colour-table dimming (GdiIcmGammaRange = 256), or to put the limit
+        // back. Counts after a restart. Exit code 0: done; 1: Windows refused; 2: not run as administrator.
+        if (args.Contains(WindowsGammaRange.AllowFlag) || args.Contains(WindowsGammaRange.DefaultFlag))
+        {
+            Environment.Exit(WindowsGammaRange.RunElevated(allow: args.Contains(WindowsGammaRange.AllowFlag)));
+            return;
+        }
+
         // Diagnostics: "PocketPC.exe --list-monitors [file]" writes what PocketPC sees of the monitors as JSON and exits.
         var listMonitors = Array.IndexOf(args, "--list-monitors");
         if (listMonitors >= 0)
@@ -359,11 +368,25 @@ internal static class Diagnostics
         try
         {
             using var backend = new WindowsDisplayBackend();
-            report = new { structSizes = WindowsDisplayBackend.StructSizes(), monitors = backend.Scan() };
+            var colorMode = new WindowsColorMode();
+            var monitors = backend.Scan();
+            report = new
+            {
+                structSizes = WindowsDisplayBackend.StructSizes(),
+                colorStructSizes = WindowsColorMode.StructSizes(),
+                monitors,
+                colorModes = monitors.Select(m => new
+                {
+                    m.Id,
+                    m.GdiDevice,
+                    mode = string.IsNullOrEmpty(m.GdiDevice) ? null : colorMode.Read(m.GdiDevice),
+                }),
+                gammaRange = WindowsGammaRange.Read(),
+            };
         }
         catch (Exception e)
         {
-            report = new { structSizes = WindowsDisplayBackend.StructSizes(), error = e.ToString() };
+            report = new { structSizes = WindowsDisplayBackend.StructSizes(), colorStructSizes = WindowsColorMode.StructSizes(), error = e.ToString() };
         }
 
         Write(file, report);

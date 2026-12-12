@@ -358,9 +358,33 @@ internal sealed class SelfCheck
             return;
         }
 
+        var colorMode = _host?.ColorMode ?? new WindowsColorMode();
+        var range = WindowsGammaRange.Read();
+        add(new CheckResult("Monitors", "Colour-table dimming limit", CheckOutcome.Info,
+            range >= WindowsGammaRange.FullRange
+                ? "Lifted (GdiIcmGammaRange = " + range.Value.ToString(CultureInfo.InvariantCulture) + ")"
+                    + (_host?.GammaRange.RestartNeeded == true ? "; counts after the next restart." : ".")
+                : "Windows' default: a colour table may dim a screen only about half way (darker ones are refused without a word).",
+            range >= WindowsGammaRange.FullRange ? null : "Tray menu → \"Allow darker Windows dimming…\" (Windows asks for permission; counts after a restart)."));
+
         foreach (var m in monitors)
         {
             var name = $"{m.Name}{(m.Connection is null ? "" : " (" + m.Connection + ")")}";
+            if (!string.IsNullOrEmpty(m.GdiDevice))
+            {
+                var mode = colorMode.Read(m.GdiDevice);
+                add(new CheckResult("Monitors", name + ": colour mode", mode is null ? CheckOutcome.Unavailable : CheckOutcome.Info, mode switch
+                {
+                    null => "Windows didn't report this display's colour mode.",
+                    { HdrOn: true } => "Windows HDR is on" + (mode.SdrWhiteNits is { } nits ? $", SDR content brightness {nits} nits" : "")
+                        + (mode.BitsPerChannel is { } bits ? $", {bits}-bit" : "")
+                        + ". Windows ignores colour tables in HDR, so Windows dimming lowers the SDR content brightness instead.",
+                    { WideColorOn: true } => "Wide colour (automatic colour management) is on; colour tables still work.",
+                    { HdrSupported: true } => "SDR. Windows HDR is available (Settings → Display → HDR); Windows dimming uses the colour table.",
+                    _ => "SDR (this display doesn't offer HDR); Windows dimming uses the colour table.",
+                }));
+            }
+
             add(m.Ddc
                 ? new CheckResult("Monitors", name + ": DDC/CI", CheckOutcome.Pass, $"Answers DDC/CI (brightness {m.Brightness?.Current.ToString(CultureInfo.InvariantCulture) ?? "?"}).")
                 : new CheckResult("Monitors", name + ": DDC/CI", CheckOutcome.Info, $"No DDC/CI answer ({m.NoDdcReason ?? "unknown"}). PocketPC retries after 5 s, 15 s, 1 min and 5 min; gamma dimming works without it."));
@@ -373,7 +397,7 @@ internal sealed class SelfCheck
                     {
                         BrightnessMethod.Monitor => "Changes the monitor's own brightness (DDC/CI). \"Test brightness\" checks it really does.",
                         BrightnessMethod.Windows => string.Create(CultureInfo.InvariantCulture,
-                            $"Windows dimming (the colour table), now at {Math.Round(_host.Display.WindowsDimming(m.Id) * 100)}%."),
+                            $"Windows dimming ({(!string.IsNullOrEmpty(m.GdiDevice) && colorMode.Read(m.GdiDevice) is { HdrOn: true } ? "SDR content brightness, HDR is on" : "the colour table")}), now at {Math.Round(_host.Display.WindowsDimming(m.Id) * 100)}%."),
                         _ => "No brightness control: no DDC/CI, and Windows can't dim this display.",
                     }));
 
@@ -573,12 +597,14 @@ internal sealed class SelfCheck
         }
 
         var own = _host is null ? new WindowsPrivacyBackend() : null;
+        var colorMode = _host?.ColorMode ?? new WindowsColorMode();
         try
         {
             var privacy = _host?.PrivacyBackend ?? own!;
             foreach (var m in monitors.Where(m => !string.IsNullOrEmpty(m.GdiDevice)).DistinctBy(m => m.GdiDevice))
             {
-                results.AddRange(GammaTest(privacy, m));
+                // With HDR on, Windows ignores colour tables (they still read back as written): test what dims instead.
+                results.AddRange(colorMode.Read(m.GdiDevice!) is { HdrOn: true } mode ? SdrWhiteTest(colorMode, m, mode) : GammaTest(privacy, m));
             }
         }
         finally
@@ -661,6 +687,72 @@ internal sealed class SelfCheck
             var exact = restored is not null && restored.AsSpan().SequenceEqual(original);
             results.Add(new CheckResult("Dimming", area + ": restored exactly", exact ? CheckOutcome.Pass : CheckOutcome.Fail,
                 exact ? "The original colour table reads back unchanged." : "The colour table didn't read back exactly as before."));
+            window.Close();
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// With Windows HDR on: lowers the SDR content brightness for about two seconds, reads it back, looks at what screen
+    /// capture sees meanwhile (in HDR it usually gets darker too), and puts the exact value back.
+    /// </summary>
+    private static List<CheckResult> SdrWhiteTest(WindowsColorMode colorMode, MonitorScan monitor, DisplayColorMode mode)
+    {
+        var results = new List<CheckResult>();
+        var area = monitor.Name;
+        results.Add(new CheckResult("Dimming", area + ": HDR is on", CheckOutcome.Info,
+            "Windows ignores colour tables in HDR (writing one \"works\" and reads back, but the screen doesn't change), so the colour-table test is skipped."));
+        if (mode.SdrWhiteNits is not { } original)
+        {
+            results.Add(new CheckResult("Dimming", area + ": SDR content brightness", CheckOutcome.Unavailable, "Windows didn't report the SDR content brightness."));
+            return results;
+        }
+
+        var target = Math.Max(WindowsColorMode.MinSdrWhiteNits, (int)Math.Round(original * 0.6));
+        if (target >= original - 2)
+        {
+            results.Add(new CheckResult("Dimming", area + ": SDR content brightness", CheckOutcome.Info,
+                $"Already at {original} nits, Windows' lowest: Windows dimming can't go darker in HDR.",
+                "Raise \"SDR content brightness\" in Settings → Display → HDR, then dim from the phone."));
+            return results;
+        }
+
+        using var window = new Form
+        {
+            FormBorderStyle = FormBorderStyle.None,
+            BackColor = Color.Magenta,
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(monitor.Left + 40, monitor.Top + 40, 160, 120),
+            TopMost = true,
+            ShowInTaskbar = false,
+        };
+        window.Show();
+        Pump(300);
+        var center = new Point(window.Left + 80, window.Top + 60);
+        var before = Pixel(center);
+        try
+        {
+            var set = colorMode.SetSdrWhiteNits(monitor.GdiDevice!, target);
+            Pump(400);
+            var back = colorMode.Read(monitor.GdiDevice!)?.SdrWhiteNits;
+            var ok = set && back is { } b && Math.Abs(b - target) <= 2;
+            results.Add(new CheckResult("Dimming", area + ": SDR content brightness", ok ? CheckOutcome.Pass : CheckOutcome.Fail,
+                ok ? $"Lowered from {original} to {target} nits, read back as {back}." : $"Asked for {target} nits; Windows {(set ? "reports " + (back?.ToString(CultureInfo.InvariantCulture) ?? "nothing") : "refused it")}."));
+            var during = Pixel(center);
+            results.Add(new CheckResult("Dimming", area + ": capture while dimmed", CheckOutcome.Info, during == before
+                ? $"Screen capture still sees the test window as {before}."
+                : $"Screen capture sees the test window as {during} (was {before}): in HDR the stream gets darker too. " +
+                  "\"Clean SDR\" on the phone switches HDR off while it streams, so the stream stays normal."));
+        }
+        finally
+        {
+            colorMode.SetSdrWhiteNits(monitor.GdiDevice!, original);
+            Pump(300);
+            var restored = colorMode.Read(monitor.GdiDevice!)?.SdrWhiteNits;
+            var exact = restored is { } r && Math.Abs(r - original) <= 1;
+            results.Add(new CheckResult("Dimming", area + ": put back exactly", exact ? CheckOutcome.Pass : CheckOutcome.Fail,
+                exact ? $"SDR content brightness reads {restored} nits again." : $"SDR content brightness reads {restored?.ToString(CultureInfo.InvariantCulture) ?? "nothing"}, not {original} nits."));
             window.Close();
         }
 

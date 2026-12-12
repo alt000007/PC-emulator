@@ -114,6 +114,18 @@ public sealed class RemoteStateHub : IDisposable
         }
     }
 
+    /// <summary>Streaming phones that stream in SDR and asked for Windows HDR to be off meanwhile.</summary>
+    public int CleanSdrCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _subscriptions.Count(s => s.Options.Streaming && s.Options.CleanSdr);
+            }
+        }
+    }
+
     /// <summary>
     /// Starts a live connection for a phone. Take the snapshot after subscribing, so no change is missed.
     /// Dispose the subscription when the connection ends. <paramref name="options"/> says whether the phone is
@@ -235,7 +247,11 @@ public sealed class RemoteStateHub : IDisposable
 /// <summary>What a live connection is for: the Remote tab (default), or a stream's safety link.</summary>
 /// <param name="Streaming">The phone is streaming the PC (mouse, keyboard and controllers go through Sunshine).</param>
 /// <param name="Overlay">It shows its on-screen controller.</param>
-public readonly record struct LiveOptions(bool Streaming, bool Overlay);
+/// <param name="CleanSdr">
+/// It streams in SDR and asks for Windows HDR to be switched off meanwhile, so the picture isn't washed out
+/// (an HDR desktop sent as SDR looks grey and flat). PocketPC switches HDR back on when the stream ends.
+/// </param>
+public readonly record struct LiveOptions(bool Streaming, bool Overlay, bool CleanSdr = false);
 
 /// <summary>
 /// One phone's live connection. Changes are coalesced per section: if a slider moves ten times while the

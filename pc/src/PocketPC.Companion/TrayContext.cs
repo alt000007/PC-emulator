@@ -12,6 +12,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _startWithWindows;
     private readonly ToolStripMenuItem _privacy;
+    private readonly ToolStripMenuItem _darkerDimming;
     private readonly ToolStripMenuItem _privacyTest;
     private readonly ToolStripMenuItem _peek;
     private readonly ToolStripMenuItem _phoneInput;
@@ -43,6 +44,11 @@ internal sealed class TrayContext : ApplicationContext
         };
 
         _privacy = new ToolStripMenuItem("Privacy mode", null, (_, _) => TogglePrivacy());
+        _darkerDimming = new ToolStripMenuItem("Allow darker Windows dimming…", null, (_, _) => AllowDarkerDimming())
+        {
+            ToolTipText = "Windows only lets a colour table dim a screen about half way. This lifts that limit " +
+                "(GdiIcmGammaRange = 256 in the registry). Windows asks for permission, and it counts after a restart.",
+        };
         _privacyTest = new ToolStripMenuItem($"Test privacy mode ({PrivacyTestSeconds} s)", null, (_, _) => TestPrivacy());
 
         var menu = new ContextMenuStrip();
@@ -97,6 +103,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_privacy);
         menu.Items.Add(_privacyTest);
+        menu.Items.Add(_darkerDimming);
         var presets = new ToolStripMenuItem("Presets");
         presets.DropDownItems.Add("Away", null, (_, _) => ApplyPreset("away"));
         presets.DropDownItems.Add("Night", null, (_, _) => ApplyPreset("night"));
@@ -124,6 +131,12 @@ internal sealed class TrayContext : ApplicationContext
         {
             _startWithWindows.Checked = AutoStart.IsEnabled;
             _privacy.Checked = _host.Privacy.IsOn;
+            var range = WindowsGammaRange.Read();
+            _darkerDimming.Checked = range >= WindowsGammaRange.FullRange;
+            _darkerDimming.Text = range < WindowsGammaRange.FullRange || range is null
+                ? "Allow darker Windows dimming…"
+                : _host.GammaRange.RestartNeeded ? "Darker Windows dimming allowed (counts after a restart)" : "Darker Windows dimming allowed";
+            _darkerDimming.Enabled = range is null or < WindowsGammaRange.FullRange;
             _privacyTest.Enabled = !_host.Privacy.IsOn;
             var safety = _host.Safety.Settings;
             _phoneInput.Checked = _host.Safety.PhoneInputEffective;
@@ -381,6 +394,34 @@ internal sealed class TrayContext : ApplicationContext
     /// Off by default. On: PocketPC asks Windows to run it as administrator (a UAC prompt here at every start), so the
     /// touchpad also reaches administrator windows. The trade-off is explained before anything changes.
     /// </summary>
+    private void AllowDarkerDimming()
+    {
+        var answer = MessageBox.Show(
+            "Windows only lets a colour table dim a screen about half way; darker tables are refused without a word. " +
+            "PocketPC can lift that limit (the registry value GdiIcmGammaRange = 256, the same one f.lux uses), so the " +
+            "brightness slider goes down to 20 % on screens without DDC/CI.\n\n" +
+            "Windows asks for permission (administrator), and it counts after the next restart. Only colour-table dimming " +
+            "changes: with Windows HDR on, PocketPC uses Windows' SDR content brightness instead, which has no such limit.\n\n" +
+            "To undo it: run \"PocketPC.exe --default-dimming-limit\" as administrator (README \"Brightness\").\n\n" +
+            "Allow darker Windows dimming now?",
+            "Allow darker Windows dimming",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes)
+        {
+            return;
+        }
+
+        RunInBackground("Allow darker dimming", async () =>
+        {
+            var reply = await _host.Display.AllowDarkerDimmingAsync();
+            _ui.Post(_ => _tray.ShowBalloonTip(6000, "PocketPC", reply.Error is null
+                ? "Darker Windows dimming is allowed. It counts after you restart Windows."
+                : "Nothing changed: Windows' permission prompt was declined.", reply.Error is null ? ToolTipIcon.Info : ToolTipIcon.Warning), null);
+        });
+    }
+
     private void ToggleRunAsAdmin()
     {
         if (_host.Safety.Settings.RunAsAdmin)

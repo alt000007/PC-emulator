@@ -42,6 +42,11 @@ jobs:
           $s = $report.structSizes
           if ($s.DISPLAYCONFIG_PATH_INFO -ne 72 -or $s.DISPLAYCONFIG_MODE_INFO -ne 64 -or $s.DISPLAYCONFIG_SOURCE_DEVICE_NAME -ne 84 -or
               $s.DISPLAYCONFIG_TARGET_DEVICE_NAME -ne 420 -or $s.PHYSICAL_MONITOR -ne 264) { Write-Error 'Struct sizes differ from the Windows SDK'; exit 1 }
+          # Colour mode (HDR on/off, SDR content brightness): the same check for those structs.
+          $c = $report.colorStructSizes
+          if ($c.DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO -ne 32 -or $c.DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 -ne 36 -or
+              $c.DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE -ne 24 -or $c.DISPLAYCONFIG_SET_HDR_STATE -ne 24 -or
+              $c.DISPLAYCONFIG_SDR_WHITE_LEVEL -ne 24 -or $c.DISPLAYCONFIG_SET_SDR_WHITE_LEVEL -ne 28) { Write-Error 'Colour mode struct sizes differ from the Windows SDK'; exit 1 }
 
       # The brightness test (change, read back, put back) runs to the end on a machine without DDC/CI and says why
       # there's nothing to test, instead of crashing. On a real PC it tells "refused" from "ignored".

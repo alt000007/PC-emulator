@@ -33,6 +33,8 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly X509Certificate2 _certificate;
     private readonly WindowsDisplayBackend _displayBackend;
     private readonly WindowsPrivacyBackend _privacyBackend;
+    private readonly WindowsColorMode _colorMode;
+    private readonly WindowsGammaRange _gammaRange;
     private readonly GameSenseLighting _gameSense;
     private readonly WindowsLogitechLighting _logitech;
     private readonly WindowsSoundBackend _soundBackend;
@@ -93,11 +95,14 @@ internal sealed class CompanionHost : IAsyncDisposable
         _displayBackend = new WindowsDisplayBackend(LoggerFactory.CreateLogger<WindowsDisplayBackend>());
         _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
 
-        // Brightness: the monitor's own (DDC/CI), or Windows dimming through the same colour tables privacy mode uses.
-        // Safe mode or a crash puts any Windows dimming back instead of applying it again.
+        // Brightness: the monitor's own (DDC/CI), or Windows dimming: the same colour tables privacy mode uses with HDR
+        // off, Windows' SDR content brightness with HDR on (which ignores colour tables). Safe mode or a crash puts any
+        // Windows dimming back instead of applying it again; HDR switched off by an earlier run goes back on.
+        _colorMode = new WindowsColorMode(LoggerFactory.CreateLogger<WindowsColorMode>());
+        _gammaRange = new WindowsGammaRange(paths.GammaRangeChanged, LoggerFactory.CreateLogger<WindowsGammaRange>());
         Display = new DisplayController(
             _displayBackend, Remote, LoggerFactory.CreateLogger<DisplayController>(), gamma: _privacyBackend, settingsPath: paths.Display,
-            resetDimmingOnStart: restoreReason is not null);
+            resetDimmingOnStart: restoreReason is not null, colorMode: _colorMode, gammaRange: _gammaRange);
         _soundBackend = new WindowsSoundBackend(LoggerFactory.CreateLogger<WindowsSoundBackend>());
         _mediaBackend = new WindowsMediaBackend(LoggerFactory.CreateLogger<WindowsMediaBackend>());
         _sonar = new SonarClient(logger: LoggerFactory.CreateLogger<SonarClient>());
@@ -276,6 +281,12 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>The Windows side of privacy mode (gamma dimming), for the self-check.</summary>
     public WindowsPrivacyBackend PrivacyBackend => _privacyBackend;
 
+    /// <summary>Windows HDR and SDR content brightness per display.</summary>
+    public WindowsColorMode ColorMode => _colorMode;
+
+    /// <summary>Windows' limit on colour-table dimming (GdiIcmGammaRange).</summary>
+    public WindowsGammaRange GammaRange => _gammaRange;
+
     /// <summary>The monitors' DDC/CI, for the self-check's brightness test.</summary>
     public WindowsDisplayBackend DisplayBackend => _displayBackend;
 
@@ -429,7 +440,7 @@ internal sealed class CompanionHost : IAsyncDisposable
         _mediaBackend.Dispose();
         _soundBackend.Dispose();
         _sonar.Dispose();
-        Display.Dispose(); // puts Windows dimming back to 100 %, through the privacy backend's colour tables
+        Display.Dispose(); // HDR back on after a stream, Windows dimming back to 100 % (colour tables, SDR content brightness)
         _privacyBackend.Dispose();
         _displayBackend.Dispose();
         Remote.Dispose();

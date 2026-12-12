@@ -16,9 +16,10 @@ public enum BrightnessMethod
     Monitor,
 
     /// <summary>
-    /// Windows dimming: the graphics card's colour table (gamma ramp) scaled down. Works with any monitor, but only
-    /// makes the picture darker (never brighter than the monitor's own setting), only as far as Windows allows, and
-    /// the backlight stays as it is. Screen capture still sees the normal picture.
+    /// Windows dimming: with the display in SDR, the graphics card's colour table (gamma ramp) scaled down. Works with
+    /// any monitor, but only makes the picture darker (never brighter than the monitor's own setting), only as far as
+    /// Windows allows, and the backlight stays as it is. Screen capture still sees the normal picture.
+    /// With Windows HDR on (which ignores the colour table), Windows' own "SDR content brightness" instead.
     /// </summary>
     [JsonStringEnumMemberName("windows")]
     Windows,
@@ -40,7 +41,20 @@ public interface IGammaControl
     bool WriteGamma(string gdiDevice, ushort[] ramp);
 }
 
-/// <summary>Windows dimming on one monitor, as saved: the level and the colour table it scales.</summary>
+/// <summary>How Windows dimming changes a screen: depends on whether Windows HDR is on for it.</summary>
+public enum DimmingWay
+{
+    /// <summary>The graphics card's colour table (SDR). Applied after screen capture: the stream stays normal.</summary>
+    ColorTable,
+
+    /// <summary>Windows' "SDR content brightness" (HDR on). Screen capture of the HDR desktop may get darker too.</summary>
+    SdrWhite,
+}
+
+/// <summary>
+/// Windows dimming on one monitor, as saved: the level and what it scales (the colour table at 100 %, and Windows'
+/// SDR content brightness at 100 % when it was dimmed with HDR on), so both can be put back exactly.
+/// </summary>
 public sealed class SavedDimming
 {
     /// <summary>0 … 1 (1 = not dimmed).</summary>
@@ -48,12 +62,50 @@ public sealed class SavedDimming
 
     /// <summary>The colour table at 100 % (base64, <see cref="Privacy.GammaRamp.ToBase64"/>), so it can be put back exactly.</summary>
     public string? Base { get; set; }
+
+    /// <summary>
+    /// The level the colour table was last written at by PocketPC (null: PocketPC hasn't dimmed the table). A table
+    /// that doesn't match it was changed by something else (Night light, a colour tool) and is left alone.
+    /// </summary>
+    public double? TableLevel { get; set; }
+
+    /// <summary>Windows' SDR content brightness (nits) at 100 %, when this screen was dimmed with HDR on.</summary>
+    public int? SdrWhiteBase { get; set; }
+
+    /// <summary>The SDR content brightness PocketPC last set (null: not changed by PocketPC).</summary>
+    public int? SdrWhiteSet { get; set; }
+
+    /// <summary>Whether there's anything saved to put back.</summary>
+    public bool HasBase => Privacy.GammaRamp.FromBase64(Base) is not null || SdrWhiteBase is > 0;
+}
+
+/// <summary>An SDR content brightness to put back once HDR is on again.</summary>
+public sealed class PendingSdrWhite
+{
+    public string Gdi { get; set; } = "";
+
+    /// <summary>What to put back (nits).</summary>
+    public int Nits { get; set; }
+
+    /// <summary>What PocketPC had set (nits): only that is put back, not a value someone chose since.</summary>
+    public int Set { get; set; }
+}
+
+/// <summary>Windows HDR switched off by PocketPC on one screen, and who needs it off ("stream", "privacy").</summary>
+public sealed class HdrHold
+{
+    /// <summary>Windows' name for the display (<c>\\.\DISPLAYn</c>), to switch HDR back on even before a scan.</summary>
+    public string Gdi { get; set; } = "";
+
+    public List<string> Owners { get; set; } = [];
 }
 
 /// <summary>
 /// display.json: each monitor's brightness method, monitors found to ignore brightness over DDC/CI, the lowest
-/// Windows dimming Windows accepted, and the Windows dimming in use (with the colour table to put back). Written
-/// atomically; a broken file is kept as display.json.bad and the companion starts with defaults.
+/// Windows dimming Windows accepted, the Windows dimming in use (with the colour table and SDR content brightness to
+/// put back), what you said when asked whether dimming showed on the screen, and screens where PocketPC switched
+/// Windows HDR off (so it's switched back on even after a crash). Written atomically; a broken file is kept as
+/// display.json.bad and the companion starts with defaults.
 /// </summary>
 public sealed class DisplayStore
 {
@@ -89,9 +141,36 @@ public sealed class DisplayStore
 
             foreach (var (id, dimming) in data.Dimming)
             {
-                if (dimming is not null && Privacy.GammaRamp.FromBase64(dimming.Base) is not null && dimming.Level is >= 0 and < 1)
+                if (dimming is not null && dimming.HasBase && dimming.Level is >= 0 and < 1)
                 {
+                    // Files from before HDR-aware dimming: the table was written at the saved level.
+                    if (dimming.TableLevel is null && Privacy.GammaRamp.FromBase64(dimming.Base) is not null && dimming.SdrWhiteBase is null)
+                    {
+                        dimming.TableLevel = dimming.Level;
+                    }
+
                     Dimming[id] = dimming;
+                }
+            }
+
+            foreach (var (id, pending) in data.SdrWhiteRestore)
+            {
+                if (pending is { Gdi.Length: > 0, Nits: > 0 })
+                {
+                    SdrWhiteRestore[id] = pending;
+                }
+            }
+
+            foreach (var (key, worked) in data.DimmingSeen)
+            {
+                DimmingSeen[key] = worked;
+            }
+
+            foreach (var (id, hold) in data.HdrOff)
+            {
+                if (hold is { Gdi.Length: > 0 })
+                {
+                    HdrOff[id] = new HdrHold { Gdi = hold.Gdi, Owners = [.. hold.Owners.Where(o => !string.IsNullOrEmpty(o)).Distinct(StringComparer.Ordinal)] };
                 }
             }
         }
@@ -126,6 +205,24 @@ public sealed class DisplayStore
     /// <summary>Monitors dimmed through Windows right now (level below 1).</summary>
     public Dictionary<string, SavedDimming> Dimming { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Asked "did the screen get darker?": the answer per monitor and way (<see cref="SeenKey"/>). The PC can't see its
+    /// own screen, so for Windows dimming this is the only proof it shows.
+    /// </summary>
+    public Dictionary<string, bool> DimmingSeen { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Screens where PocketPC switched Windows HDR off, and for whom.</summary>
+    public Dictionary<string, HdrHold> HdrOff { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// An SDR content brightness PocketPC lowered and couldn't put back while HDR was off: put back the next time
+    /// HDR is on (if it's still what PocketPC set).
+    /// </summary>
+    public Dictionary<string, PendingSdrWhite> SdrWhiteRestore { get; } = new(StringComparer.Ordinal);
+
+    public static string SeenKey(string monitorId, DimmingWay way) =>
+        monitorId + "|" + (way == DimmingWay.SdrWhite ? "sdrWhite" : "colorTable");
+
     public BrightnessMethod ChoiceFor(string monitorId) =>
         Methods.TryGetValue(monitorId, out var method) ? method : BrightnessMethod.Auto;
 
@@ -143,7 +240,24 @@ public sealed class DisplayStore
                 Methods = new Dictionary<string, BrightnessMethod>(Methods, StringComparer.Ordinal),
                 IgnoresBrightness = [.. IgnoresBrightness.Order(StringComparer.Ordinal)],
                 WindowsFloor = new Dictionary<string, double>(WindowsFloor, StringComparer.Ordinal),
-                Dimming = Dimming.ToDictionary(d => d.Key, d => (SavedDimming?)new SavedDimming { Level = d.Value.Level, Base = d.Value.Base }, StringComparer.Ordinal),
+                Dimming = Dimming.ToDictionary(
+                    d => d.Key,
+                    d => (SavedDimming?)new SavedDimming
+                    {
+                        Level = d.Value.Level,
+                        Base = d.Value.Base,
+                        TableLevel = d.Value.TableLevel,
+                        SdrWhiteBase = d.Value.SdrWhiteBase,
+                        SdrWhiteSet = d.Value.SdrWhiteSet,
+                    },
+                    StringComparer.Ordinal),
+                SdrWhiteRestore = SdrWhiteRestore.ToDictionary(
+                    r => r.Key, r => (PendingSdrWhite?)new PendingSdrWhite { Gdi = r.Value.Gdi, Nits = r.Value.Nits, Set = r.Value.Set }, StringComparer.Ordinal),
+                DimmingSeen = new Dictionary<string, bool>(DimmingSeen, StringComparer.Ordinal),
+                HdrOff = HdrOff.ToDictionary(
+                    h => h.Key,
+                    h => (HdrHold?)new HdrHold { Gdi = h.Value.Gdi, Owners = [.. h.Value.Owners] },
+                    StringComparer.Ordinal),
             };
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             var temp = _path + ".tmp";
@@ -163,5 +277,11 @@ public sealed class DisplayStore
         public Dictionary<string, double> WindowsFloor { get; set; } = [];
 
         public Dictionary<string, SavedDimming?> Dimming { get; set; } = [];
+
+        public Dictionary<string, bool> DimmingSeen { get; set; } = [];
+
+        public Dictionary<string, HdrHold?> HdrOff { get; set; } = [];
+
+        public Dictionary<string, PendingSdrWhite?> SdrWhiteRestore { get; set; } = [];
     }
 }
