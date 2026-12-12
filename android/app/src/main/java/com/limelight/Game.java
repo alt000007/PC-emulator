@@ -118,7 +118,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // PocketPC: exit button, idle release, pausing for local input on the PC, on-screen controller safety
     private StreamSafety streamSafety;
-    private boolean gamepadDriverWarned;
+    /** PocketPC: this stream's app in the game controls' per-game memory. */
+    private String controlsAppKey;
     /** PocketPC: the phone's keyboard was opened because a text box on the PC got the focus. */
     private boolean keyboardOpenedForPc;
     /** PocketPC: whether the phone's keyboard is open, where Android can't say (before Android 11). */
@@ -231,10 +232,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         prefConfig = PreferenceConfiguration.readPreferences(this);
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
-        // PocketPC: the on-screen controller only appears when it was confirmed, the last stream that showed it
-        // ended normally, and the PC allowed it last time. Decided before the gamepad mask is built.
-        overlayDecision = StreamSafety.decideOverlay(this, getIntent().getStringExtra(EXTRA_PC_UUID));
-        prefConfig.onscreenController = StreamSafety.showsOverlay(overlayDecision);
+        // PocketPC: the game controls only appear by themselves when this game had them on (they were confirmed),
+        // the last stream that showed them ended normally, and the PC allowed them last time. Decided before the
+        // gamepad mask is built: Moonlight's on-screen controller (gamepad 1) is only there for the Gamepad layout.
+        controlsAppKey = StreamSafety.appKey(getIntent().getStringExtra(EXTRA_PC_UUID),
+                getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID),
+                getIntent().getStringExtra(EXTRA_APP_NAME));
+        overlayDecision = StreamSafety.decideOverlay(this, getIntent().getStringExtra(EXTRA_PC_UUID), controlsAppKey);
+        prefConfig.onscreenController = StreamSafety.startsWithGamepad(this, controlsAppKey, overlayDecision);
 
         // PocketPC: on mobile data a lighter stream, unless "Save mobile data" is off (Settings → PocketPC).
         if (com.pocketpc.app.Networks.saverActive(this)) {
@@ -535,11 +540,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
-            virtualController = new VirtualController(controllerHandler,
-                    (FrameLayout)streamView.getParent(),
-                    this);
-            virtualController.refreshLayout();
-            virtualController.show();
+            createGamepadController();
         }
 
         // PocketPC: always-visible exit button and everything that keeps the stream from holding the PC's input
@@ -550,12 +551,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
-            public boolean isOverlayShown() {
+            public boolean isGamepadShown() {
                 return virtualController != null;
             }
 
             @Override
-            public void hideOverlay() {
+            public void showGamepad() {
+                if (virtualController == null) {
+                    // Gamepad 1 joins the stream with the next controller packet (the mask includes it now).
+                    prefConfig.onscreenController = true;
+                    createGamepadController();
+                }
+            }
+
+            @Override
+            public void hideGamepad() {
                 if (virtualController != null) {
                     virtualController.hide();
                     virtualController.removeElements();
@@ -563,22 +573,35 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // Centre the on-screen controller's sticks and release its buttons for good, so nothing of it
                     // stays mixed into controller 0.
                     controllerHandler.reportOscState(0, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
-                    // Keys or mouse mode end with it (their keys and clicks are let go; the saved choice stays for
-                    // the next stream).
-                    controllerHandler.setOscMode(ControllerHandler.OSC_GAMEPAD);
+                    prefConfig.onscreenController = false;
                 }
             }
 
             @Override
-            public boolean isEditingLayout() {
+            public boolean isEditingGamepad() {
                 return virtualController != null &&
                         virtualController.getControllerMode() != VirtualController.ControllerMode.Active;
             }
 
             @Override
-            public void finishEditingLayout() {
+            public void editGamepad() {
+                if (virtualController != null) {
+                    virtualController.startConfiguration();
+                }
+            }
+
+            @Override
+            public void finishEditingGamepad() {
                 if (virtualController != null) {
                     virtualController.exitConfigurationMode();
+                }
+            }
+
+            @Override
+            public void setGamepadOpacity(int percent) {
+                prefConfig.oscOpacity = percent;
+                if (virtualController != null) {
+                    virtualController.setOpacity(percent);
                 }
             }
 
@@ -592,47 +615,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
-            public int getOverlayMode() {
-                return controllerHandler.getOscMode();
-            }
-
-            @Override
-            public void setOverlayMode(int mode) {
-                controllerHandler.setOscMode(mode);
-            }
-
-            @Override
-            public boolean isCameraDrag() {
-                return controllerHandler.isOscCameraDrag();
-            }
-
-            @Override
-            public void setCameraDrag(boolean on) {
-                controllerHandler.setOscCameraDrag(on);
-            }
-
-            @Override
-            public void onGamepadDriver(String state) {
-                // The PC has no virtual gamepad driver (ViGEmBus): the on-screen controller as a gamepad reaches
-                // nothing there. Say so once per stream and offer keys mode (games) or mouse mode (the desktop),
-                // which need no driver.
-                if ("missing".equals(state) && virtualController != null && !gamepadDriverWarned
-                        && controllerHandler.getOscMode() == ControllerHandler.OSC_GAMEPAD) {
-                    gamepadDriverWarned = true;
-                    new android.app.AlertDialog.Builder(Game.this)
-                            .setTitle(R.string.pocketpc_stream_no_gamepad_driver_title)
-                            .setMessage(R.string.pocketpc_stream_no_gamepad_driver)
-                            .setPositiveButton(R.string.pocketpc_stream_mode_keys, (d, w) -> streamSafety.setOverlayMode(StreamSafety.MODE_KEYS))
-                            .setNeutralButton(R.string.pocketpc_stream_mode_mouse, (d, w) -> streamSafety.setOverlayMode(StreamSafety.MODE_MOUSE))
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .show();
-                }
-            }
-
-            @Override
             public void toggleKeyboard() {
                 keyboardOpenedForPc = false; // the person's own choice: never closed for them
                 Game.this.toggleKeyboard();
+            }
+
+            @Override
+            public void openKeyboard() {
+                keyboardOpenedForPc = false; // a chat button: the person's own choice
+                showPhoneKeyboard();
             }
 
             @Override
@@ -652,23 +643,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     hidePhoneKeyboard();
                 }
             }
-        }, conn.getInputGuard(), getIntent().getStringExtra(EXTRA_PC_UUID), host, overlayDecision);
+        }, conn, getIntent().getStringExtra(EXTRA_PC_UUID), host, overlayDecision, controlsAppKey);
         streamSafety.attach((FrameLayout) streamView.getParent());
-        if (virtualController != null) {
-            // PocketPC: the on-screen controller is what it was last time (gamepad, keys or mouse).
-            controllerHandler.setOscCameraDrag(StreamSafety.savedCameraDrag(this));
-            controllerHandler.setOscMode(StreamSafety.savedOverlayMode(this));
-        }
-        // Keys mode's chat key (Guide = /) opens the phone's keyboard too.
-        controllerHandler.setOnOscChatKey(this::showPhoneKeyboard);
-        if (virtualController != null) {
-            virtualController.setOnModeChangedListener(new VirtualController.OnModeChangedListener() {
-                @Override
-                public void onModeChanged(VirtualController.ControllerMode mode) {
-                    streamSafety.onEditingLayout(mode != VirtualController.ControllerMode.Active);
-                }
-            });
-        }
 
         if (prefConfig.usbDriver) {
             // Start the USB driver
@@ -690,6 +666,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // The connection will be started when the surface gets created
         streamView.getHolder().addCallback(this);
+    }
+
+    /** PocketPC: Moonlight's Xbox-style on-screen controller (the Gamepad layout of the game controls). */
+    private void createGamepadController() {
+        virtualController = new VirtualController(controllerHandler,
+                (FrameLayout)streamView.getParent(),
+                this);
+        virtualController.refreshLayout();
+        virtualController.show();
+        virtualController.setOnModeChangedListener(new VirtualController.OnModeChangedListener() {
+            @Override
+            public void onModeChanged(VirtualController.ControllerMode mode) {
+                if (streamSafety != null) {
+                    streamSafety.onEditingLayout(mode != VirtualController.ControllerMode.Active);
+                }
+            }
+        });
     }
 
     private void setPreferredOrientationForCurrentDisplay() {
@@ -751,6 +744,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (virtualController != null) {
                     virtualController.hide();
                 }
+                if (streamSafety != null) {
+                    streamSafety.onPictureInPicture(true);
+                }
 
                 performanceOverlayView.setVisibility(View.GONE);
                 notificationOverlayView.setVisibility(View.GONE);
@@ -768,6 +764,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (virtualController != null) {
                     virtualController.show();
+                }
+                if (streamSafety != null) {
+                    streamSafety.onPictureInPicture(false);
                 }
 
                 if (prefConfig.enablePerfOverlay) {

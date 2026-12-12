@@ -130,6 +130,13 @@ public class VirtualController {
         }
     }
 
+    /** PocketPC: starts moving the buttons (from the 🎮 button's "Edit layout"); the corner button goes on to resizing. */
+    public void startConfiguration() {
+        if (currentMode == ControllerMode.Active) {
+            advanceMode();
+        }
+    }
+
     /** PocketPC: leaves layout editing (saving the layout), e.g. from the stream's exit menu. */
     public void exitConfigurationMode() {
         if (currentMode == ControllerMode.Active) {

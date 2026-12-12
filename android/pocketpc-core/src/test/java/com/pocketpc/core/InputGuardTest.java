@@ -246,8 +246,8 @@ class InputGuardTest {
     }
 
     @Test
-    void keys_mode_can_tell_a_key_was_let_go_during_a_pause_and_press_it_again() {
-        // The on-screen controller in keys mode holds W (stick up) and the left mouse button (RT).
+    void game_controls_can_tell_a_key_was_let_go_during_a_pause_and_press_it_again() {
+        // The game controls hold W (joystick up) and the left mouse button (Fire).
         assertTrue(guard.keyDown((short) 0x57, (byte) 0, (byte) 0));
         assertTrue(guard.mouseButtonDown(LEFT));
         assertTrue(guard.isKeyHeld((short) 0x57));

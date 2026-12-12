@@ -37,6 +37,7 @@ Each feature publishes one section. A feature the PC doesn't offer (yet) has **n
 | `access` | 8 | Away from home: Tailscale on the PC (connected or why not), its Tailscale address and key expiry, every address phones can use |
 | `input` | 11 | Phone control and the ways out: whether phones may send input, the on-screen controller, "your own input wins", the screens' auto-restore, safe mode, the emergency hotkey, changes waiting to be kept |
 | `textFocus` | 13 | `{"editable": bool}`: whether a text box has the keyboard focus on the PC, so a streaming phone can open its keyboard. Only looked at while a phone streams (about 3 times a second, UI Automation); `false` otherwise. Nothing else leaves the PC: not the window, the field or what's in it |
+| `foregroundApp` | 15 | `{"app": "robloxplayerbeta", "name": "Roblox"}`: the program in front on the PC (its process name in lower case without `.exe`, and its own file description), so a streaming phone can bring its game controls back for a game they were used with. Only looked at while a phone streams (about every 0.7 s); a new program is reported once it has stayed in front for two looks, and the Start menu, search, the touch keyboard, Task Manager and PocketPC itself never count. The section is gone while no phone streams. Never a window title, a document name or anything inside the program |
 
 ### Commands
 
@@ -545,9 +546,11 @@ The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only b
 | `bye` (just before the PC closes it) | `{"reason":"revoked" \| "remote_not_allowed" \| "shutting_down" \| "session_expired" \| "locked"}` |
 
 The stream screen opens its own live connection with `?stream=1` (and `&overlay=1` when the on-screen controller is
-shown), only to follow the `input` and `textFocus` sections. It opens the phone's keyboard when `textFocus.editable`
-changes to `true` (not from the snapshot, so reconnecting doesn't pop it up), and closes it again on `false` only if it
-opened it that way. That's how the PC knows a phone streams, and lets go of what it held when
+shown), only to follow the `input`, `textFocus` and `foregroundApp` sections. It opens the phone's keyboard when
+`textFocus.editable` changes to `true` (not from the snapshot, so reconnecting doesn't pop it up), and closes it again
+on `false` only if it opened it that way. When `foregroundApp.app` changes (the snapshot counts: the game may already
+be running), the game controls follow what was remembered for that program on the phone; a program with nothing
+remembered leaves them as they are. That's how the PC knows a phone streams, and lets go of what it held when
 the connection ends. It's logged as `remote.live (streaming)` or `remote.live (streaming, on-screen controller)`.
 
 - If nothing changed for 20 s, the PC sends a keep-alive comment line (`: ping`). The phone gives up after 65 s of
@@ -555,7 +558,7 @@ the connection ends. It's logged as `remote.live (streaming)` or `remote.live (s
 - If a section changes many times while the connection is busy (a slider being dragged), only the latest value is
   sent.
 - Sections are pushed when they change; the phone never asks again. (On the PC, `status` is measured only while a
-  phone has the Remote tab open, and `textFocus` only while one streams.)
+  phone has the Remote tab open, and `textFocus` and `foregroundApp` only while one streams.)
 
 ## Passkey and sessions
 

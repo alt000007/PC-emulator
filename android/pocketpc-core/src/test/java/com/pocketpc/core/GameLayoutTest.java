@@ -63,8 +63,9 @@ class GameLayoutTest {
                 float halfH = c.type == GameLayout.Type.LOOK ? c.height / 2 : c.size / 2;
                 assertTrue(c.x - halfW >= -0.001f && c.x + halfW <= 1.001f, preset.id + " " + c.face() + " off the side");
                 assertTrue(c.y - halfH >= -0.001f && c.y + halfH <= 1.001f, preset.id + " " + c.face() + " off the top or bottom");
-                // Exit, ⌨, 🎮, 🔒 and ☀ sit at the top, from the middle to the right.
-                boolean underToolbar = c.y - halfH < 0.12f && c.x + halfW > 0.30f && c.x - halfW < 0.80f;
+                // Exit, ⌨, 🎮, 🔒 and ☀ sit at the top, from the middle to the right (on a 16:9 phone almost to the
+                // edge).
+                boolean underToolbar = c.y - halfH < 0.12f && c.x + halfW > 0.30f;
                 assertFalse(underToolbar, preset.id + " " + c.face() + " covers the stream's buttons");
             }
         }

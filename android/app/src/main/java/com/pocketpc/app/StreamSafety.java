@@ -16,13 +16,18 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader;
+import com.limelight.nvstream.NvConnection;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.CompanionException;
+import com.pocketpc.core.ControlsMemory;
+import com.pocketpc.core.GameLayout;
+import com.pocketpc.core.GamePresets;
 import com.pocketpc.core.InputGuard;
 import com.pocketpc.core.InputPolicy;
 import com.pocketpc.core.KeepCountdown;
@@ -44,10 +49,12 @@ import java.util.List;
  * <li>an always-visible exit button (disconnect, turn the on-screen controller off, finish editing its layout, let go
  * of every key and button);</li>
  * <li>the idle watchdog: held input is released once nobody touches the phone for a few seconds;</li>
- * <li>pausing while the stream isn't on screen, while the controller layout is edited, and while someone uses the
+ * <li>pausing while the stream isn't on screen, while the controls' layout is edited, and while someone uses the
  * PC's own mouse or keyboard (the PC tells the phone over PocketPC's live connection);</li>
- * <li>the on-screen controller only appears when the PC allows it and the last stream that showed it ended normally;
- * a newly enabled controller must be kept within 15 seconds or it switches itself off.</li>
+ * <li>the game controls (the 🎮 button: tap to show or hide, hold for layouts; see README, "Game controls") only
+ * appear by themselves when the PC allows them and the last stream that showed them ended normally; controls turned on
+ * in Settings must be kept within 15 seconds or they switch themselves off. Whether they were on, and which layout,
+ * is remembered per game.</li>
  * </ul>
  * Game calls the {@code on…} hooks; everything runs on the main thread except the PC link.
  */
@@ -58,41 +65,35 @@ public final class StreamSafety {
         /** Ends the stream and closes the stream screen. */
         void disconnect();
 
-        /** Whether the on-screen controller is showing. */
-        boolean isOverlayShown();
+        /** Whether Moonlight's Xbox-style on-screen controller (the Gamepad layout) is showing. */
+        boolean isGamepadShown();
 
-        /** Hides the on-screen controller for the rest of this stream. */
-        void hideOverlay();
+        /** Shows the Xbox-style controller (as gamepad 1 on the PC; needs the PC's gamepad driver). */
+        void showGamepad();
 
-        /** Whether the on-screen controller's layout is being edited. */
-        boolean isEditingLayout();
+        /** Hides the Xbox-style controller, centring its sticks and letting go of its buttons. */
+        void hideGamepad();
 
-        /** Leaves layout editing (saving the layout). */
-        void finishEditingLayout();
+        /** Whether the Xbox-style controller's layout is being edited. */
+        boolean isEditingGamepad();
+
+        /** Starts moving and resizing the Xbox-style controller's buttons. */
+        void editGamepad();
+
+        /** Leaves the Xbox-style controller's layout editing (saving it). */
+        void finishEditingGamepad();
+
+        /** The Xbox-style controller's opacity, 0-100 (Moonlight's setting). */
+        void setGamepadOpacity(int percent);
 
         /** Cancels every touch the stream is tracking (so no finger-lift can be lost). */
         void cancelStreamTouches();
 
-        /**
-         * What the on-screen controller is right now: {@link #MODE_GAMEPAD}, {@link #MODE_MOUSE} (left stick =
-         * pointer, A = left click, B = right click) or {@link #MODE_KEYS} (W A S D, Space, mouse look...).
-         */
-        int getOverlayMode();
-
-        /** Switches what the on-screen controller is (and remembers it for the next stream). */
-        void setOverlayMode(int mode);
-
-        /** Keys mode: whether the right stick holds the right mouse button while it turns the camera. */
-        boolean isCameraDrag();
-
-        void setCameraDrag(boolean on);
-
-        /** The PC's gamepad driver state from its input section: "installed", "missing" or "unknown". */
-        default void onGamepadDriver(String state) {
-        }
-
         /** Opens or closes the phone's keyboard (typing goes to the PC). */
         void toggleKeyboard();
+
+        /** Opens the phone's keyboard if it isn't open (a chat button). */
+        void openKeyboard();
 
         /**
          * The PC says whether a text box has the keyboard focus there (a Windows text field: the browser's address
@@ -102,22 +103,28 @@ public final class StreamSafety {
         }
     }
 
-    /** The on-screen controller is a gamepad (games that support controllers; needs the PC's gamepad driver). */
-    public static final int MODE_GAMEPAD = 0;
-    /** The on-screen controller is a mouse (the desktop). */
-    public static final int MODE_MOUSE = 1;
-    /** The on-screen controller is a keyboard and mouse (W A S D: Roblox and other PC games, no driver needed). */
-    public static final int MODE_KEYS = 2;
-    /** What the on-screen controller was last time (one of the MODE_ values). */
-    public static final String PREF_OVERLAY_MODE = "pocketpc_osc_mode";
-    /** Keys mode: the right stick holds the right mouse button while it moves (default on). */
-    public static final String PREF_CAMERA_DRAG = "pocketpc_osc_camera_drag";
+    /**
+     * What the earlier on-screen controller was (0 gamepad, 1 mouse, 2 keys); read once to pick the matching layout
+     * (see {@link ControlsStore}).
+     */
+    static final String PREF_OVERLAY_MODE = "pocketpc_osc_mode";
+    /** The earlier keys mode's camera setting; only removed now. */
+    private static final String PREF_CAMERA_DRAG = "pocketpc_osc_camera_drag";
     /** Open the phone's keyboard when a text box on the PC gets the focus (default on). */
     public static final String PREF_AUTO_KEYBOARD = "pocketpc_auto_keyboard";
 
-    /** The person's on-screen controller setting (Moonlight's preference). */
-    public static final String PREF_OVERLAY = "checkbox_show_onscreen_controls";
-    /** Kept after turning it on (the 15-second confirmation). */
+    /**
+     * Whether the game controls are on (the Settings checkbox, kept in step with the 🎮 button; it applies to games
+     * with nothing remembered).
+     */
+    public static final String PREF_OVERLAY = "pocketpc_controls_on";
+    /**
+     * Moonlight's own on-screen controller setting. Moonlight adds a virtual gamepad to every stream while it's on, so
+     * it stays off: the gamepad is only there for the Gamepad layout (see {@link #startsWithGamepad}). Its old value
+     * becomes {@link #PREF_OVERLAY} once.
+     */
+    private static final String PREF_MOONLIGHT_OVERLAY = "checkbox_show_onscreen_controls";
+    /** Kept after turning them on (the 15-second confirmation), or turned on with the 🎮 button. */
     public static final String PREF_OVERLAY_CONFIRMED = "pocketpc_osc_confirmed";
     /** True while a stream that shows the on-screen controller runs; still true next time = it didn't end normally. */
     public static final String PREF_OVERLAY_STREAM_ACTIVE = "pocketpc_osc_stream_active";
@@ -126,16 +133,24 @@ public final class StreamSafety {
 
     /** The PC's live section saying whether a text box has the keyboard focus there: {"editable": true}. */
     static final String TEXT_FOCUS_SECTION = "textFocus";
+    /** The PC's live section naming the program in front: {"app": "robloxplayerbeta", "name": "Roblox"}. */
+    static final String FOREGROUND_SECTION = "foregroundApp";
+    /** Moonlight's opacity setting for the Xbox-style controller. */
+    private static final String PREF_GAMEPAD_OPACITY = "seekbar_osc_opacity";
     private static final long TICK_MS = 250;
     private static final long RECONNECT_MIN_MS = 2000;
     private static final long RECONNECT_MAX_MS = 30000;
 
     private final Activity activity;
     private final Host host;
+    private final NvConnection conn;
     private final InputGuard guard;
     private final String moonlightUuid;
     private final String streamHost;
     private final OverlaySafety.Decision decision;
+    /** The stream's app in the per-game memory. */
+    private final String appKey;
+    private final ControlsStore store;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override
@@ -148,8 +163,23 @@ public final class StreamSafety {
 
     private Button exitButton;
     private Button keyboardButton;
-    /** 🔒 Lock and ☀ brightness, just right of the keyboard button (see {@link #placeQuickRow()}). */
+    /** 🎮 controls, 🔒 Lock and ☀ brightness, just right of the keyboard button (see {@link #placeQuickRow()}). */
     private LinearLayout quickRow;
+    private Button controlsButton;
+    private Button lockButton;
+    private Button brightnessButton;
+    /** The keys-and-mouse game controls (the Gamepad layout is Moonlight's controller instead). */
+    private GameControlsOverlay controls;
+    private ControlsMenu controlsMenu;
+    /** The layout shown now (null when the controls are hidden). */
+    private String shownLayoutId;
+    /** The program in front on the PC in the per-game memory (null until the PC says). */
+    private String foregroundKey;
+    /** The PC's virtual gamepad driver: "installed", "missing" or "unknown" (not paired with PocketPC). */
+    private String gamepadDriver = "unknown";
+    private boolean gamepadDriverWarned;
+    /** Controls don't come back by themselves for the rest of this stream (the last one didn't end normally). */
+    private boolean autoShowSuppressed;
     private QuickControls quick;
     private FrameLayout root;
     private float density;
@@ -171,46 +201,91 @@ public final class StreamSafety {
     /** Wakes the link thread early (after an unlock). */
     private final Object linkWake = new Object();
 
+    /** The stream's app in the per-game memory (from the stream screen's intent extras). */
+    public static String appKey(String moonlightUuid, int appId, String appName) {
+        return ControlsMemory.streamAppKey(moonlightUuid, appId, appName);
+    }
+
     /**
-     * Decides, before the stream starts, whether the on-screen controller may appear (call before the gamepad mask and
-     * the controller are set up). Switches the person's setting off when the last stream with it didn't end normally,
-     * or when the PC said no last time.
+     * Decides, before the stream starts, whether the game controls may appear (call before the gamepad mask and
+     * Moonlight's controller are set up). They are wanted when this game had them on last time (or, for a game with
+     * nothing remembered, when they were on last time anywhere). The decision switches them off when the last stream
+     * with them didn't end normally (and then no game gets them back by itself), or when the PC said no last time.
      */
-    public static OverlaySafety.Decision decideOverlay(Context context, String moonlightUuid) {
+    public static OverlaySafety.Decision decideOverlay(Context context, String moonlightUuid, String appKey) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        boolean turnedOn = prefs.getBoolean(PREF_OVERLAY, false);
+        if (prefs.contains(PREF_MOONLIGHT_OVERLAY)) {
+            if (!prefs.contains(PREF_OVERLAY)) {
+                prefs.edit().putBoolean(PREF_OVERLAY, prefs.getBoolean(PREF_MOONLIGHT_OVERLAY, false)).commit();
+            }
+            prefs.edit().remove(PREF_MOONLIGHT_OVERLAY).commit(); // read again for the gamepad count: off from now on
+        }
+        ControlsStore store = new ControlsStore(context);
+        ControlsMemory.Choice remembered = store.remembered(appKey);
+        boolean turnedOn = remembered != null ? remembered.on : prefs.getBoolean(PREF_OVERLAY, false);
         boolean confirmed = prefs.getBoolean(PREF_OVERLAY_CONFIRMED, false);
         boolean lastClean = !prefs.getBoolean(PREF_OVERLAY_STREAM_ACTIVE, false);
         OverlaySafety.Decision decision = OverlaySafety.decide(turnedOn, confirmed, lastClean, cachedPolicy(prefs, moonlightUuid));
 
         SharedPreferences.Editor editor = prefs.edit();
         editor.putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false);
-        if (!turnedOn || OverlaySafety.turnsSettingOff(decision)) {
-            // Off now: turning it on again (in Settings) asks for confirmation again.
+        if (OverlaySafety.turnsSettingOff(decision)) {
+            // Off for safety: turning them on again in Settings asks for confirmation again.
             editor.putBoolean(PREF_OVERLAY, false).putBoolean(PREF_OVERLAY_CONFIRMED, false);
+        } else if (!turnedOn) {
+            editor.putBoolean(PREF_OVERLAY, false); // the Settings checkbox shows what the button did
         }
         editor.commit();
-        LimeLog.info("PocketPC: on-screen controller decision: " + decision);
+        if (decision == OverlaySafety.Decision.OFF_UNCLEAN_EXIT) {
+            store.turnAllOff(); // nothing comes back on by itself; the 🎮 button still works
+        }
+        LimeLog.info("PocketPC: game controls decision: " + decision + (remembered != null ? " (remembered for this game)" : ""));
         return decision;
     }
 
-    /** Settings: turning the on-screen controller on (again) means it must be confirmed in the next stream. */
+    /** The layout this stream starts with: the one remembered for its game, else the one used last. */
+    public static String startLayout(Context context, String appKey) {
+        ControlsStore store = new ControlsStore(context);
+        ControlsMemory.Choice remembered = store.remembered(appKey);
+        if (remembered != null && store.exists(remembered.layoutId)) {
+            return remembered.layoutId;
+        }
+        return store.currentId();
+    }
+
+    /** Whether a stream with this decision starts with Moonlight's Xbox-style controller (the Gamepad layout). */
+    public static boolean startsWithGamepad(Context context, String appKey, OverlaySafety.Decision decision) {
+        if (!showsOverlay(decision)) {
+            return false;
+        }
+        GameLayout layout = new ControlsStore(context).getOrDefault(startLayout(context, appKey));
+        return layout.gamepad;
+    }
+
+    /**
+     * Settings: the checkbox (kept in step with the 🎮 button) changed. Turned on there, the controls must be
+     * confirmed in the next stream; and it becomes the setting for every game (what was remembered per game is
+     * forgotten).
+     */
     public static void onOverlaySettingChanged(Context context, boolean nowOn) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
                 .putBoolean(PREF_OVERLAY_CONFIRMED, false)
                 .apply();
-        LimeLog.info("PocketPC: on-screen controller setting changed to " + nowOn + "; it will be confirmed in the next stream");
+        new ControlsStore(context).forgetGames();
+        LimeLog.info("PocketPC: game controls setting changed to " + nowOn + "; it will be confirmed in the next stream");
     }
 
     /**
-     * The Remote tab's "Reset settings" (and the way out when the PC can't be reached): the on-screen controller off
-     * and unconfirmed, its layout back to the default, and the PCs' input rules learned so far forgotten (they are
-     * learned again at the next connection). Pairing is kept.
+     * The Remote tab's "Reset settings" (and the way out when the PC can't be reached): the game controls off and
+     * unconfirmed, every game forgotten, the ready-made layouts and Moonlight's controller layout back to the
+     * defaults, and the PCs' input rules learned so far forgotten (they are learned again at the next connection).
+     * Pairing and the person's own layouts are kept.
      */
     public static void resetInputSettings(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         SharedPreferences.Editor editor = prefs.edit()
                 .putBoolean(PREF_OVERLAY, false)
+                .remove(PREF_MOONLIGHT_OVERLAY)
                 .putBoolean(PREF_OVERLAY_CONFIRMED, false)
                 .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false)
                 .remove(PREF_OVERLAY_MODE)
@@ -225,7 +300,8 @@ public final class StreamSafety {
         editor.commit();
         context.getSharedPreferences(VirtualControllerConfigurationLoader.OSC_PREFERENCE, Context.MODE_PRIVATE)
                 .edit().clear().commit();
-        LimeLog.info("PocketPC: input and on-screen controller settings reset");
+        ControlsStore.resetAll(context);
+        LimeLog.info("PocketPC: input and game controls settings reset");
     }
 
     /** "Reset everything": also every stream setting back to the app's defaults. Pairing is kept. */
@@ -240,15 +316,21 @@ public final class StreamSafety {
         return decision == OverlaySafety.Decision.SHOW || decision == OverlaySafety.Decision.SHOW_AND_CONFIRM;
     }
 
-    public StreamSafety(Activity activity, Host host, InputGuard guard, String moonlightUuid, String streamHost,
-                        OverlaySafety.Decision decision) {
+    public StreamSafety(Activity activity, Host host, NvConnection conn, String moonlightUuid, String streamHost,
+                        OverlaySafety.Decision decision, String appKey) {
         this.activity = activity;
         this.host = host;
-        this.guard = guard;
+        this.conn = conn;
+        this.guard = conn.getInputGuard();
         this.moonlightUuid = moonlightUuid;
         this.streamHost = streamHost;
         this.decision = decision;
-        guard.setIdleReleaseControllers(showsOverlay(decision));
+        this.appKey = appKey;
+        this.store = new ControlsStore(activity);
+        this.autoShowSuppressed = decision == OverlaySafety.Decision.OFF_UNCLEAN_EXIT;
+        // What the PC allowed last time, until it says again (the 🎮 button checks it).
+        this.policy = cachedPolicy(PreferenceManager.getDefaultSharedPreferences(activity), moonlightUuid);
+        guard.setIdleReleaseControllers(host.isGamepadShown());
     }
 
     /** Adds the exit button and the status line on top of everything else on the stream screen. */
@@ -312,8 +394,9 @@ public final class StreamSafety {
         keyboardButton.setElevation(64 * density);
         root.addView(keyboardButton, keyboardParams);
 
-        // Beside the keyboard: lock the PC in one tap, and the PC screens' brightness. They need PocketPC on the PC,
-        // so they appear once the stream's PC turns out to be paired with it (startLink).
+        // Beside the keyboard: the game controls (always: their keys go over the stream), then lock the PC in one tap
+        // and the PC screens' brightness. Those two need PocketPC on the PC, so they appear once the stream's PC turns
+        // out to be paired with it (startLink).
         quick = new QuickControls(activity, new QuickControls.Link() {
             @Override
             public CompanionClient client() {
@@ -339,12 +422,24 @@ public final class StreamSafety {
         });
         quickRow = new LinearLayout(activity);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button lockButton = quickPill(R.string.pocketpc_quick_lock_icon, R.string.pocketpc_quick_lock_description);
+        controlsButton = quickPill(R.string.pocketpc_quick_controls_icon, R.string.pocketpc_quick_controls_description);
+        controlsButton.setOnClickListener(v -> toggleControls());
+        controlsButton.setOnLongClickListener(v -> {
+            showControlsMenu(v);
+            return true;
+        });
+        lockButton = quickPill(R.string.pocketpc_quick_lock_icon, R.string.pocketpc_quick_lock_description);
         lockButton.setOnClickListener(v -> quick.lock(v));
-        Button brightnessButton = quickPill(R.string.pocketpc_quick_brightness_icon, R.string.pocketpc_quick_brightness_description);
+        lockButton.setVisibility(View.GONE);
+        brightnessButton = quickPill(R.string.pocketpc_quick_brightness_icon, R.string.pocketpc_quick_brightness_description);
         brightnessButton.setOnClickListener(v -> quick.showBrightness());
-        quickRow.addView(lockButton, new LinearLayout.LayoutParams(
+        brightnessButton.setVisibility(View.GONE);
+        quickRow.addView(controlsButton, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams lockParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lockParams.leftMargin = (int) (6 * density);
+        quickRow.addView(lockButton, lockParams);
         LinearLayout.LayoutParams brightnessParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         brightnessParams.leftMargin = (int) (6 * density);
@@ -355,7 +450,6 @@ public final class StreamSafety {
         quickParams.topMargin = (int) (6 * density);
         quickRow.setTranslationZ(64 * density);
         quickRow.setElevation(64 * density);
-        quickRow.setVisibility(View.GONE);
         root.addView(quickRow, quickParams);
         View.OnLayoutChangeListener place = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> placeQuickRow();
         root.addOnLayoutChangeListener(place);
@@ -384,6 +478,37 @@ public final class StreamSafety {
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         bannerParams.topMargin = (int) (44 * density);
         root.addView(banner, bannerParams);
+
+        // The game controls (keys and mouse), under the buttons above.
+        controls = new GameControlsOverlay(activity, root, conn, new GameControlsOverlay.Listener() {
+            @Override
+            public void onEditingChanged(boolean editing) {
+                onEditingLayout(editing);
+            }
+
+            @Override
+            public void onLayoutEdited(GameLayout layout) {
+                store.save(layout);
+                rememberShown(layout.id);
+            }
+
+            @Override
+            public void openKeyboard() {
+                host.openKeyboard();
+            }
+        });
+        controlsMenu = new ControlsMenu(activity, store, new MenuActions());
+        if (showsOverlay(decision)) {
+            String id = startLayout(activity, appKey);
+            GameLayout layout = store.getOrDefault(id);
+            if (layout.gamepad) {
+                shownLayoutId = host.isGamepadShown() ? layout.id : null; // Game showed it (the gamepad mask needs it)
+            } else {
+                controls.show(layout);
+                shownLayoutId = layout.id;
+            }
+        }
+        updateControlsButton();
     }
 
     /** A small round button like the exit and keyboard ones, for the quick controls. */
@@ -409,8 +534,9 @@ public final class StreamSafety {
     }
 
     /**
-     * 🔒 and ☀ go just right of the keyboard button. Where that would cover the on-screen controller's top-right
-     * buttons (its default layout) or run off the screen, they go just left of the exit button instead.
+     * 🎮, 🔒 and ☀ go just right of the keyboard button. Where that would cover the Xbox-style controller's top-right
+     * buttons (its default layout) or run off the screen, they go just left of the exit button instead. (The ready-made
+     * layouts keep that strip free; the buttons are above the controls anyway.)
      */
     private void placeQuickRow() {
         if (quickRow == null || root == null || quickRow.getVisibility() != View.VISIBLE) {
@@ -425,7 +551,7 @@ public final class StreamSafety {
         float gap = 6 * density;
         float right = keyboardButton.getX() + keyboardButton.getWidth() + gap;
         float limit = width;
-        if (host.isOverlayShown()) {
+        if (host.isGamepadShown()) {
             limit = Math.min(limit, controllerTopRightLeft(width, height));
         }
         float x = right + rowWidth + gap <= limit ? right : exitButton.getX() - gap - rowWidth;
@@ -438,7 +564,7 @@ public final class StreamSafety {
         return unit * 96 + (width - height * 16f / 9f);
     }
 
-    /** The stream is up: start the watchdog and the PC link, and ask about a newly enabled controller. */
+    /** The stream is up: start the watchdog and the PC link, and ask about newly enabled controls. */
     public void onStreamStarted() {
         if (started) {
             return;
@@ -446,7 +572,7 @@ public final class StreamSafety {
         started = true;
         dataMeter = new Networks.Meter();
         main.post(tick);
-        if (showsOverlay(decision)) {
+        if (isOverlayShown()) {
             PreferenceManager.getDefaultSharedPreferences(activity).edit()
                     .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, true).commit();
         }
@@ -454,7 +580,9 @@ public final class StreamSafety {
 
         switch (decision) {
             case SHOW_AND_CONFIRM:
-                askToKeepOverlay();
+                if (isOverlayShown()) {
+                    askToKeepOverlay();
+                }
                 break;
             case OFF_UNCLEAN_EXIT:
                 tell(R.string.pocketpc_overlay_off_title, activity.getString(R.string.pocketpc_overlay_off_unclean));
@@ -483,6 +611,9 @@ public final class StreamSafety {
         if (quick != null) {
             quick.dismiss();
         }
+        if (controls != null) {
+            controls.hide(); // lets go of what they hold; the remembered choice stays for next time
+        }
         guard.releaseAll("stream ended");
         PreferenceManager.getDefaultSharedPreferences(activity).edit()
                 .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false).commit();
@@ -491,11 +622,21 @@ public final class StreamSafety {
 
     /** The stream screen came to the front or left it (another app, screen off, notification shade, dialog). */
     public void onForeground(boolean foreground) {
+        if (!foreground && controls != null) {
+            controls.releaseAll(); // fingers on the controls are forgotten too: nothing comes back when it returns
+        }
         guard.setPaused(InputGuard.PAUSE_BACKGROUND, !foreground);
         updateBanner();
     }
 
-    /** Entering or leaving the on-screen controller's layout editing. */
+    /** Picture-in-picture: no controls on the little window. */
+    public void onPictureInPicture(boolean inPip) {
+        if (controls != null) {
+            controls.setHiddenForPip(inPip);
+        }
+    }
+
+    /** Entering or leaving the game controls' (or the Xbox-style controller's) layout editing. */
     public void onEditingLayout(boolean editing) {
         if (editing) {
             // The stream ignores touches while the layout is edited: cancel the ones in progress first, so a held
@@ -506,14 +647,13 @@ public final class StreamSafety {
         updateBanner();
     }
 
-    /** The on-screen controller was hidden for the rest of the stream. */
-    public void onOverlayHidden() {
-        guard.setIdleReleaseControllers(false);
-        guard.releaseAll("on-screen controller off");
-        PreferenceManager.getDefaultSharedPreferences(activity).edit()
-                .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false).commit();
-        restartLink();
-        placeQuickRow(); // the controller's buttons are gone: room right of the keyboard again
+    /** Whether game controls of any kind are showing (keys and mouse, or the Xbox-style controller). */
+    public boolean isOverlayShown() {
+        return (controls != null && controls.isShown()) || host.isGamepadShown();
+    }
+
+    private boolean isEditingControls() {
+        return (controls != null && controls.isEditing()) || host.isEditingGamepad();
     }
 
     /** Every input event the stream screen receives (touch, key, controller). */
@@ -533,28 +673,15 @@ public final class StreamSafety {
         final List<Runnable> actions = new ArrayList<>();
         labels.add(activity.getString(R.string.pocketpc_stream_disconnect));
         actions.add(host::disconnect);
-        if (host.isEditingLayout()) {
+        if (isEditingControls()) {
             labels.add(activity.getString(R.string.pocketpc_stream_finish_layout));
-            actions.add(() -> {
-                host.finishEditingLayout();
-                onEditingLayout(false);
-            });
+            actions.add(this::finishEditing);
         }
-        if (host.isOverlayShown()) {
-            // A gamepad only reaches games that support one (and needs the PC's gamepad driver); keys mode is a
-            // keyboard and mouse for PC games; mouse mode is for the desktop.
-            labels.add(activity.getString(R.string.pocketpc_stream_overlay_mode, modeName(host.getOverlayMode())));
-            actions.add(this::chooseOverlayMode);
-            if (host.getOverlayMode() == MODE_KEYS) {
-                final boolean drag = host.isCameraDrag();
-                labels.add(activity.getString(drag ? R.string.pocketpc_stream_camera_drag_on : R.string.pocketpc_stream_camera_drag_off));
-                actions.add(() -> {
-                    host.setCameraDrag(!drag);
-                    PreferenceManager.getDefaultSharedPreferences(activity).edit().putBoolean(PREF_CAMERA_DRAG, !drag).apply();
-                });
-            }
+        if (isOverlayShown()) {
+            labels.add(activity.getString(R.string.pocketpc_stream_controls_layout, layoutName(shownLayoutId)));
+            actions.add(() -> controlsMenu.chooseLayout());
             labels.add(activity.getString(R.string.pocketpc_stream_overlay_off));
-            actions.add(() -> turnOverlayOff(null));
+            actions.add(() -> turnControlsOff(true));
         }
         final boolean autoKeyboard = isAutoKeyboard(activity);
         labels.add(activity.getString(autoKeyboard ? R.string.pocketpc_stream_auto_keyboard_on : R.string.pocketpc_stream_auto_keyboard_off));
@@ -567,6 +694,9 @@ public final class StreamSafety {
         labels.add(activity.getString(R.string.pocketpc_stream_release_all));
         actions.add(() -> {
             host.cancelStreamTouches();
+            if (controls != null) {
+                controls.releaseAll();
+            }
             guard.releaseAll("released from the exit menu");
         });
 
@@ -577,81 +707,187 @@ public final class StreamSafety {
                 .show();
     }
 
-    /** Gamepad, keyboard and mouse, or mouse: switches at once and is remembered for the next stream. */
-    public void chooseOverlayMode() {
-        final int current = host.getOverlayMode();
-        final int[] modes = {MODE_KEYS, MODE_GAMEPAD, MODE_MOUSE};
-        String[] items = new String[modes.length];
-        int checked = 0;
-        for (int i = 0; i < modes.length; i++) {
-            items[i] = modeDescription(modes[i]);
-            if (modes[i] == current) {
-                checked = i;
-            }
-        }
-        new AlertDialog.Builder(activity)
-                .setTitle(R.string.pocketpc_stream_overlay_mode_title)
-                .setSingleChoiceItems(items, checked, (dialog, which) -> {
-                    dialog.dismiss();
-                    setOverlayMode(modes[which]);
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-    }
-
-    /** Switches the controller's mode, letting go of everything the old mode held, and remembers it. */
-    public void setOverlayMode(int mode) {
-        if (mode == host.getOverlayMode()) {
-            return;
-        }
-        host.cancelStreamTouches();
-        guard.releaseAll("controller to " + modeName(mode));
-        host.setOverlayMode(mode);
-        PreferenceManager.getDefaultSharedPreferences(activity).edit().putInt(PREF_OVERLAY_MODE, mode).apply();
-    }
-
-    /** The controller's mode from last time (gamepad if never chosen). */
-    public static int savedOverlayMode(Context context) {
-        int mode = PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_OVERLAY_MODE, MODE_GAMEPAD);
-        return mode == MODE_MOUSE || mode == MODE_KEYS ? mode : MODE_GAMEPAD;
-    }
-
-    public static boolean savedCameraDrag(Context context) {
-        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_CAMERA_DRAG, true);
-    }
-
     public static boolean isAutoKeyboard(Context context) {
         return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_AUTO_KEYBOARD, true);
     }
 
-    private String modeName(int mode) {
-        switch (mode) {
-            case MODE_KEYS:
-                return activity.getString(R.string.pocketpc_stream_mode_keys);
-            case MODE_MOUSE:
-                return activity.getString(R.string.pocketpc_stream_mode_mouse);
-            default:
-                return activity.getString(R.string.pocketpc_stream_mode_gamepad);
+    // ---- Game controls: the 🎮 button ----
+
+    /** Tap on 🎮: the controls appear or disappear at once (and that is remembered for this game). */
+    private void toggleControls() {
+        if (isEditingControls()) {
+            finishEditing();
+            return;
+        }
+        if (isOverlayShown()) {
+            turnControlsOff(true);
+        } else {
+            turnControlsOn(currentLayoutId(), true);
         }
     }
 
-    private String modeDescription(int mode) {
-        switch (mode) {
-            case MODE_KEYS:
-                return activity.getString(R.string.pocketpc_stream_mode_keys_description);
-            case MODE_MOUSE:
-                return activity.getString(R.string.pocketpc_stream_mode_mouse_description);
-            default:
-                return activity.getString(R.string.pocketpc_stream_mode_gamepad_description);
+    /** Hold on 🎮: switch layout, edit it, opacity, manage layouts. */
+    private void showControlsMenu(View anchor) {
+        final boolean shown = isOverlayShown();
+        PopupMenu menu = new PopupMenu(activity, anchor);
+        menu.getMenu().add(0, 1, 0, shown ? R.string.pocketpc_controls_menu_hide : R.string.pocketpc_controls_menu_show);
+        menu.getMenu().add(0, 2, 1, activity.getString(R.string.pocketpc_controls_menu_layout, layoutName(currentLayoutId())));
+        menu.getMenu().add(0, 3, 2, R.string.pocketpc_controls_menu_edit);
+        menu.getMenu().add(0, 4, 3, R.string.pocketpc_controls_menu_opacity);
+        menu.getMenu().add(0, 5, 4, R.string.pocketpc_controls_menu_manage);
+        menu.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1:
+                    toggleControls();
+                    return true;
+                case 2:
+                    controlsMenu.chooseLayout();
+                    return true;
+                case 3:
+                    editControls();
+                    return true;
+                case 4:
+                    controlsMenu.askOpacity();
+                    return true;
+                case 5:
+                    controlsMenu.manage();
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        menu.show();
+    }
+
+    /** The layout shown now, or the one that would be shown. */
+    private String currentLayoutId() {
+        if (shownLayoutId != null && store.exists(shownLayoutId)) {
+            return shownLayoutId;
+        }
+        ControlsMemory.Choice choice = foregroundKey != null ? store.remembered(foregroundKey) : null;
+        if (choice == null) {
+            choice = store.remembered(appKey);
+        }
+        if (choice != null && store.exists(choice.layoutId)) {
+            return choice.layoutId;
+        }
+        return store.currentId();
+    }
+
+    private String layoutName(String id) {
+        GameLayout layout = store.getOrDefault(id);
+        return layout.name;
+    }
+
+    /**
+     * Shows the controls with this layout (switching from whatever was shown). {@code byPerson}: from the 🎮 button or
+     * its menu, which counts as keeping them (no 15-second question) and is remembered for this game.
+     *
+     * @return whether they are showing now
+     */
+    private boolean turnControlsOn(String layoutId, boolean byPerson) {
+        if (!policy.overlayAllowed || !policy.phoneInput) {
+            if (byPerson) {
+                tell(R.string.pocketpc_overlay_off_title, policy.notice != null ? policy.notice
+                        : activity.getString(R.string.pocketpc_controls_blocked_by_pc));
+            }
+            return false;
+        }
+        GameLayout layout = store.getOrDefault(layoutId);
+        if (layout.gamepad && "missing".equals(gamepadDriver)) {
+            if (byPerson) {
+                showGamepadDriverHelp(false);
+            }
+            return false;
+        }
+        if (isEditingControls()) {
+            finishEditing();
+        }
+        host.cancelStreamTouches();
+        if (layout.gamepad) {
+            if (controls.isShown()) {
+                controls.hide();
+            }
+            if (!host.isGamepadShown()) {
+                host.showGamepad();
+            }
+        } else {
+            if (host.isGamepadShown()) {
+                host.hideGamepad();
+            }
+            controls.show(layout);
+        }
+        guard.releaseAll("controls: " + layout.id);
+        guard.setIdleReleaseControllers(layout.gamepad);
+        boolean wasShown = shownLayoutId != null;
+        shownLayoutId = layout.id;
+        SharedPreferences.Editor editor = PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                .putBoolean(PREF_OVERLAY, true)
+                .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, started);
+        if (byPerson) {
+            editor.putBoolean(PREF_OVERLAY_CONFIRMED, true);
+            dismissKeepDialog(); // tapping 🎮 is keeping them
+            rememberShown(layout.id);
+        }
+        editor.commit();
+        if (!wasShown) {
+            restartLink(); // the PC notes that controls are on (for a crash on the phone's side)
+        }
+        updateControlsButton();
+        placeQuickRow();
+        if (layout.gamepad && "unknown".equals(gamepadDriver) && byPerson && linkPc == null) {
+            android.widget.Toast.makeText(activity, R.string.pocketpc_controls_gamepad_unknown, android.widget.Toast.LENGTH_LONG).show();
+        }
+        return true;
+    }
+
+    /** The person hid the controls (🎮 or the exit menu); remembered for this game. */
+    private void turnControlsOff(boolean byPerson) {
+        hideControls();
+        PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                .putBoolean(PREF_OVERLAY, false)
+                .commit();
+        if (byPerson) {
+            dismissKeepDialog();
+            String layoutId = lastLayoutId;
+            store.remember(appKey, false, layoutId);
+            store.remember(foregroundKey, false, layoutId);
         }
     }
 
+    /** The layout shown before the controls were hidden (remembered with "off", so they come back the same). */
+    private String lastLayoutId;
+
+    private void hideControls() {
+        if (isEditingControls()) {
+            finishEditing();
+        }
+        boolean wasShown = isOverlayShown();
+        if (shownLayoutId != null) {
+            lastLayoutId = shownLayoutId;
+        }
+        host.cancelStreamTouches();
+        if (controls != null && controls.isShown()) {
+            controls.hide();
+        }
+        if (host.isGamepadShown()) {
+            host.hideGamepad();
+        }
+        shownLayoutId = null;
+        guard.setIdleReleaseControllers(false);
+        guard.releaseAll("controls off");
+        PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, false).commit();
+        if (wasShown) {
+            restartLink();
+        }
+        updateControlsButton();
+        placeQuickRow(); // the controller's buttons are gone: room right of the keyboard again
+    }
+
+    /** Turned off for safety (the PC said no, or turned-on controls weren't kept): confirm again next time. */
     private void turnOverlayOff(String why) {
-        if (host.isOverlayShown()) {
-            host.cancelStreamTouches();
-            host.hideOverlay();
-            onOverlayHidden();
-        }
+        hideControls();
         PreferenceManager.getDefaultSharedPreferences(activity).edit()
                 .putBoolean(PREF_OVERLAY, false)
                 .putBoolean(PREF_OVERLAY_CONFIRMED, false)
@@ -659,6 +895,180 @@ public final class StreamSafety {
         dismissKeepDialog();
         if (why != null) {
             tell(R.string.pocketpc_overlay_off_title, why);
+        }
+    }
+
+    /** This game (the stream's app, and the program in front on the PC) has the controls on with this layout. */
+    private void rememberShown(String layoutId) {
+        store.setCurrent(layoutId);
+        store.remember(appKey, true, layoutId);
+        store.remember(foregroundKey, true, layoutId);
+    }
+
+    private void editControls() {
+        if (!isOverlayShown() && !turnControlsOn(currentLayoutId(), true)) {
+            return;
+        }
+        if (host.isGamepadShown()) {
+            host.editGamepad();
+        } else {
+            controls.startEditing();
+        }
+    }
+
+    private void finishEditing() {
+        if (controls != null && controls.isEditing()) {
+            controls.finishEditing(true);
+        }
+        if (host.isEditingGamepad()) {
+            host.finishEditingGamepad();
+            onEditingLayout(false);
+        }
+    }
+
+    /** 🎮 looks pressed while the controls show. */
+    private void updateControlsButton() {
+        if (controlsButton == null) {
+            return;
+        }
+        GradientDrawable pill = new GradientDrawable();
+        boolean on = isOverlayShown();
+        pill.setColor(on ? 0xCC1E5A78 : 0x99000000);
+        pill.setCornerRadius(16 * density);
+        pill.setStroke((int) density, on ? 0xFF4FC3F7 : 0x66FFFFFF);
+        controlsButton.setBackground(pill);
+    }
+
+    /**
+     * The program in front on the PC changed (a game started, the person switched windows). If the controls were
+     * remembered for it, they come back (or go away) with its layout; for a program with nothing remembered they stay
+     * as they are.
+     */
+    private void onForegroundApp(String process) {
+        String key = process == null || process.isEmpty() ? null : ControlsMemory.foregroundKey(moonlightUuid, process);
+        if (key == null || key.equals(foregroundKey)) {
+            return;
+        }
+        foregroundKey = key;
+        ControlsMemory.Choice choice = store.remembered(key);
+        if (choice == null || isEditingControls()) {
+            return;
+        }
+        if (!choice.on) {
+            if (isOverlayShown()) {
+                LimeLog.info("PocketPC: controls off for " + process + " (remembered)");
+                hideControls();
+                PreferenceManager.getDefaultSharedPreferences(activity).edit().putBoolean(PREF_OVERLAY, false).apply();
+            }
+            return;
+        }
+        if (autoShowSuppressed) {
+            return; // the last stream with controls didn't end normally: only the 🎮 button brings them back
+        }
+        String layoutId = store.exists(choice.layoutId) ? choice.layoutId : store.currentId();
+        if (isOverlayShown() && layoutId.equals(shownLayoutId)) {
+            return;
+        }
+        LimeLog.info("PocketPC: controls on for " + process + " (remembered): " + layoutId);
+        if (turnControlsOn(layoutId, false)
+                && !PreferenceManager.getDefaultSharedPreferences(activity).getBoolean(PREF_OVERLAY_CONFIRMED, false)
+                && keepDialog == null) {
+            askToKeepOverlay();
+        }
+    }
+
+    /**
+     * The Gamepad layout needs a virtual gamepad driver on the PC. {@code shownAnyway}: the Xbox-style controller is
+     * showing (it reaches nothing there), so offer a layout that works without the driver.
+     */
+    private void showGamepadDriverHelp(boolean shownAnyway) {
+        if (activity.isFinishing()) {
+            return;
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle(R.string.pocketpc_stream_no_gamepad_driver_title)
+                .setMessage(R.string.pocketpc_controls_gamepad_driver_help)
+                .setPositiveButton(R.string.pocketpc_controls_use_fps, (d, w) -> turnControlsOn(GamePresets.FPS, true))
+                .setNeutralButton(R.string.pocketpc_controls_use_roblox, (d, w) -> turnControlsOn(GamePresets.ROBLOX, true))
+                .setNegativeButton(shownAnyway ? R.string.pocketpc_controls_keep_gamepad : android.R.string.cancel, null)
+                .show();
+    }
+
+    /** What the layout menus do here. */
+    private final class MenuActions implements ControlsMenu.Actions {
+        @Override
+        public boolean isShown() {
+            return isOverlayShown();
+        }
+
+        @Override
+        public String currentLayoutId() {
+            return StreamSafety.this.currentLayoutId();
+        }
+
+        @Override
+        public void use(String layoutId) {
+            turnControlsOn(layoutId, true);
+        }
+
+        @Override
+        public void edit(String layoutId) {
+            if (turnControlsOn(layoutId, true)) {
+                editControls();
+            }
+        }
+
+        @Override
+        public void layoutChanged(String layoutId) {
+            // Reset, deleted or imported over: what is showing follows.
+            if (shownLayoutId != null && shownLayoutId.equals(layoutId)) {
+                turnControlsOn(store.exists(layoutId) ? layoutId : store.currentId(), true);
+            }
+        }
+
+        @Override
+        public float opacity() {
+            GameLayout layout = store.getOrDefault(currentLayoutId());
+            if (layout.gamepad) {
+                return PreferenceManager.getDefaultSharedPreferences(activity).getInt(PREF_GAMEPAD_OPACITY, 90) / 100f;
+            }
+            return layout.opacity;
+        }
+
+        @Override
+        public void previewOpacity(float opacity) {
+            GameLayout layout = store.getOrDefault(currentLayoutId());
+            if (layout.gamepad) {
+                host.setGamepadOpacity(Math.round(opacity * 100));
+            } else if (controls.isShown()) {
+                controls.setOpacity(opacity);
+            }
+        }
+
+        @Override
+        public void keepOpacity(float opacity) {
+            GameLayout layout = store.getOrDefault(currentLayoutId());
+            if (layout.gamepad) {
+                PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                        .putInt(PREF_GAMEPAD_OPACITY, Math.round(opacity * 100)).apply();
+                host.setGamepadOpacity(Math.round(opacity * 100));
+            } else {
+                layout.opacity = opacity;
+                store.save(layout);
+                if (controls.isShown()) {
+                    controls.setOpacity(opacity);
+                }
+            }
+        }
+
+        @Override
+        public boolean gamepadMissing() {
+            return "missing".equals(gamepadDriver);
+        }
+
+        @Override
+        public void showGamepadHelp() {
+            showGamepadDriverHelp(false);
         }
     }
 
@@ -679,7 +1089,7 @@ public final class StreamSafety {
                 })
                 .setNegativeButton(R.string.pocketpc_overlay_turn_off, (d, w) -> {
                     if (keepCountdown != null && keepCountdown.revert()) {
-                        turnOverlayOff(null);
+                        notKept(null);
                     }
                     keepCountdown = null;
                 })
@@ -695,12 +1105,20 @@ public final class StreamSafety {
         long now = SystemClock.uptimeMillis();
         if (countdown.tick(now)) {
             keepCountdown = null;
-            turnOverlayOff(activity.getString(R.string.pocketpc_overlay_off_not_kept));
+            notKept(activity.getString(R.string.pocketpc_overlay_off_not_kept));
             return;
         }
         if (keepDialog != null && keepDialog.isShowing()) {
             keepDialog.setMessage(keepMessage(countdown.secondsLeft(now)));
         }
+    }
+
+    /** Controls that appeared by themselves weren't kept: off, and off for this game next time too. */
+    private void notKept(String why) {
+        String layoutId = shownLayoutId;
+        turnOverlayOff(why);
+        store.remember(appKey, false, layoutId);
+        store.remember(foregroundKey, false, layoutId);
     }
 
     private String keepMessage(int seconds) {
@@ -723,7 +1141,7 @@ public final class StreamSafety {
 
     private void onPolicy(InputPolicy newPolicy, JSONObject input) {
         if (input != null) {
-            host.onGamepadDriver(input.optString("gamepadDriver", "unknown"));
+            onGamepadDriver(input.optString("gamepadDriver", "unknown"));
         }
         policy = newPolicy;
         cachePolicy(newPolicy);
@@ -731,7 +1149,7 @@ public final class StreamSafety {
         guard.setPaused(InputGuard.PAUSE_LOCAL_INPUT, newPolicy.pauseForLocalInput());
         guard.setPaused(InputGuard.PAUSE_BLOCKED, !newPolicy.phoneInput);
 
-        if ((!newPolicy.overlayAllowed || !newPolicy.phoneInput) && host.isOverlayShown()) {
+        if ((!newPolicy.overlayAllowed || !newPolicy.phoneInput) && isOverlayShown()) {
             turnOverlayOff(newPolicy.notice != null ? newPolicy.notice : activity.getString(R.string.pocketpc_overlay_off_pc));
         } else if (newPolicy.notice != null && newPolicy.noticeId != null) {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
@@ -741,6 +1159,18 @@ public final class StreamSafety {
             }
         }
         updateBanner();
+    }
+
+    /**
+     * The PC's virtual gamepad driver (ViGEmBus): without it the Xbox-style controller reaches nothing there. Said once
+     * per stream while it shows, with layouts that need no driver.
+     */
+    private void onGamepadDriver(String state) {
+        gamepadDriver = state == null ? "unknown" : state;
+        if ("missing".equals(gamepadDriver) && host.isGamepadShown() && !gamepadDriverWarned) {
+            gamepadDriverWarned = true;
+            showGamepadDriverHelp(true);
+        }
     }
 
     private void updateBanner() {
@@ -817,11 +1247,12 @@ public final class StreamSafety {
             return;
         }
         linkPc = pc;
-        if (quickRow != null && quickRow.getVisibility() != View.VISIBLE) {
-            quickRow.setVisibility(View.VISIBLE); // placed by the layout listener once it's measured
+        if (lockButton != null && lockButton.getVisibility() != View.VISIBLE) {
+            lockButton.setVisibility(View.VISIBLE); // the row is placed again by the layout listener
+            brightnessButton.setVisibility(View.VISIBLE);
         }
         linkWanted = true;
-        final boolean overlay = host.isOverlayShown();
+        final boolean overlay = isOverlayShown();
         linkThread = new Thread(() -> runLink(pc, overlay), "PocketPC stream link");
         linkThread.setDaemon(true);
         linkThread.start();
@@ -877,13 +1308,18 @@ public final class StreamSafety {
                     while (linkWanted && (event = stream.next()) != null) {
                         JSONObject input = null;
                         JSONObject textFocus = null;
+                        JSONObject foreground = null;
                         boolean relevant = false;
                         if (LiveEvent.SNAPSHOT.equals(event.name)) {
                             input = event.sections().optJSONObject("input");
                             // Not the text focus: (re)connecting mustn't pop the keyboard open; only a change does.
+                            // The program in front does count: the game may already be running.
+                            foreground = event.sections().optJSONObject(FOREGROUND_SECTION);
                             relevant = true;
                         } else if (LiveEvent.STATE.equals(event.name) && TEXT_FOCUS_SECTION.equals(event.section())) {
                             textFocus = event.value();
+                        } else if (LiveEvent.STATE.equals(event.name) && FOREGROUND_SECTION.equals(event.section())) {
+                            foreground = event.value();
                         } else if (LiveEvent.STATE.equals(event.name) && "input".equals(event.section())) {
                             input = event.value();
                             relevant = true;
@@ -909,6 +1345,14 @@ public final class StreamSafety {
                             main.post(() -> {
                                 if (linkWanted) {
                                     onPolicy(p, section);
+                                }
+                            });
+                        }
+                        if (foreground != null) {
+                            final String process = foreground.optString("app", "");
+                            main.post(() -> {
+                                if (linkWanted) {
+                                    onForegroundApp(process);
                                 }
                             });
                         }

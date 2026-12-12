@@ -336,8 +336,8 @@ public final class InputGuard {
     }
 
     /**
-     * Whether this key is held on the PC because of the phone. The on-screen controller's keys mode asks before each
-     * press: after a pause let go of it, the key is pressed again while the stick or button is still held.
+     * Whether this key is held on the PC because of the phone. The game controls ask before each press: after a pause
+     * let go of it, the key is pressed again while the joystick or button is still held.
      */
     public boolean isKeyHeld(short keyCode) {
         synchronized (lock) {

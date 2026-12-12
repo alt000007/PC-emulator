@@ -516,28 +516,26 @@ that path at all.
   - **The secure desktop** (administrator prompt, lock screen): it blocks input only while one is showing.
 
 ### What's fixed
-- **The on-screen controller has three modes:** ✕ Exit → **On-screen controller: … (change…)**:
-  - **Keyboard keys** for Roblox and other PC games: the stick walks with W A S D, A jumps. Needs nothing on the PC.
-    See [In Roblox and other PC games](#in-roblox-and-other-pc-games-keyboard-keys).
-  - **Gamepad** for games that support a controller (needs ViGEmBus on the PC).
-  - **Mouse** for the desktop: the left stick moves the pointer, A = left click, B = right click, the D-pad scrolls.
-
-  Switching lets go of anything the controller held, and the mode is remembered for the next stream.
-- **A missing driver is reported:** the PC checks for ViGEmBus. When it's missing, the stream says so once and offers
-  keyboard keys or mouse mode, and the Remote tab → **Phone control & safety** shows it. The installer now offers to install it. See
-  [On-screen controller does nothing](#on-screen-controller-does-nothing).
+- **Game controls instead of a fixed controller:** the **🎮** button at the top of a stream shows your own on-screen
+  controls: a joystick for W A S D, a mouse-look area, and buttons for any key, mouse button or combo, with ready-made
+  layouts (FPS / 3D, Roblox, Platformer, Mouse only) and an editor. They need nothing on the PC. The Xbox-style
+  controller is still there as the **Gamepad** layout (needs ViGEmBus on the PC). See
+  [Game controls (🎮)](#game-controls-).
+- **A missing driver is reported:** the PC checks for ViGEmBus. When it's missing, picking the Gamepad layout explains
+  how to install it and offers a layout that needs no driver, and the Remote tab → **Phone control & safety** shows it.
+  The installer offers to install it. See [On-screen controller does nothing](#on-screen-controller-does-nothing).
 - **The idle rule counts fingers:** a finger on the screen is never idle. Everything is still let go 5 s after the last
   finger lifts.
 - **A real touchpad for the desktop:** Remote tab → **Touchpad** (below). It goes through the PocketPC companion,
   which tells the phone at every moment whether input reaches the PC, and if not, why.
 
 ### On-screen controller does nothing
-1. **On the desktop:** a gamepad does nothing there. Use the **Touchpad** (Remote tab), or switch the controller to
-   **Mouse** (✕ Exit → **On-screen controller** → Mouse).
-2. **In a game:** switch the controller to **Keyboard keys** (✕ Exit → **On-screen controller** → Keyboard keys): it
-   works in any PC game that takes W A S D, with nothing to install. To use it as a real gamepad instead, the PC needs
-   the virtual gamepad driver **ViGEmBus**. The Remote tab → **Phone control & safety** says whether it's installed.
-   To install it:
+1. **On the desktop:** a gamepad does nothing there. Use the **Touchpad** (Remote tab), or hold **🎮** → **Switch
+   layout** → **Mouse only**.
+2. **In a game:** hold **🎮** → **Switch layout** → **FPS / 3D** or **Roblox**: they press real keys and the mouse, so
+   they work in any PC game that takes W A S D, with nothing to install. To use the **Gamepad** layout (an Xbox
+   controller) instead, the PC needs the virtual gamepad driver **ViGEmBus**. The Remote tab → **Phone control &
+   safety** says whether it's installed. To install it:
    - run `install-pc.ps1` again and answer **Y** at "Install ViGEmBus now?", or
    - open Sunshine's web page on the PC (`https://localhost:47990`) → **Troubleshooting** → install ViGEmBus.
 
@@ -552,35 +550,81 @@ From your screen recording (Roblox, on-screen controller on):
   couldn't walk.
 - **Gamepad mode needs ViGEmBus on the PC**, and the stream couldn't warn you about it: the banner said **PocketPC is
   locked**, and until you unlock, the PC can't tell the phone anything (including "no gamepad driver here").
-- **Fix:** a third mode, **Keyboard keys**, presses real keys, so Roblox gets exactly what a keyboard and mouse would
-  send, with no driver on the PC. Tap the banner to unlock, then ✕ Exit → **On-screen controller** → **Keyboard keys**.
+- **Fix:** the **Roblox** layout of the game controls presses real keys and the mouse, so Roblox gets exactly what a
+  keyboard and mouse would send, with no driver on the PC. Tap the banner to unlock, then hold **🎮** → **Switch
+  layout** → **Roblox**.
 
-### In Roblox and other PC games (keyboard keys)
-✕ Exit → **On-screen controller** → **Keyboard keys**. It stays that way for the next streams.
+### Game controls (🎮)
+On-screen controls to play the games on your PC from the phone, made of pieces you place where you like. They send
+real keys and mouse input over the stream, so they need nothing on the PC (except the Gamepad layout).
 
-| On the controller | On the PC |
+**The 🎮 button** sits at the top of every stream, right of **⌨ Keyboard** (with 🔒 and ☀ when the PC is paired with
+PocketPC). It looks lit while controls show.
+- **Tap:** the controls appear or disappear at once.
+- **Hold:** a small menu: **Show/Hide controls**, **Switch layout**, **Edit layout**, **Opacity**, **Manage layouts**.
+- **Per game:** whether the controls were on, and which layout, is remembered for each game. Start that game again
+  (or switch back to it on the PC) and they come back by themselves; switch to a program where you had them off and
+  they go away. A program you never used them with leaves them as they are. The stream's app (Desktop, Steam, a game
+  you added to Sunshine) is remembered, and so is the program in front on the PC when it's paired with PocketPC (it
+  says which one, while you stream; see [How the phone knows which game](#how-the-phone-knows-which-game)).
+- **Settings → On-screen Controls Settings → Show game controls** is the same switch as the button (it shows what the
+  button did). Changing it there applies to every game: what was remembered per game is forgotten. Turned on there,
+  the controls ask "Keep the game controls?" in the next stream (15 s, or they switch themselves off), like before.
+
+**The pieces**
+| Piece | What it does |
 |---|---|
-| Left stick | **W A S D** (walk). Pressed past 40 % of the way, let go below 30 %, so a resting thumb doesn't flicker |
-| Right stick | **Mouse** (look around). It also holds the right mouse button while it moves, which is what turns Roblox's camera (see below) |
-| A | **Space** (jump) |
-| B | **Left Shift** (Roblox: shift lock; other games: sprint) |
-| X / Y | **E** (interact) / **F** |
-| LB / RB | **Q** / **R** |
-| LT / RT | **Right** / **left mouse button** (aim / use, attack) |
-| D-pad up, right, down, left | **1 2 3 4** (hotbar slots) |
-| Start / Back | **Esc** (menu) / **Tab** (player list) |
-| Guide | **/** (opens the chat in Roblox and many games), and opens your phone's keyboard for it |
-| Left stick click / right stick click | **Left Ctrl** / **middle mouse button** |
+| Joystick | Holds **W A S D** (or the **arrow keys**). Diagonals press two keys. The middle (the **dead zone**, adjustable) presses nothing; a key presses when the stick points within about 67° of it and lets go beyond about 72°, so a resting thumb doesn't flicker. An optional **sprint ring** near the edge also holds **Shift** (or any key you pick) |
+| Mouse-look area | Drag a finger on it to move the mouse (the camera). **Sensitivity** slider, **invert up and down**. It can **hold a mouse button while you drag** (Roblox turns its camera with the right button held) and make a **quick tap a click** |
+| Button | Presses any key, mouse button, wheel notch, or a **combo of up to 4** (Ctrl + C: Shift, Ctrl, Alt and Win go first). Space, E, R, F, Q, 1–9, Esc, Tab, Ctrl, letters, F-keys, left/right/middle click, wheel up/down… **Tap** (a short press), **Hold** (pressed while your finger is down), **Toggle** (one touch holds it, the next lets go: a dot shows it) or **Repeat** (rapid fire, 2–20 a second). A button can also open your phone's keyboard (a chat button) |
 
-- **The camera:** in Roblox the mouse only turns the camera while the right button is held (or with shift lock on).
-  So the right stick holds it for you while it moves. For shooters, where the right button aims, switch that off:
-  ✕ Exit → **Right stick turns the camera by holding the right mouse button**. With shift lock on (B), the camera
-  follows the stick either way. Too fast or too slow? Change **Camera sensitivity** in Roblox's own settings.
-- **Nothing stays pressed:** everything still goes through the safety gate. Your own mouse and keyboard at the PC
-  win, everything is let go 5 s after your last finger lifts, and when the stream ends. A key let go during a pause
-  is pressed again if your thumb is still on the stick.
-- **The / key** is sent as the key where / is on a US keyboard. If your keyboard layout puts something else there and
-  the chat doesn't open, tap Roblox's chat icon and type with **⌨ Keyboard**.
+Several fingers work at once: walk with the joystick, look around and press buttons together. Where there's no
+control, touches go to the stream as before.
+
+**Ready-made layouts** (hold 🎮 → **Switch layout**):
+| Layout | What's on it |
+|---|---|
+| **FPS / 3D** | Joystick (W A S D, sprint ring = Shift), mouse-look area, 🔫 Fire (left button, hold), Aim (right button), Jump (Space), Crouch (Ctrl, toggle), Reload (R), Use (E), 1 2 3, Esc, Tab |
+| **Roblox** | Joystick (W A S D), camera drag (holds the right button while you drag; a tap clicks), Jump, 🔒 Shift lock (Shift), E, + / − zoom (mouse wheel), 1 2 3, 💬 Chat (/ and your keyboard), Esc |
+| **Platformer** | Arrow-key joystick, Jump (Space), Run (Shift), Z, X, Esc, Enter |
+| **Mouse only** | For strategy games and clickers: L and R (mouse buttons), ✋ Drag (holds the left button: toggle), ▲ ▼ scroll, Shift, Ctrl, Space, Esc. Moving the pointer is the stream's own touch, as without controls |
+| **Gamepad** | Moonlight's Xbox-style controller, for games that only take a controller. Needs **ViGEmBus** on the PC; when the PC says it's missing, picking it explains how to install it instead (see [On-screen controller does nothing](#on-screen-controller-does-nothing)) |
+
+**Editing** (hold 🎮 → **Edit layout**): input to the PC pauses and the banner says so.
+- **Drag** a control to move it, **pinch** it to resize it (a mouse-look area follows your fingers' spread sideways and
+  up-down), **tap** it to change it: label or icon (text or an emoji), what it presses (a key picker with groups:
+  common keys, mouse, letters, numbers, Shift/Ctrl/Alt/Win, arrows, F-keys, other), behaviour and speed, size,
+  its own opacity, and for a joystick the keys, dead zone and sprint ring, for a mouse-look area the sensitivity,
+  invert, drag button and tap click. **Make a copy of this control** and **Delete** are there too.
+- The bar at the bottom: **＋ Add** (button, joystick or mouse-look area), **◐ Opacity** (the whole layout),
+  **Cancel** (asks before throwing changes away), **✓ Done** (saves). ✕ Exit → **Finish editing the controls**, or
+  tapping 🎮, saves too.
+- **Manage layouts** (hold 🎮): **New** (empty or starting from another layout), **Duplicate**, **Rename** and
+  **Delete** (your own layouts), **Reset to the original** (a ready-made layout you changed, or your copy of one),
+  **Copy as text** and **Import**: a layout is a short text you can paste into a message or a note, and copy on
+  another phone to import it. (Sharing through other apps would end the stream, so it goes through the clipboard.)
+  Your changes to a ready-made layout are kept under its name, marked "(changed)".
+
+**Safety: nothing changes from the earlier updates.** The controls' keys and clicks go through the same gate as
+everything else:
+- the PC's own mouse and keyboard win (phone input pauses while someone uses them), the emergency hotkey and safe
+  mode switch phone input and the controls off, and the PC can forbid on-screen controls;
+- everything is let go 5 s after your last finger lifts, when the stream leaves the screen (another app, a dialog,
+  the notification shade), when the controls are hidden, edited or switched, and when the stream ends or drops;
+  letting go always reaches the PC, even while paused;
+- a key let go during a pause is pressed again only if your finger is still on that control; a toggled button turns
+  itself off instead;
+- if a stream with controls didn't end normally (the app was killed or crashed), the next stream starts without them
+  and no game brings them back by itself until you tap 🎮;
+- ✕ Exit stays on top of everything, with **Hide the game controls** and **Let go of all keys and buttons**; the
+  banner says why input is paused.
+
+#### How the phone knows which game
+While a phone streams, PocketPC on the PC looks every 0.7 s at which program's window is in front and tells the phone
+its process name and its own description (like `robloxplayerbeta`, "Roblox"), never a window title or anything in
+it. A program has to stay in front for two looks before it counts, so a quick Alt+Tab doesn't flip the controls, and
+the Start menu, search, the touch keyboard, Task Manager and PocketPC itself never count. When no phone streams it
+doesn't look at all. A PC that isn't paired with PocketPC can't say, so only the stream's app is remembered there.
 
 ### Typing during a stream (your phone's keyboard)
 - **⌨ Keyboard** (top of the stream, next to ✕ Exit) opens and closes your phone's keyboard. What you type is typed
@@ -589,7 +633,7 @@ From your screen recording (Roblox, on-screen controller on):
   the Start menu search, Notepad. It closes again when the focus leaves it (only if it opened by itself).
   Switch this off with ✕ Exit → **Open my keyboard when a PC text box is selected**.
 - **Games draw their own text boxes** (Roblox's chat, in-game prompts), and Windows can't see inside them, so the
-  PC can't tell the phone. Tap **⌨ Keyboard** there, or press Guide in keyboard-keys mode (it opens the chat and the
+  PC can't tell the phone. Tap **⌨ Keyboard** there, or **💬 Chat** in the Roblox layout (it opens the chat and the
   keyboard together).
 - **How the PC knows:** while a phone streams, the PC asks Windows' accessibility interface (UI Automation, the one
   screen readers use) 3 times a second whether the control with the keyboard focus takes text. Only "yes" or "no"
@@ -597,9 +641,9 @@ From your screen recording (Roblox, on-screen controller on):
 - It doesn't pop up while someone types at the PC itself.
 
 ### Lock and brightness beside ⌨ Keyboard
-Two small buttons sit right next to **⌨ Keyboard**: at the top of a stream (as **🔒** and **☀**) and in the
-touchpad's button row (as **🔒 Lock** and **☀**). They need the PC to be paired with PocketPC, so they don't appear
-in a stream of a PC that isn't.
+Two small buttons sit right next to **⌨ Keyboard**: at the top of a stream (as **🔒** and **☀**, after **🎮**) and in
+the touchpad's button row (as **🔒 Lock** and **☀**). They need the PC to be paired with PocketPC, so they don't appear
+in a stream of a PC that isn't (🎮 always does).
 - **🔒 Lock** locks the PC at once: Windows' lock screen, like Win+L. Nothing closes, games and downloads keep
   running, and you unlock it at the PC with your Windows PIN or password. There's no question and no countdown,
   because locking loses nothing and only protects the PC (sleep, restart and shut down still ask and count down, in
@@ -617,8 +661,9 @@ in a stream of a PC that isn't.
   says PocketPC switches it to Windows dimming if it happens again; the next change then really dims the screen.
 - They use the stream's or the touchpad's own connection to PocketPC, so they work at home and through Tailscale. If
   the phone's PocketPC session has run out, tapping one asks for the passkey (in place during a stream).
-- **Where they sit in a stream:** right of ⌨ Keyboard, unless the on-screen controller's top-right buttons (its default
-  layout) or the screen's edge are in the way; then they move to the left of ✕ Exit.
+- **Where they sit in a stream:** right of ⌨ Keyboard, unless the Gamepad layout's top-right buttons (its default
+  layout) or the screen's edge are in the way; then they move to the left of ✕ Exit. They're always above the game
+  controls, and the ready-made layouts keep that strip free.
 
 ### Touchpad: the phone as the PC's mouse and keyboard
 Remote tab → **Touchpad**. It works at home and away (through Tailscale), with or without a stream.
@@ -1313,23 +1358,23 @@ Hardware-test fixes ("verify, never assume"):
      would end the stream.
 114. **The installer offers ViGEmBus, default yes.** It's the driver Sunshine needs for the virtual gamepad. Its
      project is archived upstream, but it's still what Sunshine uses on Windows; answering **n** skips it.
-115. **The on-screen controller's mouse mode is Moonlight's own mouse emulation** (left stick = pointer, A = left
+115. *(Replaced by the game controls, 133 and on.)* **The on-screen controller's mouse mode was Moonlight's own mouse emulation** (left stick = pointer, A = left
      click, B = right click, D-pad = scroll). The ✕ Exit menu switches it; switching lets go of held buttons.
-116. **Keyboard keys mode uses a common PC-game layout** (W A S D, Space, Shift, E, F, Q, R, 1 to 4, Esc, Tab, / for
+116. *(Replaced: the Roblox layout.)* **Keyboard keys mode used a common PC-game layout** (W A S D, Space, Shift, E, F, Q, R, 1 to 4, Esc, Tab, / for
      the chat, triggers = mouse buttons) chosen for Roblox first. It isn't remappable yet.
-117. **The right stick holds the right mouse button while it moves, on by default**, because that's what turns
+117. *(Replaced: the mouse-look area's drag button.)* **The right stick held the right mouse button while it moved, on by default**, because that's what turns
      Roblox's camera. It can be switched off for games where the right button aims.
-118. **Mouse look: 12 % dead zone, speed grows with the square of the tilt, 1,200 pixels a second at full tilt**,
+118. *(Replaced: the mouse-look area follows the finger.)* **Mouse look: 12 % dead zone, speed grows with the square of the tilt, 1,200 pixels a second at full tilt**,
      sent every 16 ms. The game's own sensitivity setting is the place to tune it.
-119. **Stick keys press at 40 % and let go at 30 %** of the way, so a thumb near the edge doesn't make W flicker.
-120. **The controller's mode is remembered** between streams; it starts as **Gamepad** the first time. Remote tab →
+119. *(Replaced: 137.)* **Stick keys pressed at 40 % and let go at 30 %** of the way, so a thumb near the edge doesn't make W flicker.
+120. *(Replaced: 134 and 135.)* **The controller's mode was remembered** between streams; it started as **Gamepad** the first time. Remote tab →
      **Reset settings** forgets it, along with the two settings below.
 121. **The phone's keyboard opens by itself for Windows text boxes, on by default.** It closes only if it opened by
      itself, never on (re)connecting, and not while someone types at the PC.
 122. **Text boxes are recognised through UI Automation, only while a phone streams, 3 times a second**, and only the
      yes/no is sent. An edit field counts unless it's read-only; a document counts only if it says it can be written
      (a web page doesn't). If UI Automation isn't available, a blinking text cursor counts.
-123. **Guide is the chat key (/)** in keyboard-keys mode and opens the phone's keyboard with it. It's sent as the US
+123. *(Replaced: the Roblox layout's 💬 Chat button.)* **Guide was the chat key (/)** in keyboard-keys mode and opens the phone's keyboard with it. It's sent as the US
      key position, like every key Moonlight sends.
 124. **The one-tap Lock acts at once (you chose this).** It's a new command, `power.lockNow`, so the countdown rule
      for Remote → Power stays as it was. It isn't a risky action (no fresh passkey): locking only protects the PC.
@@ -1355,6 +1400,46 @@ Hardware-test fixes ("verify, never assume"):
      another user never inherits a dimmed screen; after a crash or in safe mode it starts at normal brightness.
 132. **When another program changes the colour table, PocketPC leaves it alone** (no fight with Night light or
      f.lux); move the slider again to dim from what that program set.
+133. **The keyboard and mouse modes are retired; the game controls replace them.** A mode chosen before becomes the
+     layout that does the same: keyboard keys → **Roblox**, mouse → **Mouse only**, gamepad → **Gamepad**. A new
+     install starts with **FPS / 3D**. The ✕ Exit menu keeps **Controls layout** and **Hide the game controls**.
+134. **The Settings checkbox stays, as a mirror of 🎮** (Settings → On-screen Controls Settings → **Show game
+     controls**), because it's where people looked before. Changing it there forgets what was remembered per game, so
+     the new setting really applies everywhere. It has its own setting name now: Moonlight adds a virtual gamepad to
+     every stream while its own checkbox is on, so that one is kept off and the gamepad only joins the stream for the
+     Gamepad layout (as gamepad 1, also when you switch to it mid-stream).
+135. **Per game, both keys are remembered:** the stream's app on that PC, and the program in front (by process name).
+     A toggle writes both. Starting a stream uses the stream's app; the program in front, when the PC says it, takes
+     over. A program with nothing remembered leaves the controls as they are. Up to 200 games are kept, the least
+     recently used dropped first.
+136. **Tapping 🎮 is keeping them:** no 15-second question after a tap (you're clearly there). The question stays for
+     controls that come back by themselves while "kept" hasn't been answered since a Settings change, and controls
+     that weren't kept are remembered as off for that game. After a stream with controls didn't end normally, every
+     game is set to off (layouts kept): only a tap brings them back.
+137. **Joystick:** a direction presses within about 67° of it and lets go beyond about 72° (diagonals press two keys),
+     and once pressed a key stays until the stick is back inside 80 % of the dead zone, so nothing flickers at either
+     edge. Default dead zone 25 % (the ready-made layouts 20 %), sprint ring at 90 % with a 5 % margin before Shift
+     lets go.
+138. **Taps hold their key for 60 ms** (games miss shorter presses); a second tap within that time lets go and presses
+     again. **Repeat** is 10 a second by default (2–20), with a press and a release every time. Wheel buttons can't
+     be held: **Hold** on a wheel button repeats, **Toggle** taps.
+139. **Mouse look: 2 mouse counts per dp of finger movement at sensitivity 1** (0.1–6), fractions carried over so slow
+     drags still move. With a drag button, the first 6 dp only count once you really drag (so a tap can click): then
+     the button goes down first and the movement follows. A tap is under 250 ms without dragging.
+140. **Limits:** up to 40 controls per layout and 4 keys per combo; labels up to 16 characters; sizes 6–80 % of the
+     screen's height (look areas 10–100 % of the screen's width and height). A shared layout with odd values is fixed, not refused;
+     controls this version can't use are dropped; text that isn't a layout is refused.
+141. **The editor pauses input to the PC** (like the Gamepad layout's editor) and lets go of everything first. Controls
+     can't be dragged off the screen. While editing, every control shows at least half visible, so a faint one can be
+     found.
+142. **Layouts live in the app's private storage** on the phone (not on the PC), and **Reset settings** on the Remote
+     tab forgets every game, puts the ready-made layouts back and picks the default layout, but keeps the layouts you
+     made.
+143. **The program in front is looked at every 0.7 s and reported after two looks** (about 1–1.5 s), only while a phone
+     streams; Windows pop-ups (Start, search, the touch keyboard, Task Manager) and PocketPC don't count. A Store app
+     is named by its own process, not by the frame Windows draws around it.
+144. **The 🎮 button is always there, also for a PC that isn't paired with PocketPC**: the controls' keys go over the
+     stream itself. Only the per-program memory needs PocketPC on the PC.
 
 ## Tests
 
@@ -1389,8 +1474,10 @@ Hardware-test fixes ("verify, never assume"):
 | Dark screens come back | Automated: armed when the last phone leaves while the screens are dark, and fires after the set time; a phone coming back, or "never", cancels it; screens darkened with no phone connected are left alone; the lighting comes back with them. |
 | Phone: exit button and layout editing | **Manual** (Android screen): ✕ Exit is visible over the controller, also while editing the layout; ⚙ needs a long press; the banner says why input is paused. |
 | Touchpad moves the PC's pointer and clicks in a normal window; the status explains a block | **CI on Windows** (`--test-touchpad`, real Windows input into a test window): absolute and relative moves land where expected; 3 left clicks, a right, a middle and a double click reach the window; the drag holds the button; scrolling and typing arrive; PocketPC's own window never reads as blocked; a normal-user copy facing an **administrator window** reports `admin_window` and the phone is told. **C#:** the hello and status messages, moves, clicks, scrolls and keys reaching the PC, administrator window and secure desktop reported with nothing sent, bad messages answered with an error. **Java ↔ C# interop:** `thePcExplainsWhenInputIsBlocked`. **Manual:** open Task Manager at the PC and watch the touchpad say why it's blocked. |
-| On-screen controller on the desktop and in games | **Java:** a finger held still on the on-screen controller isn't idle; a lost finger lift is still let go. **Manual** (needs the phone and Sunshine): ✕ Exit → **On-screen controller** → Mouse, then move and click on the desktop; switch to Gamepad and try a game with ViGEmBus installed; with ViGEmBus missing the stream says so. |
-| On-screen controller as keyboard keys (Roblox) | **Java (`OscKeysTest`):** the stick gives W A S D (diagonals too) and doesn't flicker near the edge; every button's key; triggers and the right stick click are mouse buttons; a reset lets go of everything; the chat key is seen once; mouse look has its dead zone, full speed, no jump after a pause, and keeps fractions. **Java (`InputGuardTest`):** a key let go during a pause (real input at the PC) is pressed again afterwards, and nothing new is pressed while paused. **Manual:** in Roblox, walk, jump, turn the camera, open the chat with Guide. |
+| On-screen controller on the desktop and in games | **Java:** a finger held still on the on-screen controller isn't idle; a lost finger lift is still let go. **Manual** (needs the phone and Sunshine): hold 🎮 → **Switch layout** → **Mouse only**, then click and scroll on the desktop; switch to **Gamepad** and try a game with ViGEmBus installed; with ViGEmBus missing, picking Gamepad explains how to install it. |
+| Game controls (🎮): joystick, mouse look, buttons, layouts | **Java (`GameControlsTest`):** the joystick holds W A S D and diagonals, doesn't flicker at the dead zone's edge, uses arrows when set, and its sprint ring holds Shift; mouse look follows sensitivity and invert and keeps fractions; Roblox's camera drag holds the right button only once you really drag, and a tap clicks; hold, tap (and a quick second tap), toggle, repeat (about 10 a second), wheel buttons, combos in the right order, and the chat button; joystick, look and buttons at once (FPS); nothing new while paused and pressed again after; a toggle the gate let go of turns off; letting go of everything, also with fingers still down; switching layouts lets go. **Java (`GameLayoutTest`):** every ready-made layout survives saving and loading, fits the screen and keeps the top strip (✕ Exit, ⌨, 🎮, 🔒, ☀) free; a shared layout with bad values is fixed; too many controls are cut; text that isn't a layout is refused; key names; the per-game memory (keys, least recently used dropped, "all off", a deleted layout forgotten). **Manual** (needs the phone and the PC): tap 🎮, walk and look around in a 3D game, switch layouts, edit one (move, pinch, change a key, add, delete, cancel, done), copy it as text and import it; quit and start the same game: the controls come back. |
+| Which game is in front (for per-game controls) | **C# (`ForegroundAppTests`):** nothing is looked at or sent unless a phone streams; the program in front at the start is said at once; a switch is said once it has settled, a quick Alt+Tab isn't; Windows pop-ups and PocketPC don't count; the stream ending stops it and removes the section; a failing look says nothing and keeps trying; names are cleaned up and cut. |
+| Game controls and the safety gate | **Java (`InputGuardTest`):** a key let go during a pause (real input at the PC) is pressed again afterwards only while that control is still held, and nothing new is pressed while paused; letting go always goes through. **Manual:** move the PC's real mouse while walking with the joystick: the character stops, and walks on when you stop. |
 | The phone's keyboard opens for PC text boxes | **C# (`TextFocusTests`):** nothing is looked at unless a phone streams; a text box getting and losing the focus is told; the stream ending stops it and says "no"; only `{"editable":…}` leaves the PC; a failing check reads as "no". **CI on Windows:** a real focused text box reads as a text box and the click target next to it doesn't. **Manual:** during a stream, click a browser's address bar: the phone's keyboard opens. |
 | Left, right, middle, double click, drag, scroll; no stuck button after a forced disconnect mid-drag | **Java (gestures):** tap, double tap, two- and three-finger taps, long press, tap-and-drag, Hold, two-finger scrolling both ways, small shakes, fast swipes, absolute mode, and going away mid-drag lets go. **C#:** drag holds until let go; nothing stays held when the connection ends mid-drag; a phone that goes quiet is let go after 2 s; flooding drops movement but never buttons. **Java ↔ C# interop:** `movesClicksDragsScrollsAndTypes`, `noStuckButtonWhenThePhoneDropsOffMidDrag`. **CI on Windows:** the left button isn't held after the connection drops mid-drag. |
 | Passkey on open and after the timeout; a wrong or cancelled unlock = no commands | **Java ↔ C# interop:** a new phone registers its passkey once before it can control the PC; a wrong, reused or cancelled unlock gets no session; locking ends the live connection and the touchpad. **C#:** unlock needs the registered passkey and a fresh challenge; only the PC resets a passkey; Sunshine pairing needs a session too. **Manual** (Android screen): open the app (it asks), leave it in the background past **Lock the app after** (it asks again), cancel the prompt (the Remote tab shows "Unlock with your passkey…" and the command log shows the refusals). |

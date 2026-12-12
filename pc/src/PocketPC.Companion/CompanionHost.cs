@@ -48,6 +48,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     private readonly WindowsLocalInput _localInput;
     private readonly WindowsInputInjector _injector;
     private readonly TextFocusWatcher _textFocus;
+    private readonly ForegroundAppWatcher _foregroundApp;
 
     public CompanionHost(CompanionPaths paths, StartupOptions? options = null)
     {
@@ -162,6 +163,10 @@ internal sealed class CompanionHost : IAsyncDisposable
         _textFocus = new TextFocusWatcher(
             Remote.State, new WindowsTextFocusProbe(LoggerFactory.CreateLogger<WindowsTextFocusProbe>()),
             LoggerFactory.CreateLogger<TextFocusWatcher>());
+        // While a phone streams: which program is in front (process name and description only)? The phone's game
+        // controls come back by themselves for a game they were used with.
+        _foregroundApp = new ForegroundAppWatcher(
+            Remote.State, new WindowsForegroundAppProbe(), LoggerFactory.CreateLogger<ForegroundAppWatcher>());
         if (_injector.Elevated)
         {
             Log.LogWarning("PocketPC runs as administrator: the touchpad also reaches administrator windows");
@@ -400,6 +405,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     {
         await Server.DisposeAsync(); // phones' streams' links close: nothing they held stays held
         _textFocus.Dispose();
+        _foregroundApp.Dispose();
         Safety.Dispose();
         _localInput.Dispose();
         _hotkey.Dispose();
