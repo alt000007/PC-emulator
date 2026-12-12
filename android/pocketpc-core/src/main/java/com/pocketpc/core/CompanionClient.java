@@ -285,7 +285,17 @@ public final class CompanionClient {
      * @param overlay   the on-screen controller is shown
      */
     public LiveStream openLive(boolean streaming, boolean overlay) throws IOException, CompanionException {
-        String query = streaming ? "stream=1&overlay=" + (overlay ? "1" : "0") : null;
+        return openLive(streaming, overlay, false);
+    }
+
+    /**
+     * The live connection of a stream in progress, as {@link #openLive(boolean, boolean)}.
+     *
+     * @param cleanSdr the stream is SDR and the PC should switch Windows HDR off while it runs (and back on after),
+     *                 so the picture isn't washed out; an older PC ignores it
+     */
+    public LiveStream openLive(boolean streaming, boolean overlay, boolean cleanSdr) throws IOException, CompanionException {
+        String query = streaming ? "stream=1&overlay=" + (overlay ? "1" : "0") + (cleanSdr ? "&sdr=1" : "") : null;
         HttpsURLConnection conn = open("GET", "/v1/remote/live", query);
         conn.setReadTimeout(LIVE_READ_TIMEOUT_MS);
         conn.setRequestProperty("Accept", "text/event-stream");

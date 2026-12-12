@@ -36,6 +36,19 @@
             android:entryValues="@array/video_frame_pacing_values"
             android:summary="@string/summary_frame_pacing"
             android:defaultValue="latency" />
+        <!-- PocketPC: HDR Auto (HDR when this phone and the PC both can, SDR otherwise) / On / Off -->
+        <ListPreference
+            android:key="pocketpc_hdr_mode"
+            android:title="@string/pocketpc_hdr_setting"
+            android:summary="@string/pocketpc_hdr_setting_summary"
+            android:entries="@array/pocketpc_hdr_mode_names"
+            android:entryValues="@array/pocketpc_hdr_mode_values"
+            android:defaultValue="auto" />
+        <CheckBoxPreference
+            android:key="pocketpc_clean_sdr"
+            android:title="@string/pocketpc_clean_sdr_setting"
+            android:summary="@string/pocketpc_clean_sdr_setting_summary"
+            android:defaultValue="true" />
         <CheckBoxPreference
             android:key="checkbox_stretch_video"
             android:title="@string/title_checkbox_stretch_video"
@@ -259,11 +272,6 @@
             android:entryValues="@array/video_format_values"
             android:summary="@string/summary_video_format"
             android:defaultValue="auto" />
-        <CheckBoxPreference
-            android:key="checkbox_enable_hdr"
-            android:title="@string/title_enable_hdr"
-            android:summary="@string/summary_enable_hdr"
-            android:defaultValue="false" />
         <CheckBoxPreference
             android:key="checkbox_full_range"
             android:title="@string/title_full_range"

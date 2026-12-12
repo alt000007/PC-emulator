@@ -102,7 +102,30 @@
     <string name="pocketpc_remote_brightness_via_windows_floor">Brightness: Windows dimming, lowest %1$d%%</string>
     <string name="pocketpc_remote_brightness_automatic">automatic</string>
     <string name="pocketpc_remote_brightness_monitor_tip">If the slider moves but the screen doesn\'t change, tap \"Change\" and pick Windows dimming.</string>
-    <string name="pocketpc_remote_brightness_windows_tip">Windows dimming darkens the picture the PC sends: it can\'t go brighter than the screen\'s own setting, and the PC puts the picture back when PocketPC closes.</string>
+    <string name="pocketpc_remote_brightness_windows_tip">Windows dimming darkens the picture the PC sends to this screen (its colour table); screen capture and the stream to the phone keep the normal picture. It can\'t go brighter than the screen\'s own setting, and the PC puts it back exactly when you move the slider back to full, PocketPC closes, or no phone has been connected for a minute.</string>
+    <string name="pocketpc_remote_brightness_via_sdr_white">Brightness: Windows HDR \"SDR content brightness\"</string>
+    <string name="pocketpc_remote_brightness_via_sdr_white_floor">Brightness: Windows HDR \"SDR content brightness\", lowest %1$d%%</string>
+    <string name="pocketpc_remote_brightness_sdr_white_tip">Windows HDR is on for this screen, so dimming lowers Windows\' SDR content brightness (Settings › Display › HDR): the desktop and normal apps get darker, HDR videos and games keep their own brightness. While the phone streams with Clean SDR, HDR is off and the colour table is used instead, so the stream keeps the normal picture. The PC puts it back exactly when you move the slider back to full, PocketPC closes, or no phone has been connected for a minute.</string>
+    <string name="pocketpc_remote_dimming_question">Did the PC\'s screen get darker?</string>
+    <string name="pocketpc_remote_dimming_yes">Yes</string>
+    <string name="pocketpc_remote_dimming_no">No</string>
+    <string name="pocketpc_remote_dimming_not_seen_color_table">You said the screen didn\'t get darker, although Windows reports its colour table as changed. A graphics driver setting may be overriding it: on AMD, turn off Radeon Software › Display › Custom Color (and Color Temperature Control); on NVIDIA, set \"Use NVIDIA color settings\" back to \"Other applications control color settings\". Night light or a colour tool can also hold the picture.</string>
+    <string name="pocketpc_remote_dimming_not_seen_sdr_white">You said the screen didn\'t get darker, although Windows reports its SDR content brightness as lowered. With HDR on, only the desktop and normal apps get darker: a full-screen HDR game or video keeps its own brightness.</string>
+    <string name="pocketpc_remote_allow_darker">Allow darker dimming</string>
+    <string name="pocketpc_remote_allow_darker_title">Allow darker Windows dimming?</string>
+    <string name="pocketpc_remote_allow_darker_message">Windows normally stops colour-table dimming at about half brightness. PocketPC can change one Windows setting (GdiIcmGammaRange = 256, the value colour-calibration tools use) so it can go darker.\n\nWindows asks for permission on the PC: someone there has to click Yes within 2 minutes. It counts after the PC restarts. To undo it, see the README (\"Brightness\").</string>
+    <string name="pocketpc_remote_allow_darker_go">Ask on the PC</string>
+    <string name="pocketpc_remote_allow_darker_restart">Darker dimming is allowed; it counts after the PC restarts.</string>
+    <string name="pocketpc_remote_windows_dim_unavailable">Windows can\'t dim this screen right now: it has no colour table PocketPC can use.</string>
+    <string name="pocketpc_remote_sdr_white_refused">Windows HDR is on and Windows wouldn\'t change this screen\'s SDR content brightness, so it wasn\'t dimmed. Check that the \"SDR content brightness\" slider is in Settings › System › Display › HDR on the PC; if it isn\'t, turn HDR off for this screen to dim with the colour table.</string>
+    <string name="pocketpc_remote_sdr_white_lowest">This is the darkest Windows HDR\'s SDR content brightness goes (80 nits). For darker, turn Windows HDR off for this screen: the colour table goes lower.</string>
+    <string name="pocketpc_remote_sdr_white_unreadable">Windows didn\'t report this screen\'s SDR content brightness back, so PocketPC can\'t tell whether it changed and doesn\'t claim it did.</string>
+    <string name="pocketpc_remote_hdr_held_stream">Windows HDR is off while the phone streams in SDR (Clean SDR); it comes back on 10 seconds after the stream ends.</string>
+    <string name="pocketpc_remote_hdr_held_privacy">Windows HDR is off while privacy mode dims this screen; it comes back on when privacy mode ends.</string>
+    <string name="pocketpc_remote_hdr_held_both">Windows HDR is off for the SDR stream and privacy mode; it comes back on when both have ended.</string>
+    <string name="pocketpc_remote_hdr_off_refused">Windows didn\'t switch HDR off for this screen, so an SDR stream may look washed out. Lower Windows\' SDR content brightness on the PC, or turn HDR off there.</string>
+    <string name="pocketpc_remote_hdr_on_refused">Windows didn\'t switch HDR back on for this screen. Turn it on at the PC: Settings › System › Display › Use HDR.</string>
+    <string name="pocketpc_remote_hdr_on_waiting">Switching Windows HDR back on as soon as the screen answers; PocketPC keeps trying.</string>
     <string name="pocketpc_remote_brightness_change">Change</string>
     <string name="pocketpc_remote_brightness_choice_title">Brightness for %1$s</string>
     <string name="pocketpc_remote_brightness_choice_auto">Automatic (the screen\'s own control, Windows dimming if the screen ignores it)</string>
@@ -821,4 +844,38 @@
     <string name="pocketpc_controls_group_arrows">Arrow keys</string>
     <string name="pocketpc_controls_group_function">F1 to F12</string>
     <string name="pocketpc_controls_group_other">Other keys</string>
+
+    <!-- HDR streaming (stream settings and the stream screen) -->
+    <string name="pocketpc_hdr_setting">HDR</string>
+    <string name="pocketpc_hdr_setting_summary">Auto: HDR when this phone and the PC both can, SDR otherwise</string>
+    <string name="pocketpc_hdr_setting_summary_now">%1$s. %2$s</string>
+    <string name="pocketpc_hdr_setting_phone_hdr10">This phone\'s screen shows HDR10: Auto streams HDR when the PC sends it.</string>
+    <string name="pocketpc_hdr_setting_phone_sdr">This phone\'s screen doesn\'t show HDR10, so Auto streams SDR (Clean SDR keeps the colours right).</string>
+    <string name="pocketpc_hdr_setting_old_android">HDR needs Android 7.0 or later.</string>
+    <string name="pocketpc_hdr_mode_auto">Auto (HDR when both can)</string>
+    <string name="pocketpc_hdr_mode_on">On (even if the screen doesn\'t report HDR10)</string>
+    <string name="pocketpc_hdr_mode_off">Off (always SDR)</string>
+    <string-array name="pocketpc_hdr_mode_names">
+        <item>@string/pocketpc_hdr_mode_auto</item>
+        <item>@string/pocketpc_hdr_mode_on</item>
+        <item>@string/pocketpc_hdr_mode_off</item>
+    </string-array>
+    <string-array name="pocketpc_hdr_mode_values" translatable="false">
+        <item>auto</item>
+        <item>on</item>
+        <item>off</item>
+    </string-array>
+    <string name="pocketpc_clean_sdr_setting">Clean SDR</string>
+    <string name="pocketpc_clean_sdr_setting_summary">When the stream is SDR, PocketPC on the PC switches Windows HDR off while you stream and back on 10 seconds after. Without it, an HDR desktop looks washed out on the phone. The PC\'s screen goes black for a second when it switches.</string>
+    <string name="pocketpc_hdr_not_possible">HDR is On, but this stream is SDR: %1$s.</string>
+    <string name="pocketpc_hdr_why_off">HDR is set to Off</string>
+    <string name="pocketpc_hdr_why_phone_screen">this phone\'s screen doesn\'t show HDR10</string>
+    <string name="pocketpc_hdr_why_old_android">HDR needs Android 7.0 or later</string>
+    <string name="pocketpc_hdr_why_phone_decoder">this phone\'s video decoder can\'t play 10-bit HDR</string>
+    <string name="pocketpc_hdr_why_pc_encoder">the PC sent 8-bit video (its graphics card can\'t encode 10-bit, or HDR is off in Sunshine)</string>
+    <string name="pocketpc_hdr_why_pc_desktop">Windows HDR is off on the PC\'s screen</string>
+    <string name="pocketpc_hdr_mode_title">HDR</string>
+    <string name="pocketpc_hdr_mode_explain">This stream: %1$s.\n\nChange it in Settings › HDR. Auto streams HDR only when this phone\'s screen and the PC can both do it.\n\n%2$s</string>
+    <string name="pocketpc_hdr_clean_sdr_active">Clean SDR is on: Windows HDR on the PC is off while you stream, so SDR colours look right. It comes back on 10 seconds after the stream ends.</string>
+    <string name="pocketpc_hdr_clean_sdr_inactive">Clean SDR isn\'t active for this stream (it\'s HDR, or Clean SDR is off in Settings). If an SDR stream looks washed out, turn Clean SDR on in Settings, or lower Windows\' SDR content brightness on the PC.</string>
 </resources>

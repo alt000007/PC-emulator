@@ -192,6 +192,10 @@ public final class StreamSafety {
     private KeepCountdown keepCountdown;
     private InputPolicy policy = InputPolicy.DEFAULT;
     private volatile boolean linkWanted;
+    /** Ask PocketPC on the PC to switch Windows HDR off while this SDR stream runs (see {@link #setCleanSdr}). */
+    private volatile boolean cleanSdr;
+    /** "SDR · HEVC Main · 8-bit" and why, once the stream says (first line of the exit menu), else null. */
+    private String streamMode;
     private volatile LiveStream liveStream;
     private Thread linkThread;
     private boolean started;
@@ -564,6 +568,27 @@ public final class StreamSafety {
         return unit * 96 + (width - height * 16f / 9f);
     }
 
+    /**
+     * Clean SDR: while this stream is SDR, PocketPC on the PC switches Windows HDR off (and back on 10 seconds after
+     * the stream ends), because an HDR desktop sent as SDR looks washed out. Call before {@link #onStreamStarted()};
+     * a change later reconnects the link with the new choice.
+     */
+    public void setCleanSdr(boolean on) {
+        if (cleanSdr == on) {
+            return;
+        }
+        cleanSdr = on;
+        LimeLog.info("PocketPC: clean SDR " + (on ? "on" : "off") + " for this stream");
+        if (linkPc != null) {
+            restartLink();
+        }
+    }
+
+    /** What the stream is ("SDR · HEVC Main · 8-bit") and why, for the exit menu. */
+    public void setStreamMode(String line, String why) {
+        streamMode = why == null || why.isEmpty() ? line : line + " — " + why;
+    }
+
     /** The stream is up: start the watchdog and the PC link, and ask about newly enabled controls. */
     public void onStreamStarted() {
         if (started) {
@@ -671,6 +696,11 @@ public final class StreamSafety {
     private void showExitMenu() {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
+        if (streamMode != null) {
+            // What the stream is (HDR10 or SDR, codec, bit depth): tapping it explains the HDR setting.
+            labels.add(streamMode);
+            actions.add(this::explainStreamMode);
+        }
         labels.add(activity.getString(R.string.pocketpc_stream_disconnect));
         actions.add(host::disconnect);
         if (isEditingControls()) {
@@ -705,6 +735,11 @@ public final class StreamSafety {
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    private void explainStreamMode() {
+        tell(R.string.pocketpc_hdr_mode_title, activity.getString(R.string.pocketpc_hdr_mode_explain, streamMode,
+                activity.getString(cleanSdr ? R.string.pocketpc_hdr_clean_sdr_active : R.string.pocketpc_hdr_clean_sdr_inactive)));
     }
 
     public static boolean isAutoKeyboard(Context context) {
@@ -1298,7 +1333,7 @@ public final class StreamSafety {
                     setNeedsUnlock(true);
                     throw new IOException("PocketPC is locked: no session for the stream's link to the PC");
                 }
-                LiveStream stream = client.openLive(true, overlay);
+                LiveStream stream = client.openLive(true, overlay, cleanSdr);
                 setNeedsUnlock(false);
                 liveStream = stream;
                 linkClient = client;

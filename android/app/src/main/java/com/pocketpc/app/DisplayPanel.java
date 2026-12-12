@@ -27,9 +27,12 @@ import java.util.Map;
 
 /**
  * Screens: brightness, contrast and on/off per monitor, plus "All screens" when there are several.
- * Brightness goes through the monitor's own control (DDC/CI) or Windows dimming (the PC's colour table), whichever
- * the PC uses for that monitor; "Change" picks it. The PC switches a monitor to Windows dimming by itself when the
- * monitor ignores brightness, and this panel says so.
+ * Brightness goes through the monitor's own control (DDC/CI) or Windows dimming, whichever the PC uses for that
+ * monitor; "Change" picks it. The PC switches a monitor to Windows dimming by itself when the monitor ignores
+ * brightness (or has no DDC/CI, like the MSI MAG 242F), and this panel says so. Windows dimming is the colour table
+ * while Windows HDR is off and Windows' "SDR content brightness" while it's on; the PC checks each change by reading it
+ * back, and the first time a way is used this panel asks whether the screen really got darker (the read-back can't see
+ * the screen). With the colour table, Windows normally stops at about half; "Allow darker dimming" changes that.
  * Sliders send at most one command per {@link #SEND_INTERVAL_MS} while dragged and the final value on release;
  * the PC writes only the latest value to the monitor. Updates from the PC never move a slider that's being touched.
  */
@@ -56,6 +59,10 @@ final class DisplayPanel implements RemotePanel {
     private boolean enabled = true;
     /** Privacy mode is on: the PC refuses screen changes until it's off, so the controls are paused. */
     private boolean locked;
+    /** Windows' limit on colour-table dimming: "default" (about half), "full" or null (the PC doesn't say). */
+    private String gammaRange;
+    /** Darker dimming was allowed and counts after the PC restarts. */
+    private boolean gammaRangeRestart;
 
     DisplayPanel(Context context, LinearLayout root, Commands commands) {
         this.context = context;
@@ -76,6 +83,8 @@ final class DisplayPanel implements RemotePanel {
             structure = newStructure;
         }
         locked = !section.isNull("locked") && section.optString("locked", "").length() > 0;
+        gammaRange = section.isNull("gammaRange") ? null : section.optString("gammaRange", null);
+        gammaRangeRestart = section.optBoolean("gammaRangeRestart", false);
         lockedNote.setVisibility(locked ? View.VISIBLE : View.GONE);
         update(monitors, section.optBoolean("scanning", false));
         setEnabled(enabled);
@@ -206,6 +215,10 @@ final class DisplayPanel implements RemotePanel {
         private final Level contrast;
         private final Switch power;
         private final TextView note;
+        /** "Did the screen get darker?" with Yes / No (see {@link #askIfDarker}). */
+        private final LinearLayout darkerQuestion;
+        /** Lets colour-table dimming go further than Windows' usual half (asks on the PC). */
+        private final Button allowDarker;
         private JSONArray methods;
         private String choice = "auto";
         private boolean updatingSwitch;
@@ -277,6 +290,37 @@ final class DisplayPanel implements RemotePanel {
             note.setVisibility(View.GONE);
             root.addView(note);
 
+            if (VIA_WINDOWS.equals(via) || (methods != null && methods.toString().contains(VIA_WINDOWS))) {
+                darkerQuestion = new LinearLayout(context);
+                darkerQuestion.setOrientation(LinearLayout.HORIZONTAL);
+                darkerQuestion.setGravity(Gravity.CENTER_VERTICAL);
+                TextView question = text(context.getString(R.string.pocketpc_remote_dimming_question));
+                darkerQuestion.addView(question, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                Button yes = new Button(context);
+                yes.setText(R.string.pocketpc_remote_dimming_yes);
+                yes.setOnClickListener(v -> confirmDimming(true));
+                darkerQuestion.addView(yes);
+                controls.add(yes);
+                Button no = new Button(context);
+                no.setText(R.string.pocketpc_remote_dimming_no);
+                no.setOnClickListener(v -> confirmDimming(false));
+                darkerQuestion.addView(no);
+                controls.add(no);
+                darkerQuestion.setVisibility(View.GONE);
+                root.addView(darkerQuestion);
+
+                allowDarker = new Button(context);
+                allowDarker.setText(R.string.pocketpc_remote_allow_darker);
+                allowDarker.setOnClickListener(v -> askAllowDarker());
+                allowDarker.setVisibility(View.GONE);
+                root.addView(allowDarker, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                controls.add(allowDarker);
+            } else {
+                darkerQuestion = null;
+                allowDarker = null;
+            }
+
             if (!ddc && brightness == null) {
                 note.setText(noDdcText(m.isNull("noDdcReason") ? "" : m.optString("noDdcReason")));
                 note.setVisibility(View.VISIBLE);
@@ -321,9 +365,7 @@ final class DisplayPanel implements RemotePanel {
                 // The PC gave up on the monitor's own brightness: say why, and how to try it again.
                 text = context.getString(R.string.pocketpc_remote_brightness_ignored, name);
             } else if (windowsError != null) {
-                text = context.getString("gamma_unreadable".equals(windowsError)
-                        ? R.string.pocketpc_remote_windows_dim_unreadable
-                        : R.string.pocketpc_remote_windows_dim_refused);
+                text = windowsErrorText(windowsError);
             } else if (!ddc) {
                 // The PC asks a silent screen again a few times (it may have been waking up); say so until it gives up.
                 String reason = VIA_WINDOWS.equals(via) ? context.getString(R.string.pocketpc_remote_no_ddc_windows) : noDdc;
@@ -341,18 +383,68 @@ final class DisplayPanel implements RemotePanel {
                     text += "\n" + context.getString(R.string.pocketpc_remote_brightness_try_windows);
                 }
             }
+            // Windows dimming: what the user said about it, and Windows HDR switched off by PocketPC (or not back on).
+            String way = m.isNull("dimmingWay") ? null : m.optString("dimmingWay", null);
+            boolean dimmed = VIA_WINDOWS.equals(via) && has(m, "brightness") && m.optInt("brightness") < 100;
+            Boolean confirmed = has(m, "dimmingConfirmed") ? m.optBoolean("dimmingConfirmed") : null;
+            if (VIA_WINDOWS.equals(via) && Boolean.FALSE.equals(confirmed) && windowsError == null) {
+                text = join(text, context.getString("sdrWhite".equals(way)
+                        ? R.string.pocketpc_remote_dimming_not_seen_sdr_white
+                        : R.string.pocketpc_remote_dimming_not_seen_color_table));
+            }
+            text = join(text, hdrNote(m));
+            boolean tableLimited = VIA_WINDOWS.equals(via) && "colorTable".equals(way) && "default".equals(gammaRange)
+                    && ((has(m, "windowsFloor") && m.optInt("windowsFloor") > LOWEST_WINDOWS_DIMMING) || Boolean.FALSE.equals(confirmed));
+            if (VIA_WINDOWS.equals(via) && "colorTable".equals(way) && "full".equals(gammaRange) && gammaRangeRestart) {
+                text = join(text, context.getString(R.string.pocketpc_remote_allow_darker_restart));
+            }
             if (text != null) {
                 note.setText(text);
                 note.setVisibility(View.VISIBLE);
             } else if (brightness != null || contrast != null || power != null) {
                 note.setVisibility(View.GONE);
             }
+            if (darkerQuestion != null) {
+                darkerQuestion.setVisibility(dimmed && confirmed == null && windowsError == null && way != null
+                        ? View.VISIBLE : View.GONE);
+            }
+            if (allowDarker != null) {
+                allowDarker.setVisibility(tableLimited ? View.VISIBLE : View.GONE);
+            }
+        }
+
+        /** The answer to "Did the screen get darker?": the PC keeps it for this screen and this way of dimming. */
+        private void confirmDimming(boolean worked) {
+            if (darkerQuestion != null) {
+                darkerQuestion.setVisibility(View.GONE);
+            }
+            try {
+                commands.send("display.confirmDimming", new JSONObject().put("monitor", id).put("worked", worked));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private void askAllowDarker() {
+            new AlertDialog.Builder(context)
+                    .setTitle(R.string.pocketpc_remote_allow_darker_title)
+                    .setMessage(R.string.pocketpc_remote_allow_darker_message)
+                    .setPositiveButton(R.string.pocketpc_remote_allow_darker_go,
+                            (dialog, which) -> commands.send("display.allowDarkerDimming", new JSONObject()))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
         }
 
         /** "Brightness: the screen's own (DDC/CI) · automatic", with the tip that fits it. */
         private String methodLine(JSONObject m) {
             String line;
-            if (VIA_WINDOWS.equals(via)) {
+            boolean sdrWhite = "sdrWhite".equals(m.isNull("dimmingWay") ? null : m.optString("dimmingWay", null));
+            if (VIA_WINDOWS.equals(via) && sdrWhite) {
+                // Windows HDR is on: dimming is Windows' "SDR content brightness" (80 nits at the lowest).
+                line = has(m, "windowsFloor") && m.optInt("windowsFloor") > LOWEST_WINDOWS_DIMMING
+                        ? context.getString(R.string.pocketpc_remote_brightness_via_sdr_white_floor, m.optInt("windowsFloor"))
+                        : context.getString(R.string.pocketpc_remote_brightness_via_sdr_white);
+            } else if (VIA_WINDOWS.equals(via)) {
                 line = has(m, "windowsFloor") && m.optInt("windowsFloor") > LOWEST_WINDOWS_DIMMING
                         ? context.getString(R.string.pocketpc_remote_brightness_via_windows_floor, m.optInt("windowsFloor"))
                         : context.getString(R.string.pocketpc_remote_brightness_via_windows);
@@ -365,7 +457,9 @@ final class DisplayPanel implements RemotePanel {
             if (VIA_MONITOR.equals(via) && methods != null && methods.length() > 2) {
                 line += "\n" + context.getString(R.string.pocketpc_remote_brightness_monitor_tip);
             } else if (VIA_WINDOWS.equals(via)) {
-                line += "\n" + context.getString(R.string.pocketpc_remote_brightness_windows_tip);
+                line += "\n" + context.getString(sdrWhite
+                        ? R.string.pocketpc_remote_brightness_sdr_white_tip
+                        : R.string.pocketpc_remote_brightness_windows_tip);
             }
             return line;
         }
@@ -411,6 +505,52 @@ final class DisplayPanel implements RemotePanel {
                     .setNegativeButton(android.R.string.cancel, null)
                     .show();
         }
+    }
+
+    /** Why Windows dimming didn't happen on this screen (the PC checked by reading it back). */
+    private String windowsErrorText(String error) {
+        switch (error) {
+            case "gamma_unreadable":
+                return context.getString(R.string.pocketpc_remote_windows_dim_unreadable);
+            case "gamma_unavailable":
+                return context.getString(R.string.pocketpc_remote_windows_dim_unavailable);
+            case "sdr_white_refused":
+                return context.getString(R.string.pocketpc_remote_sdr_white_refused);
+            case "sdr_white_lowest":
+                return context.getString(R.string.pocketpc_remote_sdr_white_lowest);
+            case "sdr_white_unreadable":
+                return context.getString(R.string.pocketpc_remote_sdr_white_unreadable);
+            default:
+                return context.getString(R.string.pocketpc_remote_windows_dim_refused);
+        }
+    }
+
+    /** Windows HDR switched off by PocketPC for a clean SDR stream or privacy mode, or not back on yet. */
+    private String hdrNote(JSONObject m) {
+        String text = null;
+        JSONArray heldBy = m.optJSONArray("hdrHeldBy");
+        if (heldBy != null && heldBy.length() > 0) {
+            boolean stream = heldBy.toString().contains("\"stream\"");
+            boolean privacy = heldBy.toString().contains("\"privacy\"");
+            text = context.getString(stream && privacy ? R.string.pocketpc_remote_hdr_held_both
+                    : stream ? R.string.pocketpc_remote_hdr_held_stream : R.string.pocketpc_remote_hdr_held_privacy);
+        }
+        String error = m.isNull("hdrError") ? null : m.optString("hdrError", null);
+        if ("hdr_off_refused".equals(error)) {
+            text = join(text, context.getString(R.string.pocketpc_remote_hdr_off_refused));
+        } else if ("hdr_on_refused".equals(error)) {
+            text = join(text, context.getString(R.string.pocketpc_remote_hdr_on_refused));
+        } else if ("hdr_on_waiting".equals(error)) {
+            text = join(text, context.getString(R.string.pocketpc_remote_hdr_on_waiting));
+        }
+        return text;
+    }
+
+    private static String join(String first, String second) {
+        if (second == null) {
+            return first;
+        }
+        return first == null ? second : first + "\n" + second;
     }
 
     private String noDdcText(String reason) {

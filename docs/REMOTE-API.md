@@ -17,7 +17,7 @@ the PC), and a **session token** from a recent passkey unlock in the `X-PocketPC
 |---|---|
 | `GET /v1/remote/state` | `{"remoteApi":1,"sections":{…}}`: every section the PC offers right now |
 | `POST /v1/remote/command` with `{"action":"…","args":{…}}` | `{"ok":true,"result":{…}}`, or an error (below) |
-| `GET /v1/remote/live` | A live connection (Server-Sent Events, `text/event-stream`), below. `?stream=1` while the phone streams, `&overlay=1` when its on-screen controller is shown |
+| `GET /v1/remote/live` | A live connection (Server-Sent Events, `text/event-stream`), below. `?stream=1` while the phone streams, `&overlay=1` when its on-screen controller is shown, `&sdr=1` when the stream is SDR and the phone wants Windows HDR off meanwhile (Clean SDR) |
 | `GET /v1/remote/input` | The touchpad: a WebSocket of mouse and keyboard events ([Touchpad](#touchpad)) |
 | `GET /v1/auth/status`, `POST /v1/auth/challenge`, `/register`, `/unlock`, `/lock` | The passkey lock ([Passkey and sessions](#passkey-and-sessions)); these need pairing but no session |
 
@@ -52,6 +52,8 @@ actions; this document lists them as they arrive.
 | `display.setPower` | `{"monitor":"…" \| "all","on":true \| false}` | none | step 2 |
 | `display.setBrightnessMethod` | `{"monitor":"…","method":"auto" \| "monitor" \| "windows"}` | none (how that monitor's brightness slider works; kept in `display.json`) | brightness fix |
 | `display.refresh` | none | none (finds the monitors again, and gives the monitor's own brightness another try where "auto" had switched to Windows dimming; the new list arrives as a `display` update) | step 2 |
+| `display.confirmDimming` | `{"monitor":"…","worked":true \| false}` | none (the answer to "Did the PC's screen get darker?" for that monitor's current way of Windows dimming, `dimmingWay`; kept in `display.json`) | HDR brightness |
+| `display.allowDarkerDimming` | none | `{"restartNeeded":true \| false}` (sets `GdiIcmGammaRange` = 256 so the colour table can dim further; Windows asks for permission on the PC, and it counts after a restart) | HDR brightness |
 | `privacy.set` | `{"on":true \| false}` | none | step 3 |
 | `privacy.setMethod` | `{"monitor":"…","method":"auto" \| "off" \| "dim" \| "cover" \| "dimCover"}` | none | step 3 |
 | `privacy.setOptions` | `{"muteSound":true \| false, "lightsOff":true \| false}` (either or both) | none (applies at once while privacy mode is on); `lightsOff:true` is `409 not_supported` on a PC without lighting support | step 4, `lightsOff` step 9 |
@@ -94,6 +96,9 @@ until it's off, so it can restore them exactly).
 `display.setBrightnessMethod` errors: `unknown_monitor` (404), `no_ddc` (409, `"monitor"` on a monitor without
 DDC/CI brightness), `not_supported` (409, `"windows"` where Windows can't dim that screen, e.g. a virtual one),
 `invalid_args` (unknown method) and `privacy_on` (409).
+`display.confirmDimming` errors: `unknown_monitor` (404) and `not_supported` (409, the monitor isn't on Windows
+dimming). `display.allowDarkerDimming` errors: `not_allowed` (409, Windows' permission prompt on the PC was declined
+or not answered within 2 minutes) and `not_supported` (409, not a Windows PC).
 `privacy.setMethod` errors: `unknown_monitor` (404), `not_supported` (409, the method isn't in the monitor's
 `available` list) and `invalid_args` (unknown method name). While privacy mode is on, the monitor switches to the new
 method at once.
@@ -170,6 +175,8 @@ roles: console, multimedia, communications).
 ```json
 {
   "scanning": false,
+  "gammaRange": "default",
+  "gammaRangeRestart": false,
   "monitors": [
     {
       "id": "m1a2b3c4d5e",
@@ -186,6 +193,14 @@ roles: console, multimedia, communications).
       "brightnessIgnored": true,
       "windowsFloor": 50,
       "windowsError": null,
+      "colorMode": "hdr",
+      "hdrSupported": true,
+      "sdrWhiteNits": 200,
+      "bitsPerColor": 10,
+      "dimmingWay": "sdrWhite",
+      "dimmingConfirmed": null,
+      "hdrHeldBy": null,
+      "hdrError": null,
       "contrast": 70,
       "canTurnOff": true,
       "on": true,
@@ -222,6 +237,28 @@ roles: console, multimedia, communications).
     `windowsFloor` is the lowest percent this PC's Windows accepted for that screen (`null` until a limit was
     found). `brightness` is the dimming level. `windowsError` is `"gamma_unreadable"` or `"gamma_refused"` when
     dimming failed, else `null`.
+  - **Windows dimming follows Windows HDR** (`dimmingWay`): `"colorTable"` while HDR is off (the colour table
+    above), `"sdrWhite"` while HDR is on, because Windows ignores colour tables in HDR. Then it lowers Windows' "SDR
+    content brightness" (Settings › Display › HDR): 100 % is the value you had set (`sdrWhiteNits` while not dimmed),
+    lower percents scale it down to Windows' lowest, 80 nits (`windowsFloor` shows where that is). Every change is
+    read back; `windowsError` is `"sdr_white_refused"` (Windows didn't take it), `"sdr_white_lowest"` (asked for
+    darker than 80 nits) or `"sdr_white_unreadable"` (Windows didn't report it back), and also `"gamma_unavailable"`
+    when a screen has no colour table. The colour mode is checked every 3 s: when HDR is switched on or off, the same
+    level moves to the other way, and the original SDR content brightness is put back exactly when dimming ends (also
+    if HDR was off by then: it's put back the next time HDR is on).
+  - `dimmingConfirmed`: what you answered to "Did the PC's screen get darker?" for this screen and way (`true`,
+    `false`, or `null` before any answer). The PC reads every change back from Windows, but only you can see the
+    screen; `display.confirmDimming` records it.
+  - `colorMode` is `"sdr"`, `"wcg"` (wide colour without HDR) or `"hdr"`; `hdrSupported` whether the screen can do
+    HDR; `bitsPerColor` the bit depth Windows sends to it. All `null` when Windows doesn't say.
+  - `hdrHeldBy` lists who switched Windows HDR off on this screen: `"stream"` (a phone streams with `sdr=1`) and/or
+    `"privacy"`; `null` when nobody did. It comes back on when the last one lets go (a stream: 10 s after it ended),
+    at the next start after a crash, and with the emergency hotkey. HDR that was already off is never switched on.
+    `hdrError` is `"hdr_off_refused"`, `"hdr_on_refused"` or `"hdr_on_waiting"` (retried every 3 s), else `null`.
+- `gammaRange` is Windows' limit on colour-table dimming: `"default"` (about half way down at most), `"full"`
+  (`GdiIcmGammaRange` = 256) or `null` (not a Windows PC). `gammaRangeRestart` is `true` when it was changed since
+  Windows started (it counts after a restart).
+- Windows dimming is put back after **60 s without any phone connected** (a short drop doesn't flash the screen).
   - `null`: no brightness control (e.g. a virtual screen).
 - `brightnessMethod` is the choice for that monitor, `brightnessMethods` the choices it offers (`"auto"` always,
   `"monitor"` with DDC/CI brightness, `"windows"` where Windows can dim it). `"auto"` uses the monitor's own control
@@ -546,12 +583,15 @@ The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only b
 | `bye` (just before the PC closes it) | `{"reason":"revoked" \| "remote_not_allowed" \| "shutting_down" \| "session_expired" \| "locked"}` |
 
 The stream screen opens its own live connection with `?stream=1` (and `&overlay=1` when the on-screen controller is
-shown), only to follow the `input`, `textFocus` and `foregroundApp` sections. It opens the phone's keyboard when
+shown, `&sdr=1` when the stream is SDR and Clean SDR is on), only to follow the `input`, `textFocus` and
+`foregroundApp` sections. With `sdr=1` the PC switches Windows HDR off on every screen that has it on (see `hdrHeldBy`)
+while the connection is open, and back on 10 s after the last such connection ends. It opens the phone's keyboard when
 `textFocus.editable` changes to `true` (not from the snapshot, so reconnecting doesn't pop it up), and closes it again
 on `false` only if it opened it that way. When `foregroundApp.app` changes (the snapshot counts: the game may already
 be running), the game controls follow what was remembered for that program on the phone; a program with nothing
 remembered leaves them as they are. That's how the PC knows a phone streams, and lets go of what it held when
-the connection ends. It's logged as `remote.live (streaming)` or `remote.live (streaming, on-screen controller)`.
+the connection ends. It's logged as `remote.live (streaming)`, `remote.live (streaming, on-screen controller)`, with `, SDR` added for
+`sdr=1`.
 
 - If nothing changed for 20 s, the PC sends a keep-alive comment line (`: ping`). The phone gives up after 65 s of
   silence and reconnects.

@@ -89,6 +89,7 @@ import java.util.Locale;
 
 import com.pocketpc.app.StreamSafety;
 import com.pocketpc.core.OverlaySafety;
+import com.pocketpc.core.StreamColor;
 
 
 public class Game extends Activity implements SurfaceHolder.Callback,
@@ -162,6 +163,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
+
+    // PocketPC: HDR or SDR. What was asked before the stream, what the PC really sends, and the PC's HDR switch.
+    private StreamColor.Reason hdrRequest = StreamColor.Reason.OFF_CHOSEN;
+    private StreamColor.Reason hdrResult;
+    /** The PC's last word on HDR (setHdrMode), or null when it hasn't said. */
+    private Boolean pcHdr;
+    /** "SDR · HEVC Main · 8-bit", shown under the performance overlay and in the exit menu. */
+    private String streamModeLine;
+    private String lastPerfText;
 
     private WifiManager.WifiLock highPerfWifiLock;
     private WifiManager.WifiLock lowLatencyWifiLock;
@@ -373,34 +383,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         GlPreferences glPrefs = GlPreferences.readPreferences(this);
         MediaCodecHelper.initialize(this, glPrefs.glRenderer);
 
-        // Check if the user has enabled HDR
-        boolean willStreamHdr = false;
-        if (prefConfig.enableHdr) {
-            // Start our HDR checklist
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                Display display = getWindowManager().getDefaultDisplay();
-                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
+        // PocketPC: HDR setting Auto (default) / On / Off against this phone's screen; the decoder is checked below.
+        boolean screenHdr10 = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Display display = getWindowManager().getDefaultDisplay();
+            Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
 
-                // We must now ensure our display is compatible with HDR10
-                if (hdrCaps != null) {
-                    // getHdrCapabilities() returns null on Lenovo Lenovo Mirage Solo (vega), Android 8.0
-                    for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                        if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                            willStreamHdr = true;
-                            break;
-                        }
+            // We must now ensure our display is compatible with HDR10
+            if (hdrCaps != null) {
+                // getHdrCapabilities() returns null on Lenovo Lenovo Mirage Solo (vega), Android 8.0
+                for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
+                    if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
+                        screenHdr10 = true;
+                        break;
                     }
                 }
-
-                if (!willStreamHdr) {
-                    // Nope, no HDR for us :(
-                    Toast.makeText(this, "Display does not support HDR10", Toast.LENGTH_LONG).show();
-                }
-            }
-            else {
-                Toast.makeText(this, "HDR requires Android 7.0 or later", Toast.LENGTH_LONG).show();
             }
         }
+        boolean willStreamHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && StreamColor.wantsTenBitDecoder(prefConfig.hdrMode, screenHdr10);
 
         // Check if the user has enabled performance stats overlay
         if (prefConfig.enablePerfOverlay) {
@@ -428,9 +429,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 this);
 
         // Don't stream HDR if the decoder can't support it
-        if (willStreamHdr && !decoderRenderer.isHevcMain10Hdr10Supported() && !decoderRenderer.isAv1Main10Supported()) {
-            willStreamHdr = false;
-            Toast.makeText(this, "Decoder does not support HDR10 profile", Toast.LENGTH_LONG).show();
+        boolean decoderMain10 = decoderRenderer.isHevcMain10Hdr10Supported() || decoderRenderer.isAv1Main10Supported();
+        hdrRequest = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? StreamColor.request(prefConfig.hdrMode, screenHdr10, decoderMain10)
+                : (StreamColor.OFF.equals(prefConfig.hdrMode) ? StreamColor.Reason.OFF_CHOSEN : StreamColor.Reason.PHONE_SCREEN);
+        willStreamHdr = hdrRequest == StreamColor.Reason.HDR;
+        LimeLog.info("PocketPC: HDR setting " + prefConfig.hdrMode + ", screen HDR10 " + screenHdr10
+                + ", 10-bit decoder " + decoderMain10 + ": " + hdrRequest);
+        if (StreamColor.ON.equals(prefConfig.hdrMode) && !willStreamHdr) {
+            // Asked for HDR on purpose: say why it isn't (Auto says it in the stream's mode line instead).
+            Toast.makeText(this, getString(R.string.pocketpc_hdr_not_possible, hdrReasonText(hdrRequest)), Toast.LENGTH_LONG).show();
         }
 
         // Display a message to the user if HEVC was forced on but we still didn't find a decoder
@@ -2666,7 +2674,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connecting = false;
                 updatePipAutoEnter();
 
-                // PocketPC: watchdog, link to PocketPC on the PC, "keep the on-screen controller?"
+                // PocketPC: what the stream is (HDR10 or SDR, codec, bit depth), then the clean-SDR choice for the
+                // link before it starts: watchdog, link to PocketPC on the PC, "keep the on-screen controller?"
+                updateStreamColor(true);
                 if (streamSafety != null) {
                     streamSafety.onStreamStarted();
                 }
@@ -2746,6 +2756,68 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
+        runOnUiThread(() -> {
+            pcHdr = enabled;
+            if (connected) {
+                updateStreamColor(false);
+            }
+        });
+    }
+
+    /**
+     * PocketPC: works out what the stream really is from the HDR request, the video the PC sends (8 or 10-bit) and the
+     * PC's HDR switch; shows it (a short note at the start, then the performance overlay and the exit menu) and tells
+     * the PC link whether to keep Windows HDR off for an SDR stream (clean SDR).
+     */
+    private void updateStreamColor(boolean atStart) {
+        int videoFormat = decoderRenderer.getActiveVideoFormat();
+        boolean tenBit = (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
+        String codec = null;
+        if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
+            codec = "H.264";
+        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
+            codec = "HEVC";
+        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0) {
+            codec = "AV1";
+        }
+        StreamColor.Reason result = StreamColor.result(hdrRequest, tenBit, pcHdr);
+        String line = StreamColor.modeLine(result, codec, tenBit);
+        boolean changed = result != hdrResult || !line.equals(streamModeLine);
+        hdrResult = result;
+        streamModeLine = line;
+        String why = result == StreamColor.Reason.HDR ? null : hdrReasonText(result);
+        if (streamSafety != null) {
+            streamSafety.setStreamMode(line, why);
+            streamSafety.setCleanSdr(StreamColor.cleanSdr(result, prefConfig.cleanSdr));
+        }
+        if (changed) {
+            LimeLog.info("PocketPC: stream is " + line + (why != null ? " (" + why + ")" : ""));
+            if (lastPerfText != null) {
+                performanceOverlayView.setText(lastPerfText + "\n" + line);
+            }
+            if (atStart || result == StreamColor.Reason.HDR) {
+                Toast.makeText(this, why == null ? line : line + "\n" + why, Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /** Why the stream is SDR, as the user reads it. */
+    private String hdrReasonText(StreamColor.Reason reason) {
+        switch (reason) {
+            case OFF_CHOSEN:
+                return getString(R.string.pocketpc_hdr_why_off);
+            case PHONE_SCREEN:
+                return getString(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? R.string.pocketpc_hdr_why_phone_screen : R.string.pocketpc_hdr_why_old_android);
+            case PHONE_DECODER:
+                return getString(R.string.pocketpc_hdr_why_phone_decoder);
+            case PC_ENCODER:
+                return getString(R.string.pocketpc_hdr_why_pc_encoder);
+            case PC_DESKTOP_SDR:
+                return getString(R.string.pocketpc_hdr_why_pc_desktop);
+            default:
+                return "";
+        }
     }
 
     @Override
@@ -2921,7 +2993,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                performanceOverlayView.setText(text);
+                // PocketPC: the stream's mode (HDR10 or SDR, codec, bit depth) under Moonlight's numbers
+                lastPerfText = text;
+                performanceOverlayView.setText(streamModeLine == null ? text : text + "\n" + streamModeLine);
             }
         });
     }

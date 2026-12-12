@@ -90,14 +90,15 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
 - **Screens on the PC:** the companion finds your monitors when it starts and again whenever Windows reports a display
   change, so the phone's list stays current. Monitor "off" is the monitor's own standby (DDC/CI): Windows stays
   unlocked and awake, and your programs keep running.
-- **Your MSI MAG 242F** does answer DDC/CI on HDMI: the hardware check's first scan just caught it not answering. A
-  monitor that doesn't answer is now asked again after 5 s, 15 s, 1 min and 5 min (the phone shows "asking it
-  again…"), and every change is read back from the monitor: if it doesn't report the new value, the phone says
-  "didn't confirm" and shows what the monitor really reports. To see what the PC finds, run
-  `PocketPC.exe --list-monitors` and open `%TEMP%\pocketpc-monitors.json`.
-- **Your MAG 242F's brightness slider did nothing:** see the next section. In short: each change is now tried 3 times
-  and checked, the phone shows Windows' own reason when the monitor refuses, and if the monitor still ignores it the
-  slider switches to Windows dimming, which always works (darker only).
+- **Your MSI MAG 242F has no DDC/CI** (Windows gives PocketPC no handle to talk to it, `no_handle`), so its
+  backlight can't be set from the PC. Its brightness slider uses **Windows dimming** instead, which follows Windows
+  HDR: see [Brightness on your MSI MAG 242F (SDR and HDR)](#brightness-on-your-msi-mag-242f-sdr-and-hdr). A monitor
+  that doesn't answer DDC/CI is still asked again after 5 s, 15 s, 1 min and 5 min (the phone shows "asking it
+  again…"), in case it was only waking up. To see what the PC finds, run `PocketPC.exe --list-monitors` and open
+  `%TEMP%\pocketpc-monitors.json` (it now also lists each screen's colour mode and Windows' dimming limit).
+- **Why the slider "worked" but nothing changed:** with Windows HDR on, Windows ignores colour tables but still reads
+  back the table that was written, so the old check passed while the screen stayed the same. Now HDR is detected and
+  a way that really dims in HDR is used, and you're asked once whether the screen got darker.
 
 ### When the brightness slider doesn't change the screen
 The slider used to send one DDC/CI command and hope. On your PC (MSI MAG 242F, HDMI, Radeon RX 580) DDC/CI is
@@ -134,6 +135,36 @@ Windows dimming is **never left behind**: it's put back to normal when PocketPC 
 starts), reset after a crash or in safe mode, and undone by the emergency hotkey and by "dark screens come back".
 If Night light or a colour tool (f.lux, the AMD software's colour settings) changes the picture, PocketPC leaves it
 alone instead of fighting it. Privacy mode keeps working as before and puts the dimmed level back when it ends.
+
+### Brightness on your MSI MAG 242F (SDR and HDR)
+The MAG 242F has no DDC/CI, so PocketPC can't change its backlight. It dims the picture the PC sends instead, and the
+way depends on whether Windows HDR is on for that screen (the phone says which, under the slider):
+
+| Windows HDR | How the slider dims | How far | The stream and screen capture |
+|---|---|---|---|
+| **Off** (SDR) | The screen's **colour table** on the graphics card (gamma ramp) | About **50 %** with Windows' default limit; further with **Allow darker dimming** (below) | Keep the **normal picture**: the table is applied after capture, on the way to the cable |
+| **On** (HDR) | Windows' **SDR content brightness** (Settings › System › Display › HDR) | From your own setting down to Windows' lowest, **80 nits**. HDR videos and games keep their own brightness | Get darker too (capture sees what Windows composes). **Clean SDR** (on by default) switches HDR off while the phone streams, so the colour table is used and the stream stays normal |
+
+- **Every change is checked** by reading it back from Windows; a value Windows didn't take is never reported as done,
+  and the phone says why (e.g. "Windows wouldn't change this screen's SDR content brightness"). Because a read-back
+  can't see the screen, the first time each way is used the phone asks **"Did the PC's screen get darker?"**. **No**
+  is remembered for that screen and shows what usually blocks it: on your RX 580, **Radeon Software › Display ›
+  Custom Color** (and Color Temperature Control) must be off, and Night light or a colour tool can hold the picture.
+- **Switching HDR on or off while dimmed** moves the same level to the other way within 3 seconds.
+- **The exact original is always put back**: the original colour table and the original SDR content brightness (to
+  the nit) when you move the slider back to full, when PocketPC closes, **60 seconds after the last phone
+  disconnected**, after a crash (at the next start), in safe mode, with the emergency hotkey (Ctrl+Alt+Shift+P) and
+  with "dark screens come back". If HDR was switched off in between, the SDR content brightness is put back the next
+  time HDR is on.
+- **Allow darker dimming** (colour table only): Windows normally refuses colour tables darker than about half. One
+  registry setting, `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM\GdiIcmGammaRange` = **256** (the
+  value colour-calibration tools use), lifts that. PocketPC sets it only when you ask: the phone's **Allow darker
+  dimming** button (shown when the colour table is stuck at its limit) or the tray menu's **Allow darker Windows
+  dimming…**. Windows asks for administrator permission on the PC, and it counts **after a restart**. To undo it, run
+  `PocketPC.exe --default-dimming-limit` (Windows asks for permission again) and restart.
+- **Check it on the PC:** **Self-check… › Test dimming** dims each screen for about 2 seconds with the way that fits
+  its current mode, reads it back, says whether screen capture still saw the normal picture, and puts the exact value
+  back. The colour mode and the dimming way also appear in the self-check's **Monitors** lines.
 
 ### Privacy mode
 Hides the screens from the room while the PC keeps working. Windows stays unlocked and awake, and screen capture
@@ -842,6 +873,58 @@ PocketPC never asks your router to open anything. To check that nothing else did
 If anything is open: in Sunshine's web page → **Configuration** → **Network** → **UPnP: Disabled**, delete the rules on
 the router, and restart the PC.
 
+## HDR streaming
+**On your setup the stream is SDR, with correct colours.** Your PC can do HDR, but the phone can't show it:
+
+| Part | HDR? |
+|---|---|
+| MSI MAG 242F + Windows HDR | ✅ HDR is on (it's an "HDR Ready" 1080p screen, about 300 nits) |
+| Radeon RX 580 encoder (VCE 3.4) | ❌ HEVC 8-bit only, no 10-bit and no AV1 |
+| Intel UHD 630 encoder (Quick Sync) | ⚠️ can encode HEVC Main10, but Sunshine captures and encodes on the graphics chip the screen is plugged into, and most motherboards' HDMI output can't do HDR |
+| Redmi Note 14 4G screen | ❌ doesn't report HDR10 to Android (that's also why Moonlight showed no HDR option) |
+| Redmi Note 14 4G decoder (Helio G99) | Checked when the stream starts |
+
+So **Auto streams SDR** on your phone, and says why. A phone with an HDR10 screen gets HDR10 when the PC sends it.
+
+**The washed-out picture, and the fix (Clean SDR).** With Windows HDR on, an SDR stream gets the HDR desktop
+converted to SDR, which looks washed out (grey blacks, pale colours) or too bright. The phone can't repair that: the
+detail is gone before the video leaves the PC. So with **Clean SDR** (on by default), when the stream is SDR the
+phone asks PocketPC to **switch Windows HDR off while you stream**: Windows then draws a real SDR picture, with no
+conversion at all. HDR comes back on **10 seconds after the stream ends** (a quick reconnect doesn't switch it twice).
+PocketPC never switches on HDR that was off, and if it crashes while HDR is off, HDR comes back at its next start, in
+safe mode, and with the emergency hotkey. The Remote tab shows "Windows HDR is off while the phone streams" meanwhile.
+
+**Stream settings › HDR** (new, replaces Moonlight's HDR checkbox):
+- **Auto** (default): HDR when this phone's screen shows HDR10, its decoder plays 10-bit video and the PC sends 10-bit
+  HDR; SDR otherwise.
+- **On**: asks for HDR even when the screen doesn't report HDR10 (some phones under-report it). It still needs a
+  10-bit decoder, and on a screen without HDR the picture looks wrong.
+- **Off**: always SDR.
+- **Clean SDR** (checkbox under it, on): switch Windows HDR off on the PC while an SDR stream runs.
+
+**What the stream is, on the phone:** a short note when the stream starts (e.g. `SDR · HEVC Main · 8-bit` and the
+reason), the same line as the first item of the ✕ Exit menu (tap it for an explanation), and under Moonlight's
+performance overlay when that's on (Settings › Show performance stats). With HDR it reads `HDR10 · HEVC Main10 · 10-bit`.
+
+**How to get real HDR** (needs a phone with an HDR10 screen):
+1. Windows: Settings › System › Display › **Use HDR** on for the streamed screen.
+2. A 10-bit encoder on the graphics card the screen is plugged into: on your PC that means a newer card (AMD RX 5000
+   or later, NVIDIA GTX 10 series or later, Intel Arc). Sunshine's **Adapter Name** setting stays empty.
+3. Phone: Stream settings › HDR **Auto**; the stream's mode line says `HDR10`.
+
+**If colours look washed out:** check the stream's mode line. If it says SDR, make sure **Clean SDR** is on (Stream
+settings) and that the Remote tab says "Windows HDR is off while the phone streams". If Windows refused to switch HDR
+off, the Remote tab says so: lower Windows' **SDR content brightness** on the PC (around 30–40 %), or switch HDR off
+there yourself. If it says HDR10 but looks flat, the phone's screen probably isn't really HDR: set HDR to **Auto**.
+
+**Performance.** Clean SDR costs nothing while you stream: it's the same 8-bit SDR encode as before, plus a black
+flash of about 1–2 seconds on the PC's screen when HDR switches off at the start and back on afterwards (Sunshine
+restarts its capture once). The colour-mode check is one Windows query every 3 seconds. Real 10-bit HDR couldn't be
+measured here (none of your phone/encoder pairs can do it). From the encoders' specifications and Moonlight/Sunshine
+users' reports: expect a 10-bit HEVC encode to use roughly 10–30 % more encoder time, the stream to need about
+10–20 % more bitrate for the same quality, and latency to stay within about 1 ms of SDR on encoders that support it.
+Compare it yourself with the performance overlay (decode and network latency) on an HDR phone.
+
 ## If the phone takes over your PC's mouse: safety and ways out
 
 ### What happened (the controller lockout)
@@ -1440,6 +1523,29 @@ Hardware-test fixes ("verify, never assume"):
      is named by its own process, not by the frame Windows draws around it.
 144. **The 🎮 button is always there, also for a PC that isn't paired with PocketPC**: the controls' keys go over the
      stream itself. Only the per-program memory needs PocketPC on the PC.
+145. **With Windows HDR on, brightness uses Windows' SDR content brightness**, because Windows ignores colour tables in
+     HDR (they only read back as written). 100 % is your own setting; lower percents scale it down to Windows'
+     lowest, 80 nits, so the slider stops there and says so.
+146. **The colour mode is checked every 3 seconds**; when HDR is switched on or off, the dimming moves to the other
+     way at the same level, and each way's original is put back exactly when it's no longer used.
+147. **Windows dimming is put back 60 seconds after the last phone disconnected**, not at once, so a short Wi-Fi or
+     mobile-data drop doesn't flash the screen; the next change from a phone dims it again.
+148. **"Did the PC's screen get darker?" is asked once per screen and way** (colour table, SDR content brightness) and
+     the answer is kept in `display.json`. A "No" shows the usual causes; **Find screens again** and **Allow darker
+     dimming** ask again.
+149. **GdiIcmGammaRange = 256 is never set by itself**: only from the phone's button or the tray item, after a
+     confirmation and Windows' own permission prompt on the PC (2 minutes to answer). 256 is the value calibration
+     tools use; the default limit comes back with `--default-dimming-limit`.
+150. **HDR setting default Auto**; Moonlight's old HDR checkbox is replaced (it also needed an HDR10 screen, which is
+     what Auto does), so everyone starts on Auto.
+151. **Clean SDR is on by default** and works by switching Windows HDR off during SDR streams rather than tone mapping
+     on the phone: the phone only gets the already converted 8-bit picture, so only the PC can avoid the washed-out
+     look. HDR comes back 10 s after the stream ends; HDR that was off is never switched on; the hold is saved to
+     disk so a crash can't leave HDR off.
+152. **HDR "On" still needs a 10-bit decoder** (it only skips the screen check), and says why when the stream ends up
+     SDR. Auto says it in the stream's mode line instead of a warning.
+153. **The stream's mode line** is a short note at the start, the first item of the ✕ Exit menu and a line under the
+     performance overlay; it isn't drawn over the picture all the time.
 
 ## Tests
 
@@ -1487,6 +1593,13 @@ Hardware-test fixes ("verify, never assume"):
 | Emergency hotkey and "real input wins" while controlling remotely | **C#:** the real mouse on the PC wins and lets go of the phone's drag; the emergency stop blocks the touchpad. **Java ↔ C# interop:** `realInputAndTheEmergencyHotkeyStillWinDuringRemoteControl`, also with the data saver on (`onMobileDataTheSaverStillMovesClicksAndKeepsTheConnectionAlive`). **Manual:** use the touchpad over Tailscale, move the PC's mouse, then press Ctrl+Alt+Shift+P. |
 | Debug trace | **C#:** each step is reported with timestamps (received, done, result, window). **Java ↔ C# interop:** each traced event comes back with its result and round trip. |
 | One-tap Lock and quick brightness | **C# (`PowerTests`):** `power.lockNow` locks at once with no countdown and answers "locked" only when the session reports locked; Windows refusing is `device_error`; accepted but never locked is `not_applied` with the reason; a PC that can't tell says so (also in the command log); it replaces a lock countdown but leaves a shutdown counting; it isn't a risky action. **C# (`DisplayTests`):** a new brightness value isn't "confirmed" by the previous value's read-back. **On this PC:** Windows' session lock flag read as "unlocked" (session 1, Console) before any lock. **Manual** (phone and PC): during a stream and on the touchpad, tap 🔒 (the PC locks, the phone says it's locked); tap ☀, move the slider and − / +, and watch the monitor change and the ✓ line appear. |
+
+| Brightness slider changes the physical screen, in SDR and HDR | **C# (`HdrTests`, simulated Windows colour mode):** with HDR on, the slider lowers the SDR content brightness and reads it back; the 80-nit floor is shown, not passed off as darker; a refused SDR white is never claimed; with HDR off, the colour table is used with its 50 % limit; switching HDR on or off while dimmed moves the same level to the other way; "Did it get darker?" is kept per screen and way; **Allow darker dimming** declined (`not_allowed`) and allowed (full range, restart needed). **CI on Windows:** the colour-mode structures match Windows' sizes (`--list-monitors`). **Manual (your PC):** **Self-check… › Test dimming** with HDR on and again with HDR off; then move the phone's slider and answer the question. |
+| The stream and screen capture show the normal picture while dimmed | **Self-check › Test dimming** reports what capture saw in both modes (colour table: must be unchanged; SDR content brightness: reported, usually darker). **C#:** an SDR stream with Clean SDR switches HDR off, so the colour table is used during the stream. **Manual:** dim from the phone, then stream: the phone shows normal brightness while the PC's screen is darker. |
+| Brightness restored after off, disconnect, crash and the emergency hotkey | **C# (`HdrTests`):** the exact SDR content brightness and colour table come back at 100 %, 60 s after the last phone disconnects (150 ms in the test), after a crash at the next start, on exit and re-applied at start, and with the emergency stop (which also reports "HDR back on"); a restore while HDR is off waits for HDR. |
+| HDR stream: the phone shows HDR when it can, with the mode in the overlay | **Java (`StreamColorTest`):** Auto is HDR only with an HDR10 screen and a 10-bit decoder; your phone (no HDR10) gets SDR with the reason; On and Off; the PC's 8-bit video or SDR desktop turn it into SDR; the mode line (`HDR10 · HEVC Main10 · 10-bit`, `SDR · HEVC Main · 8-bit`). **Manual:** on your phone the note and the ✕ Exit menu say `SDR · HEVC Main · 8-bit — this phone's screen doesn't show HDR10`. Real HDR needs an HDR10 phone and a 10-bit encoder (see [HDR streaming](#hdr-streaming)): play an HDR test video full screen on the PC and check the mode line says HDR10. |
+| SDR fallback isn't washed out | **C#:** a stream with `sdr=1` holds Windows HDR off and lets it go 10 s after it ends (exactly two switches); HDR that was off is never switched on; a stream without Clean SDR leaves HDR alone; privacy mode and the stream share the hold; a crash while held switches HDR back on at the next start. **Manual:** with Windows HDR on, start a stream: the PC's screen blinks once, the Remote tab says HDR is off while you stream, and the desktop on the phone has black blacks and normal colours; 10 s after you disconnect, HDR is back on. |
+| Switching HDR on/off doesn't break the stream or lose settings | **C#:** switching HDR on or off while dimmed keeps the level and moves it to the other way; an HDR hold saved before a crash is let go at the next start. **Java (`StreamColorTest`):** unknown or missing settings read as Auto. (Reset streaming settings removes both settings, so they're back to Auto and on.) **Manual:** change Stream settings › HDR between Auto, On and Off and stream each time; toggle Windows HDR during a stream (it reconnects the picture within a second or two and keeps going). |
 
 ## Development
 
