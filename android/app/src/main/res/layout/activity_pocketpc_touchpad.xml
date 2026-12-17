@@ -110,6 +110,18 @@
             android:textOff="@string/pocketpc_touchpad_hold"
             android:textOn="@string/pocketpc_touchpad_holding" />
 
+        <!-- Right-click button: tap, and the next tap on the pad is a right click (or every tap: sticky); hold for
+             middle click. Shows a bold R on amber while on. -->
+        <Button
+            android:id="@+id/pocketpcTouchpadRightClick"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:contentDescription="@string/pocketpc_quick_right_click_description"
+            android:text="@string/pocketpc_quick_right_click_icon" />
+
         <Button
             android:id="@+id/pocketpcTouchpadKeyboard"
             android:layout_width="0dp"

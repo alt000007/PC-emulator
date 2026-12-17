@@ -175,6 +175,101 @@ class GameLayoutTest {
         assertEquals(0, ControlsMemory.fromJson(null).size());
     }
 
+    // ---- Portrait ----
+
+    /** A 20:9 phone held upright: its height over its width. */
+    private static final float TALL = 20f / 9f;
+
+    @Test
+    void without_a_portrait_version_every_preset_fits_an_upright_phone_below_the_picture() {
+        for (GameLayout preset : GamePresets.all()) {
+            GameLayout shown = preset.forScreen(true, TALL);
+            assertEquals(preset.controls.size(), shown.controls.size(), preset.id);
+            Set<String> ids = new HashSet<>();
+            for (GameLayout.Control c : shown.controls) {
+                assertTrue(ids.add(c.id), preset.id + ": duplicate id " + c.id);
+                // Upright, a size (a fraction of the height) is size * TALL of the width.
+                float halfW = c.type == GameLayout.Type.LOOK ? c.width / 2 : c.size * TALL / 2;
+                float halfH = c.type == GameLayout.Type.LOOK ? c.height / 2 : c.size / 2;
+                String what = preset.id + " " + c.face() + " (" + c.x + ", " + c.y + ")";
+                assertTrue(c.x - halfW >= -0.001f && c.x + halfW <= 1.001f, what + " off the side");
+                assertTrue(c.y + halfH <= 1.001f, what + " off the bottom");
+                // The picture is at the top (about the top third with the quick buttons): the controls stay below it.
+                assertTrue(c.y - halfH >= 1f - GameLayout.PORTRAIT_BOX_MAX - 0.001f, what + " covers the picture");
+                if (c.type != GameLayout.Type.LOOK) {
+                    float px = c.size * 2400; // on a 1080 x 2400 phone
+                    assertTrue(px >= 100 && px <= 1080, what + " is " + px + " px");
+                }
+            }
+        }
+    }
+
+    @Test
+    void the_fallback_keeps_left_and_right_and_top_and_bottom() {
+        GameLayout fps = GamePresets.get(GamePresets.FPS);
+        GameLayout shown = fps.forScreen(true, TALL);
+        GameLayout.Control stick = first(fps, GameLayout.Type.JOYSTICK);
+        GameLayout.Control tallStick = shown.control(stick.id);
+        assertTrue(tallStick.x < 0.5f, "the stick stays on the left");
+        GameLayout.Control look = first(fps, GameLayout.Type.LOOK);
+        GameLayout.Control tallLook = shown.control(look.id);
+        assertTrue(tallLook.x > 0.5f, "the look area stays on the right");
+        assertTrue(tallLook.height < look.height, "and fits in the bottom part");
+        assertFalse(fps.hasPortrait(), "showing it changes nothing saved");
+    }
+
+    @Test
+    void a_wide_screen_shows_the_landscape_controls_unchanged() throws JSONException {
+        GameLayout fps = GamePresets.get(GamePresets.FPS);
+        fps.portrait = new java.util.ArrayList<>();
+        GameLayout shown = fps.forScreen(false, 1f / TALL);
+        GameLayout plain = GamePresets.get(GamePresets.FPS);
+        assertEquals(plain.toJson().toString(), shown.toJson().toString());
+    }
+
+    @Test
+    void a_portrait_version_is_saved_separately_and_used_upright() throws JSONException {
+        GameLayout fps = GamePresets.get(GamePresets.FPS);
+        // Edited upright: one button moved to the very top left.
+        GameLayout tall = fps.forScreen(true, TALL);
+        tall.controls.get(0).x = 0.1f;
+        tall.controls.get(0).y = 0.6f;
+        tall.opacity = 0.9f;
+        GameLayout saved = fps.withEdited(tall, true);
+        assertTrue(saved.hasPortrait());
+        assertEquals(0.9f, saved.opacity);
+        assertEquals(fps.controls.get(0).x, saved.controls.get(0).x, "the landscape version is kept as it was");
+
+        GameLayout loaded = GameLayout.fromJson(saved.toJson().toString());
+        assertTrue(loaded.hasPortrait());
+        GameLayout upright = loaded.forScreen(true, TALL);
+        assertEquals(0.1f, upright.controls.get(0).x, 0.001f);
+        assertEquals(0.6f, upright.controls.get(0).y, 0.001f);
+        GameLayout sideways = loaded.forScreen(false, 1f / TALL);
+        assertEquals(fps.controls.get(0).x, sideways.controls.get(0).x, 0.001f);
+
+        // Edited sideways later: the portrait version stays.
+        sideways.controls.get(0).x = 0.33f;
+        GameLayout again = loaded.withEdited(sideways, false);
+        assertTrue(again.hasPortrait());
+        assertEquals(0.33f, again.controls.get(0).x, 0.001f);
+        assertEquals(0.1f, again.portrait.get(0).x, 0.001f);
+
+        again.clearPortrait();
+        assertFalse(GameLayout.fromJson(again.toJson()).hasPortrait());
+    }
+
+    @Test
+    void a_layout_from_before_portrait_versions_still_loads() throws JSONException {
+        JSONObject old = GamePresets.get(GamePresets.MOUSE).toJson();
+        old.remove("portrait");
+        GameLayout l = GameLayout.fromJson(old);
+        assertFalse(l.hasPortrait());
+        assertEquals(l.controls.size(), l.forScreen(true, TALL).controls.size());
+        // The gamepad layout is Moonlight's controller: no controls to place either way.
+        assertTrue(GamePresets.get(GamePresets.GAMEPAD).forScreen(true, TALL).controls.isEmpty());
+    }
+
     private static boolean hasType(GameLayout l, GameLayout.Type type) {
         return l.controls.stream().anyMatch(c -> c.type == type);
     }

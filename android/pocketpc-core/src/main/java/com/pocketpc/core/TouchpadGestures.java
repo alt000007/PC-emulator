@@ -18,6 +18,8 @@ import java.util.Map;
  * {@link Settings#acceleration}. In {@link Settings#absolute} mode the touchpad is the PC's screen instead: the
  * pointer goes where the finger is.</li>
  * <li><b>Hold</b> ({@link #setHold}) keeps the left button down until switched off or the next tap.</li>
+ * <li>The <b>Right-click button</b> ({@link #setClickMode}): while it has a right (or middle) click armed, a tap clicks
+ * that button at once (no waiting for a double tap). Any click uses up a one-shot right click.</li>
  * </ul>
  * Feed it touch events with the time in milliseconds, call {@link #tick} at {@link #nextDeadline()}, and call
  * {@link #reset} when the touchpad goes away: a held button is always let go.
@@ -118,6 +120,7 @@ public final class TouchpadGestures {
     private double restY;
     private double scrollRestV;
     private double scrollRestH;
+    private ClickMode clickMode;
 
     /** @param density pixels per dp of the phone's screen (Android: DisplayMetrics.density) */
     public TouchpadGestures(Output output, Settings settings, float density) {
@@ -130,6 +133,11 @@ public final class TouchpadGestures {
     public void setSize(float widthPx, float heightPx) {
         width = Math.max(1, widthPx);
         height = Math.max(1, heightPx);
+    }
+
+    /** The Right-click button's state: which button a tap presses (null: always left). */
+    public void setClickMode(ClickMode value) {
+        clickMode = value;
     }
 
     public boolean isHolding() {
@@ -220,6 +228,9 @@ public final class TouchpadGestures {
                         hold = false;
                         output.button(TouchpadConnection.Button.LEFT, false);
                         output.holdChanged(false);
+                    } else if (clickMode != null && clickMode.isActive()) {
+                        // The Right-click button armed another button: click it now (no double tap with it).
+                        output.click(wire(clickMode.take()), 1);
                     } else {
                         pendingClickAt = time + DOUBLE_TAP_MS;
                         lastTapX = lifted.startX;
@@ -228,6 +239,7 @@ public final class TouchpadGestures {
                 }
             } else if (duration <= MULTI_TAP_MAX_MS) {
                 output.click(maxFingers == 2 ? TouchpadConnection.Button.RIGHT : TouchpadConnection.Button.MIDDLE, 1);
+                usedClickMode();
             }
         }
         endGesture();
@@ -252,6 +264,7 @@ public final class TouchpadGestures {
             longPressAt = 0;
             longPressDone = true;
             output.click(TouchpadConnection.Button.RIGHT, 1);
+            usedClickMode();
             output.feedback();
         }
     }
@@ -319,6 +332,24 @@ public final class TouchpadGestures {
         longPressAt = 0;
         longPressDone = false;
         secondTouch = false;
+    }
+
+    /** A two- or three-finger tap or a long press clicked: an armed one-shot button counts as used. */
+    private void usedClickMode() {
+        if (clickMode != null) {
+            clickMode.clicked();
+        }
+    }
+
+    private static TouchpadConnection.Button wire(ClickMode.Button button) {
+        switch (button) {
+            case RIGHT:
+                return TouchpadConnection.Button.RIGHT;
+            case MIDDLE:
+                return TouchpadConnection.Button.MIDDLE;
+            default:
+                return TouchpadConnection.Button.LEFT;
+        }
     }
 
     private void flushPendingClick() {

@@ -216,6 +216,14 @@
             android:title="@string/pocketpc_settings_mobile_saver"
             android:summary="@string/pocketpc_settings_mobile_saver_summary"
             android:defaultValue="true" />
+        <!-- PocketPC: the Right-click button on the stream and the touchpad: one-shot (default) or sticky -->
+        <ListPreference
+            android:key="pocketpc_right_click_style"
+            android:title="@string/pocketpc_settings_right_click"
+            android:summary="@string/pocketpc_settings_right_click_summary"
+            android:entries="@array/pocketpc_right_click_style_names"
+            android:entryValues="@array/pocketpc_right_click_style_values"
+            android:defaultValue="one_shot" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_host_settings">
         <CheckBoxPreference

@@ -8,6 +8,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.DisplayMetrics;
+import android.widget.FrameLayout;
 
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.preferences.PreferenceConfiguration;
@@ -17,6 +18,31 @@ import org.json.JSONObject;
 
 public class VirtualControllerConfigurationLoader {
     public static final String OSC_PREFERENCE = "OSC";
+    /**
+     * PocketPC: the layout as moved and resized with the phone upright. Positions are screen pixels, so the portrait
+     * layout is kept apart from the landscape one.
+     */
+    public static final String OSC_PREFERENCE_PORTRAIT = "OSC_portrait";
+
+    /** PocketPC: whether the screen is taller than wide (the stream screen held upright). */
+    public static boolean isPortrait(Context context) {
+        DisplayMetrics screen = context.getResources().getDisplayMetrics();
+        return screen.heightPixels > screen.widthPixels;
+    }
+
+    /** PocketPC: where this orientation's layout is saved. */
+    private static String preferenceName(Context context) {
+        return isPortrait(context) ? OSC_PREFERENCE_PORTRAIT : OSC_PREFERENCE;
+    }
+
+    /**
+     * PocketPC: upright, the 16:9 default layout fills a box as wide as the screen at the bottom of it (the picture is
+     * at the top); its height in pixels.
+     */
+    public static int portraitBoxHeight(Context context) {
+        DisplayMetrics screen = context.getResources().getDisplayMetrics();
+        return screen.widthPixels * 9 / 16;
+    }
 
     private static int getPercent(
             int percent,
@@ -194,10 +220,13 @@ public class VirtualControllerConfigurationLoader {
         DisplayMetrics screen = context.getResources().getDisplayMetrics();
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(context);
 
-        // Displace controls on the right by this amount of pixels to account for different aspect ratios
-        int rightDisplacement = screen.widthPixels - screen.heightPixels * 16 / 9;
+        // PocketPC: upright, the layout goes into a 16:9 box at the bottom of the screen (the grid below is 16:9).
+        boolean portrait = screen.heightPixels > screen.widthPixels;
 
-        int height = screen.heightPixels;
+        // Displace controls on the right by this amount of pixels to account for different aspect ratios
+        int rightDisplacement = portrait ? 0 : screen.widthPixels - screen.heightPixels * 16 / 9;
+
+        int height = portrait ? portraitBoxHeight(context) : screen.heightPixels;
 
         // NOTE: Some of these getPercent() expressions seem like they can be combined
         // into a single call. Due to floating point rounding, this isn't actually possible.
@@ -347,12 +376,21 @@ public class VirtualControllerConfigurationLoader {
             );
         }
 
+        if (portrait) {
+            int top = screen.heightPixels - height;
+            for (VirtualControllerElement element : controller.getElements()) {
+                FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) element.getLayoutParams();
+                params.topMargin += top;
+                element.setLayoutParams(params);
+            }
+        }
+
         controller.setOpacity(config.oscOpacity);
     }
 
     public static void saveProfile(final VirtualController controller,
                                    final Context context) {
-        SharedPreferences.Editor prefEditor = context.getSharedPreferences(OSC_PREFERENCE, Activity.MODE_PRIVATE).edit();
+        SharedPreferences.Editor prefEditor = context.getSharedPreferences(preferenceName(context), Activity.MODE_PRIVATE).edit();
 
         for (VirtualControllerElement element : controller.getElements()) {
             String prefKey = ""+element.elementId;
@@ -367,7 +405,7 @@ public class VirtualControllerConfigurationLoader {
     }
 
     public static void loadFromPreferences(final VirtualController controller, final Context context) {
-        SharedPreferences pref = context.getSharedPreferences(OSC_PREFERENCE, Activity.MODE_PRIVATE);
+        SharedPreferences pref = context.getSharedPreferences(preferenceName(context), Activity.MODE_PRIVATE);
 
         for (VirtualControllerElement element : controller.getElements()) {
             String prefKey = ""+element.elementId;

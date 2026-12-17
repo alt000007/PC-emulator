@@ -294,4 +294,92 @@ class TouchpadGesturesTest {
         gestures.cancel(); // the system took the touch (e.g. a notification pulled down)
         assertEquals(List.of("LEFT down", "LEFT up"), out);
     }
+
+    // ---- The Right-click button on the touchpad screen ----
+
+    @Test
+    void oneShotRightClickIsExactlyOneTapThenLeftAgain() {
+        ClickMode mode = new ClickMode(ClickMode.Style.ONE_SHOT);
+        gestures.setClickMode(mode);
+        mode.toggleRight();
+        tap(1);
+        assertEquals(List.of("click RIGHT"), out, "at once: no waiting for a double tap");
+        assertFalse(mode.isActive());
+        tap(1);
+        waitMs(TouchpadGestures.DOUBLE_TAP_MS + 20);
+        assertEquals(List.of("click RIGHT", "click LEFT"), out);
+    }
+
+    @Test
+    void stickyRightClickIsEveryTapUntilSwitchedOff() {
+        ClickMode mode = new ClickMode(ClickMode.Style.STICKY);
+        gestures.setClickMode(mode);
+        mode.toggleRight();
+        for (int i = 0; i < 3; i++) {
+            tap(1);
+            waitMs(300);
+        }
+        mode.toggleRight();
+        tap(1);
+        waitMs(300);
+        assertEquals(List.of("click RIGHT", "click RIGHT", "click RIGHT", "click LEFT"), out);
+    }
+
+    @Test
+    void middleClickFromTheButtonsMenu() {
+        ClickMode mode = new ClickMode(ClickMode.Style.ONE_SHOT);
+        gestures.setClickMode(mode);
+        mode.arm(ClickMode.Button.MIDDLE);
+        tap(1);
+        assertEquals(List.of("click MIDDLE"), out);
+        assertFalse(mode.isActive());
+    }
+
+    @Test
+    void gestureRightClicksUseUpAOneShotButton() {
+        ClickMode mode = new ClickMode(ClickMode.Style.ONE_SHOT);
+        gestures.setClickMode(mode);
+        mode.toggleRight();
+        tap(2); // two-finger tap: already a right click
+        assertEquals(List.of("click RIGHT"), out);
+        assertFalse(mode.isActive(), "one right click, then left again");
+
+        out.clear();
+        mode.toggleRight();
+        gestures.down(now, 0, 100, 100);
+        waitMs(TouchpadGestures.LONG_PRESS_MS + 20); // long press
+        gestures.up(now, 0);
+        assertEquals(List.of("click RIGHT"), out);
+        assertFalse(mode.isActive());
+    }
+
+    @Test
+    void holdIsLetGoOfBeforeAnArmedButtonClicks() {
+        ClickMode mode = new ClickMode(ClickMode.Style.STICKY);
+        gestures.setClickMode(mode);
+        gestures.setHold(true);
+        mode.toggleRight();
+        tap(1);
+        assertEquals(List.of("LEFT down", "LEFT up", "hold false"), out, "the tap that ends Hold clicks nothing else");
+        tap(1);
+        assertEquals("click RIGHT", out.get(out.size() - 1));
+    }
+
+    @Test
+    void absoluteModeOnAnUprightTouchpadMapsTheWholeScreen() {
+        settings.absolute = true;
+        gestures.setSize(1080, 1900); // the touchpad screen held upright
+        gestures.down(now, 0, 810, 475);
+        now += 50;
+        gestures.up(now, 0);
+        waitMs(400);
+        assertEquals(List.of("moveTo 0.75 0.25", "click LEFT"), out);
+        gestures.setSize(2200, 900); // and sideways
+        out.clear();
+        gestures.down(now, 0, 550, 675);
+        now += 50;
+        gestures.up(now, 0);
+        waitMs(400);
+        assertEquals(List.of("moveTo 0.25 0.75", "click LEFT"), out);
+    }
 }

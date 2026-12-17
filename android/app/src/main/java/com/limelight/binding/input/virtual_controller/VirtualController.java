@@ -204,15 +204,33 @@ public class VirtualController {
         }
     }
 
+    /**
+     * PocketPC: lets go of every button and centres both sticks on the PC. The buttons are rebuilt when the screen
+     * turns, and a finger on a removed button never lifts there, so whatever it held would stay held.
+     */
+    public void releaseAll() {
+        inputContext = new ControllerInputContext();
+        sendControllerInputContext();
+    }
+
     public void refreshLayout() {
+        if (!elements.isEmpty()) {
+            releaseAll();
+        }
         removeElements();
 
         DisplayMetrics screen = context.getResources().getDisplayMetrics();
 
-        int buttonSize = (int)(screen.heightPixels*0.06f);
+        // PocketPC: sized from the short side, and upright just above the controller (the top is the picture and
+        // the quick buttons).
+        int buttonSize = (int)(Math.min(screen.heightPixels, screen.widthPixels)*0.06f);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(buttonSize, buttonSize);
         params.leftMargin = 15;
         params.topMargin = 15;
+        if (VirtualControllerConfigurationLoader.isPortrait(context)) {
+            params.topMargin = screen.heightPixels - VirtualControllerConfigurationLoader.portraitBoxHeight(context)
+                    - buttonSize - 15;
+        }
         frame_layout.addView(buttonConfigure, params);
 
         // Start with the default layout

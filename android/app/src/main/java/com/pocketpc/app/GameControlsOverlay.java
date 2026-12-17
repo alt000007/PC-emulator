@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.preference.PreferenceManager;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -30,6 +31,10 @@ import com.pocketpc.core.InputGuard;
  * keyboard win, pauses and the idle release apply, and letting go always reaches the PC.
  * <p>
  * The Xbox-style gamepad isn't here: that is Moonlight's own on-screen controller (the Gamepad layout).
+ * <p>
+ * Upright (portrait) the layout's portrait version shows, or, without one, its controls fitted into the bottom part of
+ * the screen; editing upright saves the portrait version and leaves the landscape one alone (see README,
+ * "Orientation button"). Turning the phone lets go of everything first, then shows the other version.
  * Main thread only.
  */
 public final class GameControlsOverlay {
@@ -74,6 +79,11 @@ public final class GameControlsOverlay {
         }
     };
 
+    /** The layout as saved (both versions); what shows is {@link GameLayout#forScreen} of it. */
+    private GameLayout stored;
+    /** Whether the version showing is the portrait one. */
+    private boolean shownTall;
+
     // Editing
     private GameLayout working;
     private boolean dirty;
@@ -100,7 +110,9 @@ public final class GameControlsOverlay {
         if (layer.isEditing()) {
             finishEditing(false);
         }
-        engine.setLayout(layout.copy());
+        stored = layout.copy();
+        shownTall = isTall();
+        engine.setLayout(stored.forScreen(shownTall, heightOverWidth()));
         layer.setLayout(engine.layout());
         layer.setVibrate(PreferenceManager.getDefaultSharedPreferences(activity).getBoolean(PREF_VIBRATE, true));
         shown = true;
@@ -116,8 +128,57 @@ public final class GameControlsOverlay {
         }
         releaseAll();
         shown = false;
+        stored = null;
         layer.setVisibility(View.GONE);
         layer.setLayout(new GameLayout());
+    }
+
+    /**
+     * The screen turned (or changed size): with everything let go of first, the other version shows (an edit in
+     * progress is kept for the version it was made on).
+     */
+    public void onScreenShapeChanged() {
+        if (!shown || stored == null) {
+            return;
+        }
+        boolean tall = isTall();
+        if (tall == shownTall) {
+            layer.refresh();
+            return;
+        }
+        if (layer.isEditing()) {
+            finishEditing(dirty);
+        }
+        releaseAll();
+        shownTall = tall;
+        engine.setLayout(stored.forScreen(shownTall, heightOverWidth()));
+        layer.setLayout(engine.layout());
+        startTicking();
+        LimeLog.info("PocketPC: game controls now " + (tall ? "portrait" : "landscape")
+                + (tall && !stored.hasPortrait() ? " (made from the landscape layout)" : ""));
+    }
+
+    /** Whether the stream screen is taller than wide. */
+    private boolean isTall() {
+        int[] size = screenSize();
+        return size[1] > size[0];
+    }
+
+    /** The stream screen's height over its width. */
+    private float heightOverWidth() {
+        int[] size = screenSize();
+        return size[0] > 0 ? (float) size[1] / size[0] : 1f;
+    }
+
+    private int[] screenSize() {
+        int width = root.getWidth();
+        int height = root.getHeight();
+        if (width <= 0 || height <= 0) {
+            DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+            width = metrics.widthPixels;
+            height = metrics.heightPixels;
+        }
+        return new int[] {width, height};
     }
 
     public boolean isShown() {
@@ -151,6 +212,9 @@ public final class GameControlsOverlay {
         if (layout != null) {
             layout.opacity = Math.max(GameLayout.MIN_OPACITY, Math.min(1f, opacity));
             layer.applyOpacity();
+        }
+        if (stored != null && !layer.isEditing()) {
+            stored.opacity = Math.max(GameLayout.MIN_OPACITY, Math.min(1f, opacity));
         }
     }
 
@@ -189,7 +253,8 @@ public final class GameControlsOverlay {
         });
         showEditorBar();
         listener.onEditingChanged(true);
-        Toast.makeText(activity, R.string.pocketpc_controls_editing_hint, Toast.LENGTH_LONG).show();
+        Toast.makeText(activity, shownTall ? R.string.pocketpc_controls_editing_portrait_hint
+                : R.string.pocketpc_controls_editing_hint, Toast.LENGTH_LONG).show();
     }
 
     /** Leaves edit mode, keeping the changes or not. */
@@ -200,8 +265,10 @@ public final class GameControlsOverlay {
         layer.setEditing(false, null);
         hideEditorBar();
         if (save && working != null) {
-            GameLayout saved = working;
-            engine.setLayout(saved.copy());
+            // Edited upright: the portrait version; sideways: the landscape one. The other version stays as it was.
+            GameLayout saved = stored != null ? stored.withEdited(working, shownTall) : working;
+            stored = saved.copy();
+            engine.setLayout(saved.forScreen(shownTall, heightOverWidth()));
             listener.onLayoutEdited(saved.copy());
         }
         working = null;

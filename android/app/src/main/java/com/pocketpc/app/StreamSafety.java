@@ -12,6 +12,7 @@ import android.os.SystemClock;
 import android.preference.PreferenceManager;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -23,6 +24,7 @@ import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader;
 import com.limelight.nvstream.NvConnection;
+import com.pocketpc.core.ClickMode;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.CompanionException;
 import com.pocketpc.core.ControlsMemory;
@@ -35,6 +37,8 @@ import com.pocketpc.core.LiveEvent;
 import com.pocketpc.core.LiveStream;
 import com.pocketpc.core.OverlaySafety;
 import com.pocketpc.core.PairedPc;
+import com.pocketpc.core.StreamFit;
+import com.pocketpc.core.StreamOrientation;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -55,6 +59,10 @@ import java.util.List;
  * appear by themselves when the PC allows them and the last stream that showed them ended normally; controls turned on
  * in Settings must be kept within 15 seconds or they switch themselves off. Whether they were on, and which layout,
  * is remembered per game.</li>
+ * <li>the Orientation button (Auto, Landscape, Portrait; hold for zoom and pan) and the Right-click button (the next
+ * tap, or every tap, is a right click; hold for middle click and the style), see README, "Orientation button" and
+ * "Right-click button". The right click goes back to left whenever the controls close, the app leaves the screen or
+ * the stream ends.</li>
  * </ul>
  * Game calls the {@code on…} hooks; everything runs on the main thread except the PC link.
  */
@@ -101,6 +109,31 @@ public final class StreamSafety {
          */
         default void onPcTextFocus(boolean editable) {
         }
+
+        /** The Orientation button: turn the stream screen (Auto: the app's own choice; the others are locked). */
+        default void setOrientationMode(StreamOrientation.Mode mode) {
+        }
+
+        /** The picture's size: Fit, Zoom 1.5×, Zoom 2× or Fill. */
+        default void setZoom(StreamFit.Zoom zoom) {
+        }
+
+        default StreamFit.Zoom zoom() {
+            return StreamFit.Zoom.FIT;
+        }
+
+        /** Whether part of the picture is off the screen now (zoomed), so it can be moved. */
+        default boolean canPan() {
+            return false;
+        }
+
+        /** The zoomed picture back to its middle. */
+        default void centrePicture() {
+        }
+
+        /** The quick buttons moved or changed size (upright, the picture starts just below them). */
+        default void onToolbarChanged() {
+        }
     }
 
     /**
@@ -129,6 +162,10 @@ public final class StreamSafety {
     /** True while a stream that shows the on-screen controller runs; still true next time = it didn't end normally. */
     public static final String PREF_OVERLAY_STREAM_ACTIVE = "pocketpc_osc_stream_active";
     private static final String PREF_LAST_NOTICE = "pocketpc_last_input_notice";
+    /** The Right-click button's style: "one_shot" (the default: the next tap only) or "sticky" (until tapped again). */
+    public static final String PREF_RIGHT_CLICK_STYLE = "pocketpc_right_click_style";
+    /** The Orientation button's choices per game or app and for the desktop ({@link StreamOrientation} as JSON). */
+    private static final String PREF_ORIENTATION_MEMORY = "pocketpc_orientation_memory";
     private static final String PREF_POLICY_PREFIX = "pocketpc_input_policy_";
 
     /** The PC's live section saying whether a text box has the keyboard focus there: {"editable": true}. */
@@ -168,6 +205,25 @@ public final class StreamSafety {
     private Button controlsButton;
     private Button lockButton;
     private Button brightnessButton;
+    /** The Orientation and Right-click buttons (and ✋ pan while zoomed), just left of the exit button. */
+    private LinearLayout modeRow;
+    private Button orientationButton;
+    private OrientationIcon orientationIcon;
+    private Button rightClickButton;
+    private Button panButton;
+    /** What a tap on the picture presses (the Right-click button); Game's touch engine reads it. */
+    private final ClickMode clickMode;
+    private StreamOrientation.Mode orientationMode = StreamOrientation.Mode.AUTO;
+    /** The stream's app, for the orientation memory before the PC says what is in front. */
+    private int streamAppId;
+    private String streamAppName;
+    /** The program in front on the PC (as it reports it), or null before it says. */
+    private String foregroundProcess;
+    /** Pan mode: one finger moves the zoomed picture instead of the mouse. */
+    private boolean panMode;
+    /** The toolbar's layout: whether it was last placed for a tall screen. */
+    private boolean toolbarTall;
+    private int lastToolbarBottom = -1;
     /** The keys-and-mouse game controls (the Gamepad layout is Moonlight's controller instead). */
     private GameControlsOverlay controls;
     private ControlsMenu controlsMenu;
@@ -208,6 +264,25 @@ public final class StreamSafety {
     /** The stream's app in the per-game memory (from the stream screen's intent extras). */
     public static String appKey(String moonlightUuid, int appId, String appName) {
         return ControlsMemory.streamAppKey(moonlightUuid, appId, appName);
+    }
+
+    /**
+     * The Orientation button's mode a stream starts with: what was chosen for this app (the Desktop app: for the
+     * desktop, on every PC), else Auto.
+     */
+    public static StreamOrientation.Mode startOrientation(Context context, String moonlightUuid, int appId, String appName) {
+        return orientationMemory(context).startMode(StreamOrientation.key(moonlightUuid, null, appId, appName));
+    }
+
+    private static StreamOrientation orientationMemory(Context context) {
+        return StreamOrientation.fromJson(PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(PREF_ORIENTATION_MEMORY, null));
+    }
+
+    /** The Right-click button's style from Settings. */
+    public static ClickMode.Style rightClickStyle(Context context) {
+        return ClickMode.Style.parse(PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(PREF_RIGHT_CLICK_STYLE, ClickMode.Style.ONE_SHOT.value()));
     }
 
     /**
@@ -295,6 +370,7 @@ public final class StreamSafety {
                 .remove(PREF_OVERLAY_MODE)
                 .remove(PREF_CAMERA_DRAG)
                 .remove(PREF_AUTO_KEYBOARD)
+                .remove(PREF_RIGHT_CLICK_STYLE)
                 .remove(PREF_LAST_NOTICE);
         for (String key : prefs.getAll().keySet()) {
             if (key.startsWith(PREF_POLICY_PREFIX)) {
@@ -303,6 +379,8 @@ public final class StreamSafety {
         }
         editor.commit();
         context.getSharedPreferences(VirtualControllerConfigurationLoader.OSC_PREFERENCE, Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        context.getSharedPreferences(VirtualControllerConfigurationLoader.OSC_PREFERENCE_PORTRAIT, Context.MODE_PRIVATE)
                 .edit().clear().commit();
         ControlsStore.resetAll(context);
         LimeLog.info("PocketPC: input and game controls settings reset");
@@ -332,6 +410,7 @@ public final class StreamSafety {
         this.appKey = appKey;
         this.store = new ControlsStore(activity);
         this.autoShowSuppressed = decision == OverlaySafety.Decision.OFF_UNCLEAN_EXIT;
+        this.clickMode = new ClickMode(rightClickStyle(activity));
         // What the PC allowed last time, until it says again (the 🎮 button checks it).
         this.policy = cachedPolicy(PreferenceManager.getDefaultSharedPreferences(activity), moonlightUuid);
         guard.setIdleReleaseControllers(host.isGamepadShown());
@@ -455,11 +534,61 @@ public final class StreamSafety {
         quickRow.setTranslationZ(64 * density);
         quickRow.setElevation(64 * density);
         root.addView(quickRow, quickParams);
+
+        // Left of the exit button: the Orientation button (tap: Auto, Landscape, Portrait; hold: zoom and pan), the
+        // Right-click button (tap: the next tap is a right click; hold: middle click, one-shot or sticky), and ✋ while
+        // the picture is zoomed (one finger then moves the picture instead of the mouse).
+        modeRow = new LinearLayout(activity);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        orientationButton = quickPill(R.string.pocketpc_quick_orientation_description);
+        orientationIcon = new OrientationIcon(orientationButton.getLineHeight());
+        orientationButton.setCompoundDrawablesWithIntrinsicBounds(orientationIcon, null, null, null);
+        orientationButton.setOnClickListener(v -> setOrientation(orientationMode.next(), true));
+        orientationButton.setOnLongClickListener(v -> {
+            showPictureMenu(v);
+            return true;
+        });
+        rightClickButton = quickPill(R.string.pocketpc_quick_right_click_icon, R.string.pocketpc_quick_right_click_description);
+        new RightClickButton(activity, rightClickButton, clickMode, true); // tap, hold menu, and its R / M look
+        panButton = quickPill(R.string.pocketpc_quick_pan_icon, R.string.pocketpc_quick_pan_description);
+        panButton.setOnClickListener(v -> setPanMode(!panMode));
+        panButton.setVisibility(View.GONE);
+        modeRow.addView(orientationButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams rightClickParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rightClickParams.leftMargin = (int) (6 * density);
+        modeRow.addView(rightClickButton, rightClickParams);
+        LinearLayout.LayoutParams panParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        panParams.leftMargin = (int) (6 * density);
+        modeRow.addView(panButton, panParams);
+        FrameLayout.LayoutParams modeParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.LEFT);
+        modeParams.topMargin = (int) (6 * density);
+        modeRow.setTranslationZ(64 * density);
+        modeRow.setElevation(64 * density);
+        root.addView(modeRow, modeParams);
+        updateOrientationButton();
+
         View.OnLayoutChangeListener place = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> placeQuickRow();
         root.addOnLayoutChangeListener(place);
         exitButton.addOnLayoutChangeListener(place);
         keyboardButton.addOnLayoutChangeListener(place);
         quickRow.addOnLayoutChangeListener(place);
+        modeRow.addOnLayoutChangeListener(place);
+        // The screen turned: the game controls show their portrait or landscape version.
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                main.post(() -> {
+                    if (controls != null) {
+                        controls.onScreenShapeChanged();
+                    }
+                    updatePanButton();
+                });
+            }
+        });
 
         banner = new TextView(activity);
         banner.setTextColor(Color.WHITE);
@@ -517,8 +646,14 @@ public final class StreamSafety {
 
     /** A small round button like the exit and keyboard ones, for the quick controls. */
     private Button quickPill(int text, int description) {
-        Button button = new Button(activity);
+        Button button = quickPill(description);
         button.setText(text);
+        return button;
+    }
+
+    /** A quick-control pill without text (an icon is set on it). */
+    private Button quickPill(int description) {
+        Button button = new Button(activity);
         button.setContentDescription(activity.getString(description));
         button.setAllCaps(false);
         button.setTextColor(Color.WHITE);
@@ -538,28 +673,354 @@ public final class StreamSafety {
     }
 
     /**
-     * 🎮, 🔒 and ☀ go just right of the keyboard button. Where that would cover the Xbox-style controller's top-right
-     * buttons (its default layout) or run off the screen, they go just left of the exit button instead. (The ready-made
-     * layouts keep that strip free; the buttons are above the controls anyway.)
+     * The quick buttons along the top.
+     * <ul>
+     * <li>Sideways: the exit button in the middle, the keyboard just right of it, then 🎮, 🔒 and ☀. Where those would
+     * cover the Xbox-style controller's top-right buttons (its default layout) or run off the screen, they go just left
+     * of the exit button instead. The Orientation and Right-click buttons (and ✋) go left of the exit button (and of
+     * 🎮 🔒 ☀ when those moved there). The ready-made layouts keep that strip free; the buttons are above the controls
+     * anyway.</li>
+     * <li>Upright: one row in the middle, smaller (the keyboard button shows only ⌨): Orientation, Right-click, exit,
+     * keyboard, 🎮 🔒 ☀. If even that doesn't fit, a second row under it. The picture starts just below them.</li>
+     * </ul>
      */
     private void placeQuickRow() {
-        if (quickRow == null || root == null || quickRow.getVisibility() != View.VISIBLE) {
+        if (quickRow == null || modeRow == null || root == null) {
             return;
         }
         int width = root.getWidth();
         int height = root.getHeight();
-        int rowWidth = quickRow.getWidth();
-        if (width == 0 || rowWidth == 0) {
+        if (width == 0 || exitButton.getWidth() == 0 || keyboardButton.getWidth() == 0) {
             return; // not measured yet; the layout listener comes back
         }
+        boolean tall = height > width;
+        if (tall != toolbarTall) {
+            toolbarTall = tall;
+            styleToolbar(tall);
+            root.post(this::placeQuickRow); // once the buttons are measured in their new style
+            return;
+        }
         float gap = 6 * density;
-        float right = keyboardButton.getX() + keyboardButton.getWidth() + gap;
+        if (tall) {
+            placeTallToolbar(width, gap);
+        } else {
+            placeWideToolbar(width, height, gap);
+        }
+        if (banner != null) {
+            banner.setTranslationY(Math.max(0, toolbarBottom() - 44 * density));
+        }
+        int bottom = toolbarBottom();
+        if (bottom != lastToolbarBottom) {
+            lastToolbarBottom = bottom;
+            host.onToolbarChanged();
+        }
+    }
+
+    private void placeWideToolbar(int width, int height, float gap) {
+        exitButton.setTranslationX(0);
+        keyboardButton.setTranslationX(112 * density); // just right of the exit button
+        quickRow.setTranslationY(0);
+        modeRow.setTranslationY(0);
+        float exitLeft = exitButton.getLeft();
+        float rowWidth = quickRow.getVisibility() == View.VISIBLE ? quickRow.getWidth() : 0;
+        float right = keyboardButton.getLeft() + 112 * density + keyboardButton.getWidth() + gap;
         float limit = width;
         if (host.isGamepadShown()) {
             limit = Math.min(limit, controllerTopRightLeft(width, height));
         }
-        float x = right + rowWidth + gap <= limit ? right : exitButton.getX() - gap - rowWidth;
+        boolean rowRight = right + rowWidth + gap <= limit;
+        float x = rowRight ? right : exitLeft - gap - rowWidth;
         quickRow.setX(Math.max(0, x));
+        float modeRight = (rowRight ? exitLeft : quickRow.getX()) - gap;
+        float modeX = modeRight - modeRow.getWidth();
+        if (modeX >= 0) {
+            modeRow.setX(modeX);
+        } else {
+            // No room on the left (a narrow window): a second row under the exit button.
+            modeRow.setX(Math.max(0, exitLeft - gap - modeRow.getWidth()));
+            modeRow.setTranslationY(exitButton.getHeight() + 4 * density);
+        }
+    }
+
+    private void placeTallToolbar(int width, float gap) {
+        float mode = modeRow.getWidth();
+        float exit = exitButton.getWidth();
+        float keys = keyboardButton.getWidth();
+        float row = quickRow.getVisibility() == View.VISIBLE ? quickRow.getWidth() : 0;
+        float total = mode + gap + exit + gap + keys + (row > 0 ? gap + row : 0);
+        if (total <= width - 2 * gap) {
+            float x = (width - total) / 2;
+            modeRow.setX(x);
+            modeRow.setTranslationY(0);
+            x += mode + gap;
+            exitButton.setX(x);
+            x += exit + gap;
+            keyboardButton.setX(x);
+            x += keys + gap;
+            quickRow.setX(x);
+            quickRow.setTranslationY(0);
+        } else {
+            // Two rows: exit and keyboard, then the rest.
+            float first = exit + gap + keys;
+            float x = Math.max(0, (width - first) / 2);
+            exitButton.setX(x);
+            keyboardButton.setX(x + exit + gap);
+            float second = mode + (row > 0 ? gap + row : 0);
+            float x2 = Math.max(0, (width - second) / 2);
+            float down = exitButton.getHeight() + 4 * density;
+            modeRow.setX(x2);
+            modeRow.setTranslationY(down);
+            quickRow.setX(x2 + mode + gap);
+            quickRow.setTranslationY(down);
+        }
+    }
+
+    /** Upright the buttons are smaller and the keyboard button shows only ⌨, so they fit in one row. */
+    private void styleToolbar(boolean tall) {
+        keyboardButton.setText(tall ? R.string.pocketpc_stream_keyboard_icon : R.string.pocketpc_stream_keyboard_button);
+        int side = (int) ((tall ? 8 : 12) * density);
+        int vertical = (int) (4 * density);
+        exitButton.setPadding(side, vertical, side, vertical);
+        keyboardButton.setPadding(side, vertical, side, vertical);
+        for (LinearLayout row : new LinearLayout[] {quickRow, modeRow}) {
+            for (int i = 0; i < row.getChildCount(); i++) {
+                row.getChildAt(i).setPadding(side, vertical, side, vertical);
+            }
+        }
+        if (!tall) {
+            exitButton.setTranslationX(0);
+        }
+    }
+
+    /**
+     * Where the quick buttons end (pixels from the top of the stream screen); upright, the picture starts there.
+     */
+    public int toolbarBottom() {
+        if (exitButton == null || exitButton.getHeight() == 0) {
+            return (int) (44 * density);
+        }
+        float bottom = exitButton.getY() + exitButton.getHeight();
+        if (modeRow != null) {
+            bottom = Math.max(bottom, modeRow.getY() + modeRow.getHeight());
+        }
+        if (quickRow != null && quickRow.getVisibility() == View.VISIBLE) {
+            bottom = Math.max(bottom, quickRow.getY() + quickRow.getHeight());
+        }
+        return (int) (bottom + 4 * density);
+    }
+
+    // ---- Orientation, zoom and Right-click buttons ----
+
+    /**
+     * The stream's app (for the Orientation button's memory) and the mode the stream screen started in (from
+     * {@link #startOrientation}). Call before {@link #attach}.
+     */
+    public void initOrientation(int appId, String appName, StreamOrientation.Mode mode) {
+        streamAppId = appId;
+        streamAppName = appName;
+        orientationMode = mode != null ? mode : StreamOrientation.Mode.AUTO;
+        updateOrientationButton();
+    }
+
+    /** Which button a tap on the picture presses: the Right-click button's state. */
+    public ClickMode clickMode() {
+        return clickMode;
+    }
+
+    /** ✋ is on: one finger moves the zoomed picture and nothing reaches the PC. */
+    public boolean isPanMode() {
+        return panMode;
+    }
+
+    /** The picture moved or changed size: ✋ shows only while part of it is off the screen. */
+    public void onPictureMoved() {
+        updatePanButton();
+    }
+
+    /** Where the Orientation button's choice is remembered now: the program in front, the stream's app, the desktop. */
+    private String orientationKey() {
+        return StreamOrientation.key(moonlightUuid, foregroundProcess, streamAppId, streamAppName);
+    }
+
+    /**
+     * Turns the stream screen. {@code byPerson}: chosen with the button (remembered for this game, or for the desktop,
+     * and said in a toast); otherwise it is the remembered choice for the program that came to the front.
+     */
+    private void setOrientation(StreamOrientation.Mode mode, boolean byPerson) {
+        if (mode == null) {
+            return;
+        }
+        boolean changed = mode != orientationMode;
+        orientationMode = mode;
+        updateOrientationButton();
+        if (changed) {
+            host.setOrientationMode(mode);
+        }
+        String key = orientationKey();
+        if (byPerson) {
+            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+            StreamOrientation memory = orientationMemory(activity);
+            memory.remember(key, mode);
+            prefs.edit().putString(PREF_ORIENTATION_MEMORY, memory.toJson()).apply();
+            int where = StreamOrientation.DESKTOP_KEY.equals(key)
+                    ? R.string.pocketpc_orientation_for_desktop : R.string.pocketpc_orientation_for_game;
+            quickToast(activity.getString(orientationName(mode)) + "\n" + activity.getString(where));
+        }
+        LimeLog.info("PocketPC: orientation " + mode.value() + (byPerson ? " (chosen)" : " (remembered)") + " for " + key);
+    }
+
+    private static int orientationName(StreamOrientation.Mode mode) {
+        switch (mode) {
+            case LANDSCAPE:
+                return R.string.pocketpc_orientation_landscape;
+            case PORTRAIT:
+                return R.string.pocketpc_orientation_portrait;
+            default:
+                return R.string.pocketpc_orientation_auto;
+        }
+    }
+
+    /** The icon shows the mode; a locked mode also looks pressed (blue). */
+    private void updateOrientationButton() {
+        if (orientationButton == null || orientationIcon == null) {
+            return;
+        }
+        boolean locked = orientationMode.isLocked();
+        orientationIcon.setMode(orientationMode);
+        orientationButton.setBackground(pill(locked ? 0xCC1E5A78 : 0x99000000, locked ? 0xFF4FC3F7 : 0x66FFFFFF, 1));
+        orientationButton.setContentDescription(activity.getString(R.string.pocketpc_quick_orientation_description)
+                + " " + activity.getString(orientationName(orientationMode)));
+    }
+
+    /** Hold on the Orientation button: the mode directly, the picture's size, and moving or centring it. */
+    private void showPictureMenu(View anchor) {
+        final StreamFit.Zoom zoom = host.zoom();
+        final boolean canPan = host.canPan();
+        PopupMenu menu = new PopupMenu(activity, anchor);
+        Menu m = menu.getMenu();
+        m.add(0, 1, 0, R.string.pocketpc_orientation_auto);
+        m.add(0, 2, 1, R.string.pocketpc_orientation_landscape);
+        m.add(0, 3, 2, R.string.pocketpc_orientation_portrait);
+        m.setGroupCheckable(0, true, true);
+        m.findItem(orientationMode == StreamOrientation.Mode.LANDSCAPE ? 2
+                : orientationMode == StreamOrientation.Mode.PORTRAIT ? 3 : 1).setChecked(true);
+        m.add(1, 11, 3, R.string.pocketpc_zoom_fit);
+        m.add(1, 12, 4, R.string.pocketpc_zoom_150);
+        m.add(1, 13, 5, R.string.pocketpc_zoom_200);
+        m.add(1, 14, 6, R.string.pocketpc_zoom_fill);
+        m.setGroupCheckable(1, true, true);
+        m.findItem(zoom == StreamFit.Zoom.ZOOM_150 ? 12 : zoom == StreamFit.Zoom.ZOOM_200 ? 13
+                : zoom == StreamFit.Zoom.FILL ? 14 : 11).setChecked(true);
+        m.add(2, 21, 7, R.string.pocketpc_pan_menu).setCheckable(true).setChecked(panMode).setEnabled(canPan);
+        m.add(2, 22, 8, R.string.pocketpc_pan_centre).setEnabled(canPan);
+        menu.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1:
+                    setOrientation(StreamOrientation.Mode.AUTO, true);
+                    return true;
+                case 2:
+                    setOrientation(StreamOrientation.Mode.LANDSCAPE, true);
+                    return true;
+                case 3:
+                    setOrientation(StreamOrientation.Mode.PORTRAIT, true);
+                    return true;
+                case 11:
+                    setZoom(StreamFit.Zoom.FIT);
+                    return true;
+                case 12:
+                    setZoom(StreamFit.Zoom.ZOOM_150);
+                    return true;
+                case 13:
+                    setZoom(StreamFit.Zoom.ZOOM_200);
+                    return true;
+                case 14:
+                    setZoom(StreamFit.Zoom.FILL);
+                    return true;
+                case 21:
+                    setPanMode(!panMode);
+                    return true;
+                case 22:
+                    host.centrePicture();
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        menu.show();
+    }
+
+    private void setZoom(StreamFit.Zoom zoom) {
+        host.cancelStreamTouches(); // the picture moves under the fingers: nothing half-done stays on the PC
+        host.setZoom(zoom);
+        updatePanButton();
+        int name;
+        switch (zoom) {
+            case ZOOM_150:
+                name = R.string.pocketpc_zoom_150;
+                break;
+            case ZOOM_200:
+                name = R.string.pocketpc_zoom_200;
+                break;
+            case FILL:
+                name = R.string.pocketpc_zoom_fill;
+                break;
+            default:
+                name = R.string.pocketpc_zoom_fit;
+                break;
+        }
+        quickToast(host.canPan()
+                ? activity.getString(R.string.pocketpc_zoom_can_pan, activity.getString(name))
+                : activity.getString(name));
+    }
+
+    /** ✋ on: one finger moves the picture (nothing reaches the PC) until ✋ is tapped again. */
+    private void setPanMode(boolean on) {
+        if (on && !host.canPan()) {
+            on = false;
+        }
+        if (on == panMode) {
+            return;
+        }
+        host.cancelStreamTouches(); // a finger already on the picture is let go before one finger means "move"
+        panMode = on;
+        updatePanButton();
+        quickToast(activity.getString(on ? R.string.pocketpc_pan_on : R.string.pocketpc_pan_off));
+    }
+
+    /** ✋ shows only while the picture is bigger than the screen, amber while on. */
+    private void updatePanButton() {
+        if (panButton == null) {
+            return;
+        }
+        boolean can = host.canPan();
+        if (!can && panMode) {
+            panMode = false; // nothing left to move: taps go to the PC again
+        }
+        int visibility = can ? View.VISIBLE : View.GONE;
+        if (panButton.getVisibility() != visibility) {
+            panButton.setVisibility(visibility);
+        }
+        panButton.setBackground(pill(panMode ? 0xFFFFB300 : 0x99000000, panMode ? Color.WHITE : 0x66FFFFFF, 1));
+    }
+
+    /** The quick buttons' rounded look. */
+    private GradientDrawable pill(int fill, int stroke, int strokeDp) {
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(fill);
+        pill.setCornerRadius(16 * density);
+        pill.setStroke((int) Math.max(1, strokeDp * density), stroke);
+        return pill;
+    }
+
+    /** One short toast at a time (tapping a button again replaces it). */
+    private android.widget.Toast lastToast;
+
+    private void quickToast(String text) {
+        if (lastToast != null) {
+            lastToast.cancel();
+        }
+        lastToast = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT);
+        lastToast.show();
     }
 
     /** Where the on-screen controller's top-right buttons start in its default layout (Moonlight's 128×72 grid). */
@@ -633,6 +1094,8 @@ public final class StreamSafety {
         started = false;
         main.removeCallbacks(tick);
         stopLink();
+        clickMode.reset(); // the connection is gone: back to left click
+        host.cancelStreamTouches();
         if (quick != null) {
             quick.dismiss();
         }
@@ -647,11 +1110,28 @@ public final class StreamSafety {
 
     /** The stream screen came to the front or left it (another app, screen off, notification shade, dialog). */
     public void onForeground(boolean foreground) {
+        if (!foreground) {
+            host.cancelStreamTouches(); // a finger on the picture: its button is let go now, not when it returns
+        }
         if (!foreground && controls != null) {
             controls.releaseAll(); // fingers on the controls are forgotten too: nothing comes back when it returns
         }
         guard.setPaused(InputGuard.PAUSE_BACKGROUND, !foreground);
         updateBanner();
+    }
+
+    /**
+     * The stream screen went to the background (another app, home, the screen off): the Right-click button goes back
+     * to left click, and nothing stays pressed. (Losing the focus to a menu or the notification shade doesn't reset
+     * it: {@link #onForeground} lets go of what's held then.)
+     */
+    public void onBackground() {
+        clickMode.reset();
+        host.cancelStreamTouches();
+        if (panMode) {
+            panMode = false;
+            updatePanButton();
+        }
     }
 
     /** Picture-in-picture: no controls on the little window. */
@@ -902,6 +1382,7 @@ public final class StreamSafety {
             lastLayoutId = shownLayoutId;
         }
         host.cancelStreamTouches();
+        clickMode.reset(); // the controls closed: back to left click
         if (controls != null && controls.isShown()) {
             controls.hide();
         }
@@ -985,6 +1466,12 @@ public final class StreamSafety {
             return;
         }
         foregroundKey = key;
+        foregroundProcess = process;
+        // The Orientation button's choice for this program (or the desktop); nothing remembered keeps the current one.
+        StreamOrientation.Mode remembered = orientationMemory(activity).remembered(orientationKey());
+        if (remembered != null && remembered != orientationMode) {
+            setOrientation(remembered, false);
+        }
         ControlsMemory.Choice choice = store.remembered(key);
         if (choice == null || isEditingControls()) {
             return;

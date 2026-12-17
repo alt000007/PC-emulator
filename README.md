@@ -696,13 +696,89 @@ in a stream of a PC that isn't (🎮 always does).
   layout) or the screen's edge are in the way; then they move to the left of ✕ Exit. They're always above the game
   controls, and the ready-made layouts keep that strip free.
 
+### Orientation button
+At the top of every stream, left of **✕ Exit**, the first small button shows how the screen is turned. It's drawn as a
+phone: with a turning arrow around it for **Auto**, lying down for **Landscape**, standing up for **Portrait**. A
+locked mode also looks lit (blue).
+- **Tap** to go round: **Auto** (as before: the app turns the phone to fit the picture, landscape on your phone) →
+  **Landscape (locked)** → **Portrait (locked)** → Auto again. A short note says which one, and that it's remembered.
+- **Locked means locked:** in Landscape or Portrait the phone's rotation sensor and the app's own turning are both
+  ignored, also when you turn the phone over (no 180° flip either). Auto behaves exactly like before.
+- **Hold** for a small menu: the three modes directly, the picture's size (**Fit: the whole picture**, **Zoom 1.5×**,
+  **Zoom 2×**, **Fill the screen (edges cut off)**), **✋ Move the picture** and **Centre the picture**.
+- **Remembered per game and for the desktop:** the mode you pick is kept for the program in front on the PC (when the
+  PC is paired with PocketPC; otherwise for the stream's app), and once for the desktop on every PC (Explorer in
+  front, or the Desktop app before the PC says anything). Start that game again, or switch to it on the PC, and the
+  phone turns the way you left it. A program you never chose for keeps whatever is in use; a stream with nothing
+  remembered starts on Auto.
+
+**Upright (Portrait) is made to be used:**
+- **The picture** fits the width without stretching (black space under it, no distortion), at the top just below the
+  buttons. On your phone that's the full 1080 px width, about a quarter of the height.
+- **Zoom and Fill:** hold the button and pick **Zoom 1.5×**, **Zoom 2×** or **Fill** (as tall as the screen, sides
+  cut off). While the picture is bigger than the screen, **✋** appears next to the button: tap it and one finger moves
+  the picture (nothing reaches the PC) until you tap ✋ again. The picture never leaves a gap at an edge. **Centre the
+  picture** in the hold menu puts it back. Zoom works sideways too.
+- **Taps land under your finger** in every size and position: the touch is mapped through where the picture really
+  is on the screen (checked to the pixel in the tests). In "touchscreen as a trackpad" mode the pointer moves the same
+  amount however the phone is turned.
+- **The buttons along the top** become one smaller row in the middle (⌨ Keyboard shows just **⌨**): Orientation,
+  Right-click, ✕ Exit, ⌨, 🎮, 🔒, ☀. If they don't fit, a second row appears and the picture moves down under it.
+- **The phone's keyboard** opens over the empty space below the picture, so the picture stays visible while you type.
+- **Game controls (🎮)** have an upright version of each layout. Until you make one, the sideways layout is fitted into
+  the space under the picture (smaller, the same arrangement, nothing off the screen). **Edit layout** while upright
+  saves the upright version only; the sideways one stays as it was. **Reset to the original** clears both.
+- **The Xbox-style controller (Gamepad layout)** sits in a 16:9 box at the bottom, with its own upright layout (edit it
+  upright like sideways). Its ⚙ button is just above the box.
+- **Turning lets go of everything:** any held mouse button, the game controls' keys and the controller's sticks and
+  buttons, before the screen changes shape. Nothing can stay pressed across a turn.
+
+### Right-click button
+Next to the Orientation button (and on the Touchpad screen, beside **Hold**) is **🖱**. A normal tap is a left click;
+this makes a right click easy.
+- **Tap 🖱** and it turns into a bold **R** on amber: your **next** tap on the picture is a right click, then it goes
+  back to 🖱 and left clicks by itself (**one-shot**, the default).
+- **Sticky** (Settings → **Right-click button**, or hold the button): tap it once and **every** tap is a right click
+  until you tap **R** again. Sticky R has a thick white ring, so you can tell it from one-shot at a glance.
+- **Hold** for a small menu: **Right click**, **Middle click** (shows **M**), **Left click (off)**, and **One-shot** or
+  **Sticky** (the same setting as in Settings).
+- It goes back to left click by itself when the game controls close, when the app goes to the background (home,
+  another app, the screen off) and when the connection ends or drops. A menu or the notification shade doesn't reset
+  it.
+- The armed button also works for a drag in direct mode (press, move, lift: a right-button drag), and on the touchpad
+  an armed tap clicks at once (no wait for a double tap).
+- **No stuck buttons:** the button that was really pressed is what gets let go, so switching R on or off in the middle
+  of a drag, turning the phone, or the connection dropping always lets go of the right button (tested with hundreds of
+  random switches).
+
+**The gestures work too, as other ways to right-click:**
+| On the stream | Trackpad mode (Moonlight's default, "touchscreen as a trackpad") | Direct mode (touch = click there) |
+|---|---|---|
+| Tap | Left click (or the R/M button's click) | Left click where you tap (or R/M) |
+| Two-finger tap (both lift within 0.4 s, no movement) | Right click | Right click where the first finger is |
+| Long press (0.65 s, still; the phone buzzes) | Lift: right click. Move after the buzz: drag (left button, or the R/M button's) | Right button held until you lift (right-drag) |
+| Two fingers moving | Scroll | Scroll |
+| Three-finger tap | Opens the phone's keyboard | Opens the phone's keyboard |
+
+**Why the gestures didn't right-click before (the cause):** the touchpad screen was fine, but the stream used
+Moonlight's own touch handling, and there:
+- in trackpad mode (on by default) a two-finger tap only right-clicked when the second finger lifted first; lift the
+  first finger first (what most people do) and nothing happened. A long press wasn't a right click at all: after
+  0.65 s it started a left-button drag;
+- in direct mode a two-finger tap did nothing: the second finger started a scroll and the first finger's click was
+  cancelled.
+
+Now one touch engine handles the stream in both modes: a two-finger tap is a right click whichever finger lifts
+first, and a long press is a right click (trackpad mode) or a held right button (direct mode, as before). The tests
+check both lift orders and both modes.
+
 ### Touchpad: the phone as the PC's mouse and keyboard
 Remote tab → **Touchpad**. It works at home and away (through Tailscale), with or without a stream.
 
 | On the pad | On the PC |
 |---|---|
 | Move one finger | Move the pointer |
-| Tap | Left click (sent after 0.28 s, in case a second tap follows; the **Left** button clicks at once) |
+| Tap | Left click (sent after 0.28 s, in case a second tap follows; the **Left** button clicks at once). With **R** on, a right click at once (see [Right-click button](#right-click-button)) |
 | Tap twice | Double click |
 | Tap, then touch again and move | Drag (select text, move windows and files); lifting the finger drops |
 | Two-finger tap | Right click |
@@ -712,6 +788,9 @@ Remote tab → **Touchpad**. It works at home and away (through Tailscale), with
 
 - **Buttons under the pad:** **Left**, **Middle**, **Right** (held as long as your finger is on them, so you can drag
   with them too) and **Hold (drag)**, which keeps the left button down until you switch it off or tap the pad.
+- **🖱 / R** beside Hold: the next tap on the pad is a right click (or every tap, when sticky); hold it for middle
+  click. See [Right-click button](#right-click-button). It goes back to left click when you leave the screen or the
+  connection drops.
 - **⌨ Keyboard** opens the phone's keyboard; what you type is typed on the PC (Backspace, Enter, arrows included).
 - **🔒 Lock** and **☀** (brightness), beside it: see [Lock and brightness beside ⌨ Keyboard](#lock-and-brightness-beside--keyboard).
 - **Shortcuts:** Esc, Enter, Tab, Alt+Tab, Win, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+A, Backspace, Delete, the
@@ -1546,6 +1625,36 @@ Hardware-test fixes ("verify, never assume"):
      SDR. Auto says it in the stream's mode line instead of a warning.
 153. **The stream's mode line** is a short note at the start, the first item of the ✕ Exit menu and a line under the
      performance overlay; it isn't drawn over the picture all the time.
+154. **Locked orientation is fixed, not "sensor landscape":** Landscape and Portrait don't flip 180° when the phone is
+     turned over, because "locked" should mean the screen never moves.
+155. **Upright, the picture sits at the top**, just under the buttons, not in the middle: the space for the controls
+     and the phone's keyboard is then one block under it. Sideways at Fit keeps Moonlight's own sizing (and its
+     "stretch" setting) exactly as before; only the zooms use the new sizing there.
+156. **Zoom steps are Fit, 1.5×, 2× and Fill**, chosen from the hold menu rather than pinch (two fingers already scroll
+     and right-click). The zoom is for this stream only (not remembered) and starts centred.
+157. **Moving the zoomed picture needs ✋ on**, so one finger never does two things; with ✋ on nothing reaches the PC.
+     ✋ goes off by itself when the picture fits again or the app leaves the screen.
+158. **What "per game" means for the orientation:** the program in front on the PC when it's paired with PocketPC,
+     otherwise the stream's app; the desktop (Explorer, or the Desktop app) has one setting for every PC. A program
+     with nothing remembered keeps the current mode instead of jumping back to Auto; a new stream with nothing
+     remembered starts on Auto. 200 games are kept; the desktop is never dropped.
+159. **The Right-click button's default is one-shot**, and it resets to left click whenever the controls close, the app
+     goes to the background or the connection ends, but not for a menu, a dialog or the notification shade (those
+     still let go of anything held).
+160. **R also covers the gestures:** a two-finger tap or a long press uses up a one-shot R too (you wanted one right
+     click and got it). Middle click is in the hold menu; with M on, a long press is still a right click.
+161. **Trackpad long press:** holding still for 0.65 s and lifting is a right click; moving after the buzz is a drag
+     with the left button (or the armed R/M), starting where you held (Moonlight's drag, kept). In direct mode the right button stays down until you lift,
+     as in Moonlight, so you can right-drag.
+162. **A two-finger tap** must lift within 0.4 s without moving (either finger first); slower or moving is a scroll.
+163. **Upright layouts:** without an upright version, a sideways layout is fitted into a box under the picture (at most
+     half the screen's height), shrunk to 80 % and kept on the screen. Editing upright saves only the upright version;
+     **Reset to the original** clears both. The Xbox-style controller gets a 16:9 box at the bottom and its own saved
+     upright layout.
+164. **Turning the phone lets go of everything** held (mouse button, game controls, controller) rather than trying to
+     carry a held drag across the turn.
+165. **On the touchpad screen, Hold wins over R:** a tap with Hold on lets go of the drag first, like before; the armed
+     R waits for the next tap.
 
 ## Tests
 
@@ -1593,13 +1702,17 @@ Hardware-test fixes ("verify, never assume"):
 | Emergency hotkey and "real input wins" while controlling remotely | **C#:** the real mouse on the PC wins and lets go of the phone's drag; the emergency stop blocks the touchpad. **Java ↔ C# interop:** `realInputAndTheEmergencyHotkeyStillWinDuringRemoteControl`, also with the data saver on (`onMobileDataTheSaverStillMovesClicksAndKeepsTheConnectionAlive`). **Manual:** use the touchpad over Tailscale, move the PC's mouse, then press Ctrl+Alt+Shift+P. |
 | Debug trace | **C#:** each step is reported with timestamps (received, done, result, window). **Java ↔ C# interop:** each traced event comes back with its result and round trip. |
 | One-tap Lock and quick brightness | **C# (`PowerTests`):** `power.lockNow` locks at once with no countdown and answers "locked" only when the session reports locked; Windows refusing is `device_error`; accepted but never locked is `not_applied` with the reason; a PC that can't tell says so (also in the command log); it replaces a lock countdown but leaves a shutdown counting; it isn't a risky action. **C# (`DisplayTests`):** a new brightness value isn't "confirmed" by the previous value's read-back. **On this PC:** Windows' session lock flag read as "unlocked" (session 1, Console) before any lock. **Manual** (phone and PC): during a stream and on the touchpad, tap 🔒 (the PC locks, the phone says it's locked); tap ☀, move the slider and − / +, and watch the monitor change and the ✓ line appear. |
-
 | Brightness slider changes the physical screen, in SDR and HDR | **C# (`HdrTests`, simulated Windows colour mode):** with HDR on, the slider lowers the SDR content brightness and reads it back; the 80-nit floor is shown, not passed off as darker; a refused SDR white is never claimed; with HDR off, the colour table is used with its 50 % limit; switching HDR on or off while dimmed moves the same level to the other way; "Did it get darker?" is kept per screen and way; **Allow darker dimming** declined (`not_allowed`) and allowed (full range, restart needed). **CI on Windows:** the colour-mode structures match Windows' sizes (`--list-monitors`). **Manual (your PC):** **Self-check… › Test dimming** with HDR on and again with HDR off; then move the phone's slider and answer the question. |
 | The stream and screen capture show the normal picture while dimmed | **Self-check › Test dimming** reports what capture saw in both modes (colour table: must be unchanged; SDR content brightness: reported, usually darker). **C#:** an SDR stream with Clean SDR switches HDR off, so the colour table is used during the stream. **Manual:** dim from the phone, then stream: the phone shows normal brightness while the PC's screen is darker. |
 | Brightness restored after off, disconnect, crash and the emergency hotkey | **C# (`HdrTests`):** the exact SDR content brightness and colour table come back at 100 %, 60 s after the last phone disconnects (150 ms in the test), after a crash at the next start, on exit and re-applied at start, and with the emergency stop (which also reports "HDR back on"); a restore while HDR is off waits for HDR. |
 | HDR stream: the phone shows HDR when it can, with the mode in the overlay | **Java (`StreamColorTest`):** Auto is HDR only with an HDR10 screen and a 10-bit decoder; your phone (no HDR10) gets SDR with the reason; On and Off; the PC's 8-bit video or SDR desktop turn it into SDR; the mode line (`HDR10 · HEVC Main10 · 10-bit`, `SDR · HEVC Main · 8-bit`). **Manual:** on your phone the note and the ✕ Exit menu say `SDR · HEVC Main · 8-bit — this phone's screen doesn't show HDR10`. Real HDR needs an HDR10 phone and a 10-bit encoder (see [HDR streaming](#hdr-streaming)): play an HDR test video full screen on the PC and check the mode line says HDR10. |
 | SDR fallback isn't washed out | **C#:** a stream with `sdr=1` holds Windows HDR off and lets it go 10 s after it ends (exactly two switches); HDR that was off is never switched on; a stream without Clean SDR leaves HDR alone; privacy mode and the stream share the hold; a crash while held switches HDR back on at the next start. **Manual:** with Windows HDR on, start a stream: the PC's screen blinks once, the Remote tab says HDR is off while you stream, and the desktop on the phone has black blacks and normal colours; 10 s after you disconnect, HDR is back on. |
 | Switching HDR on/off doesn't break the stream or lose settings | **C#:** switching HDR on or off while dimmed keeps the level and moves it to the other way; an HDR hold saved before a crash is let go at the next start. **Java (`StreamColorTest`):** unknown or missing settings read as Auto. (Reset streaming settings removes both settings, so they're back to Auto and on.) **Manual:** change Stream settings › HDR between Auto, On and Off and stream each time; toggle Windows HDR during a stream (it reconnects the picture within a second or two and keeps going). |
+| Orientation button: Auto → Landscape → Portrait, locked modes stay locked | **Java (`StreamOrientationTest`):** `theButtonCyclesAutoLandscapePortrait`; `lockedModesStayLockedWhateverTheSensorOrTheAppWants` (a locked mode asks Android for fixed landscape or portrait whatever the app or the sensor would pick; Auto passes the app's own choice through); choices are remembered per game and once for the desktop on every PC; the oldest games are forgotten but never the desktop. **Manual:** lock Portrait and turn the phone round: the screen doesn't move; stop and start the same game: it comes back upright. |
+| Picture, touch, controls and keyboard in portrait and landscape; taps land exactly | **Java (`StreamFitTest`):** upright the picture is 1080 × 608 at the top under the buttons on your phone, sideways it's centred with bars, never stretched; Zoom and Fill pan without gaps at the edges; `tapsLandOnTheRightPcPixelInPortraitAndLandscape` (corners and points of the picture, every zoom and pan, both orientations, to within one screen pixel); the middle of the screen is the middle of the PC when zoomed and centred. **`GameLayoutTest`:** every ready-made layout fits upright under the picture; the fallback keeps the arrangement; sideways is unchanged; the upright version is saved separately; old layouts still load. **`TouchpadGesturesTest`:** absolute mode on an upright pad maps the whole PC screen. **Manual:** stream the desktop upright, tap a desktop icon and a window's ✕ at Fit, Zoom 2× (moved with ✋) and Fill; open ⌨; show 🎮 and the Gamepad layout upright and sideways. |
+| Right-click button: one-shot and sticky | **Java (`StreamTouchTest`, `TouchpadGesturesTest`):** `oneShotGivesExactlyOneRightClickThenLeftAgain`; `stickyMakesEveryTapARightClickUntilSwitchedOff`; middle click from the menu; the app resetting it to left; the touchpad's armed tap clicks at once and Hold is let go first. **Manual:** tap 🖱 (R) and right-click a desktop icon: the menu opens, the next tap is a left click; switch to sticky and right-click three times. |
+| Two-finger tap and long press right-click on the stream | **Java (`StreamTouchTest`):** `twoFingerTapIsARightClickWhicheverFingerLiftsFirst` (both lift orders, trackpad and direct mode); `slowTwoFingerTouchIsNoClick`; `trackpadLongPressThenLiftIsARightClick`; `trackpadHoldThenMoveDragsWithTheLeftButton`; `directLongPressHoldsTheRightButtonUntilLift`; both use up a one-shot R. **Manual:** two-finger tap and long press on a desktop icon, with "touchscreen as a trackpad" on and off. |
+| No stuck mouse button after switching modes mid-drag or disconnecting | **Java (`StreamTouchTest`):** `switchingTheModeMidDragLetsGoOfTheButtonThatWasPressed`, `resetMidDragLetsGoOfEverything`, `resetSendsAWaitingButtonUpAtOnce`, `directLongPressThenResetLetsGoOfTheRightButton`, `switchingTrackpadAndDirectMidDragLetsGo`, three fingers and cancelled touches, and `manySwitchesAndTapsNeverLeaveAButtonDown` (400 random taps, drags, mode switches and resets: every press has exactly one release and nothing is down at the end). The stream screen calls the same reset when it's turned, goes to the background or the stream ends; the PC side's own let-go on disconnect is unchanged (rows above). |
 
 ## Development
 

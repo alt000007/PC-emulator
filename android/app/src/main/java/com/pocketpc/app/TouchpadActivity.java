@@ -26,6 +26,7 @@ import android.widget.ToggleButton;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.utils.UiHelper;
+import com.pocketpc.core.ClickMode;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.CompanionException;
 import com.pocketpc.core.PairedPc;
@@ -86,6 +87,8 @@ public class TouchpadActivity extends Activity {
     private final ArrayDeque<String> traceLines = new ArrayDeque<>();
     private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT);
     private TouchpadGestures gestures;
+    /** The R button: the next tap on the pad (or every tap, sticky) is a right click. */
+    private ClickMode clickMode;
     private boolean debug;
 
     /** Bumped whenever the connection should stop (screen hidden, settings changed); stale threads check it. */
@@ -199,6 +202,9 @@ public class TouchpadActivity extends Activity {
 
         loadSettings();
         gestures = new TouchpadGestures(output, settings, getResources().getDisplayMetrics().density);
+        clickMode = new ClickMode(StreamSafety.rightClickStyle(this));
+        gestures.setClickMode(clickMode);
+        new RightClickButton(this, findViewById(R.id.pocketpcTouchpadRightClick), clickMode, false);
         pad.setGestures(gestures);
         pad.setKeys(new TouchpadView.Keys() {
             @Override
@@ -269,6 +275,7 @@ public class TouchpadActivity extends Activity {
             return;
         }
         setTitle(getString(R.string.pocketpc_touchpad_title_pc, pc.name));
+        clickMode.setStyle(StreamSafety.rightClickStyle(this)); // Settings may have changed it meanwhile
         dataMeter = new Networks.Meter();
         setControlsEnabled(false);
         if (AppLock.isLocked()) {
@@ -321,6 +328,7 @@ public class TouchpadActivity extends Activity {
         generation++;
         ui.removeCallbacks(networkRefresh);
         gestures.reset(); // a waiting click is sent and held buttons are let go, before the connection closes
+        clickMode.reset(); // the screen left (or the connection closes): taps are left clicks again
         TouchpadConnection t = touchpad;
         touchpad = null;
         if (t != null) {
@@ -531,6 +539,7 @@ public class TouchpadActivity extends Activity {
 
     private void onConnectionEnded() {
         gestures.reset(); // the PC let go of everything when the connection ended; nothing is held here either
+        clickMode.reset(); // the connection dropped: back to left click
         setControlsEnabled(false);
         ui.removeCallbacks(networkRefresh);
         network.setVisibility(View.GONE);
@@ -784,6 +793,7 @@ public class TouchpadActivity extends Activity {
             setHoldChecked(false);
         }
         hold.setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadRightClick).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadLeft).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadMiddle).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadRight).setEnabled(on);

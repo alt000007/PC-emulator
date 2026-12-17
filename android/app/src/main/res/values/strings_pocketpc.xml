@@ -878,4 +878,55 @@
     <string name="pocketpc_hdr_mode_explain">This stream: %1$s.\n\nChange it in Settings › HDR. Auto streams HDR only when this phone\'s screen and the PC can both do it.\n\n%2$s</string>
     <string name="pocketpc_hdr_clean_sdr_active">Clean SDR is on: Windows HDR on the PC is off while you stream, so SDR colours look right. It comes back on 10 seconds after the stream ends.</string>
     <string name="pocketpc_hdr_clean_sdr_inactive">Clean SDR isn\'t active for this stream (it\'s HDR, or Clean SDR is off in Settings). If an SDR stream looks washed out, turn Clean SDR on in Settings, or lower Windows\' SDR content brightness on the PC.</string>
+
+    <!-- Orientation button (README, "Orientation button") -->
+    <string name="pocketpc_quick_orientation_description">Orientation: tap for Auto, Landscape or Portrait. Hold for zoom and moving the picture.</string>
+    <string name="pocketpc_orientation_auto">Auto: turns to fit the picture</string>
+    <string name="pocketpc_orientation_landscape">Landscape (locked)</string>
+    <string name="pocketpc_orientation_portrait">Portrait (locked)</string>
+    <string name="pocketpc_orientation_for_game">Remembered for this game or app</string>
+    <string name="pocketpc_orientation_for_desktop">Remembered for the desktop</string>
+    <string name="pocketpc_zoom_fit">Fit: the whole picture</string>
+    <string name="pocketpc_zoom_150">Zoom 1.5×</string>
+    <string name="pocketpc_zoom_200">Zoom 2×</string>
+    <string name="pocketpc_zoom_fill">Fill the screen (edges cut off)</string>
+    <string name="pocketpc_zoom_can_pan">%1$s. Tap ✋ to move the picture.</string>
+    <string name="pocketpc_quick_pan_icon">✋</string>
+    <string name="pocketpc_quick_pan_description">Move the zoomed picture with one finger</string>
+    <string name="pocketpc_pan_menu">✋ Move the picture</string>
+    <string name="pocketpc_pan_centre">Centre the picture</string>
+    <string name="pocketpc_pan_on">✋ One finger moves the picture. Tap ✋ again to control the PC.</string>
+    <string name="pocketpc_pan_off">Taps go to the PC again</string>
+    <string name="pocketpc_stream_keyboard_icon">⌨</string>
+    <string name="pocketpc_controls_editing_portrait_hint">Editing the upright (portrait) version of this layout. The sideways one stays as it is.</string>
+
+    <!-- Right-click button (README, "Right-click button") -->
+    <string name="pocketpc_quick_right_click_icon">🖱</string>
+    <string name="pocketpc_quick_right_click_on">R</string>
+    <string name="pocketpc_quick_middle_click_on">M</string>
+    <string name="pocketpc_quick_right_click_description">Right click: tap it, and your next tap is a right click. Hold for middle click and sticky mode.</string>
+    <string name="pocketpc_click_off">Left click: taps are normal clicks again</string>
+    <string name="pocketpc_click_right_one_shot">R: your next tap is a right click</string>
+    <string name="pocketpc_click_right_sticky">R: every tap is a right click until you tap R again</string>
+    <string name="pocketpc_click_middle_one_shot">M: your next tap is a middle click</string>
+    <string name="pocketpc_click_middle_sticky">M: every tap is a middle click until you tap M again</string>
+    <string name="pocketpc_click_menu_right">Right click</string>
+    <string name="pocketpc_click_menu_middle">Middle click</string>
+    <string name="pocketpc_click_menu_left">Left click (off)</string>
+    <string name="pocketpc_click_menu_one_shot">One-shot: only the next tap</string>
+    <string name="pocketpc_click_menu_sticky">Sticky: every tap until turned off</string>
+    <string name="pocketpc_click_style_one_shot">One-shot: after one right click, taps are left clicks again</string>
+    <string name="pocketpc_click_style_sticky">Sticky: taps stay right clicks until you tap R again</string>
+    <string name="pocketpc_settings_right_click">Right-click button</string>
+    <string name="pocketpc_settings_right_click_summary">What the R button on the stream and the touchpad does: one-shot (only your next tap is a right click) or sticky (every tap, until you tap R again). Hold R for middle click.</string>
+    <string name="pocketpc_right_click_one_shot">One-shot: only the next tap</string>
+    <string name="pocketpc_right_click_sticky">Sticky: every tap until R is tapped again</string>
+    <string-array name="pocketpc_right_click_style_names">
+        <item>@string/pocketpc_right_click_one_shot</item>
+        <item>@string/pocketpc_right_click_sticky</item>
+    </string-array>
+    <string-array name="pocketpc_right_click_style_values" translatable="false">
+        <item>one_shot</item>
+        <item>sticky</item>
+    </string-array>
 </resources>

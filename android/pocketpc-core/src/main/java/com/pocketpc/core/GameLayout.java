@@ -14,6 +14,9 @@ import java.util.Locale;
  * {@link #toJson()}); positions are fractions of the screen, so a layout fits any phone.
  * <p>
  * A layout with {@link #gamepad} set is the Xbox-style virtual gamepad instead (it needs the PC's gamepad driver).
+ * <p>
+ * A layout can have a separate version for a portrait (tall) screen, {@link #portrait}; without one, the portrait
+ * controls are made from the landscape ones (see {@link #forScreen} and README, "Orientation button").
  */
 public final class GameLayout {
 
@@ -58,6 +61,10 @@ public final class GameLayout {
     public static final float MIN_SENSITIVITY = 0.1f;
     public static final float MAX_SENSITIVITY = 6f;
     public static final int MAX_LABEL = 16;
+    /** Without a portrait version, the landscape controls go into a box at the bottom this tall (of the screen), at most. */
+    public static final float PORTRAIT_BOX_MAX = 0.5f;
+    /** ... and are this much smaller than the same part of the phone's short side (the box is narrower). */
+    public static final float PORTRAIT_SHRINK = 0.8f;
 
     public String id;
     public String name;
@@ -67,7 +74,13 @@ public final class GameLayout {
     public float opacity = 0.6f;
     /** The Xbox-style virtual gamepad instead of controls (needs the PC's gamepad driver). */
     public boolean gamepad;
+    /** The controls on a landscape (wide) screen. */
     public final List<Control> controls = new ArrayList<>();
+    /**
+     * The controls on a portrait (tall) screen, or null when the person hasn't made a portrait version: then they are
+     * made from {@link #controls}. Saved as "portrait" (versions before it ignore it).
+     */
+    public List<Control> portrait;
 
     /** One control. Fields that don't apply to its {@link #type} are ignored. */
     public static final class Control {
@@ -260,6 +273,13 @@ public final class GameLayout {
         if (basedOn != null) {
             o.put("basedOn", basedOn);
         }
+        if (portrait != null) {
+            JSONArray tall = new JSONArray();
+            for (Control c : portrait) {
+                tall.put(c.toJson());
+            }
+            o.put("portrait", tall);
+        }
         return o;
     }
 
@@ -278,18 +298,27 @@ public final class GameLayout {
         layout.basedOn = o.isNull("basedOn") ? null : o.optString("basedOn", null);
         layout.opacity = clamp((float) o.optDouble("opacity", 0.6), MIN_OPACITY, 1f);
         layout.gamepad = o.optBoolean("gamepad", false);
-        JSONArray list = o.optJSONArray("controls");
-        if (list != null) {
-            for (int i = 0; i < list.length() && layout.controls.size() < MAX_CONTROLS; i++) {
-                JSONObject item = list.optJSONObject(i);
-                Control c = item == null ? null : Control.fromJson(item);
-                if (c != null) {
-                    layout.controls.add(c);
-                }
-            }
+        readControls(o.optJSONArray("controls"), layout.controls);
+        JSONArray tall = o.optJSONArray("portrait");
+        if (tall != null) {
+            layout.portrait = new ArrayList<>();
+            readControls(tall, layout.portrait);
         }
         layout.fixIds();
         return layout;
+    }
+
+    private static void readControls(JSONArray list, List<Control> into) {
+        if (list == null) {
+            return;
+        }
+        for (int i = 0; i < list.length() && into.size() < MAX_CONTROLS; i++) {
+            JSONObject item = list.optJSONObject(i);
+            Control c = item == null ? null : Control.fromJson(item);
+            if (c != null) {
+                into.add(c);
+            }
+        }
     }
 
     public static GameLayout fromJson(String text) throws JSONException {
@@ -302,6 +331,105 @@ public final class GameLayout {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // ---- Portrait and landscape ----
+
+    /** Whether the person made a portrait version of this layout. */
+    public boolean hasPortrait() {
+        return portrait != null;
+    }
+
+    /**
+     * The layout to show on a screen of this shape: a copy whose {@link #controls} are the portrait version on a tall
+     * screen (made from the landscape controls when there is none, see {@link #portraitFallback}), else the landscape
+     * controls. The copy has no {@link #portrait} of its own; save edits to it with {@link #withEdited}.
+     *
+     * @param tall            whether the screen is taller than it is wide
+     * @param heightOverWidth the screen's height divided by its width (about 2.2 for a phone held upright)
+     */
+    public GameLayout forScreen(boolean tall, float heightOverWidth) {
+        GameLayout shown = copy();
+        shown.portrait = null;
+        if (!tall || gamepad) {
+            return shown;
+        }
+        shown.controls.clear();
+        if (portrait != null) {
+            for (Control c : portrait) {
+                shown.controls.add(c.copy());
+            }
+        } else {
+            for (Control c : controls) {
+                shown.controls.add(portraitFallback(c, heightOverWidth));
+            }
+        }
+        return shown;
+    }
+
+    /**
+     * This layout as saved, with the edits made to {@code shown} (a {@link #forScreen} copy): edited on a tall screen
+     * they become the portrait version, else the landscape one; the other version is kept as it was. The name and
+     * opacity come from {@code shown}.
+     */
+    public GameLayout withEdited(GameLayout shown, boolean tall) {
+        GameLayout result = copy();
+        result.name = shown.name;
+        result.opacity = shown.opacity;
+        List<Control> edited = new ArrayList<>();
+        for (Control c : shown.controls) {
+            edited.add(c.copy());
+        }
+        if (tall && !gamepad) {
+            result.portrait = edited;
+        } else {
+            result.controls.clear();
+            result.controls.addAll(edited);
+        }
+        result.fixIds();
+        return result;
+    }
+
+    /** Forgets the portrait version (the portrait controls are made from the landscape ones again). */
+    public void clearPortrait() {
+        portrait = null;
+    }
+
+    /**
+     * A landscape control placed for a portrait screen when the layout has no portrait version: the landscape layout
+     * is fitted into a box at the bottom of the screen (as wide as the screen, as tall as the phone is wide, at most
+     * half the screen), so the top part, where the picture is, stays free. Buttons and sticks keep about their size on
+     * the phone ({@link #PORTRAIT_SHRINK} smaller, as the box is narrower than a landscape screen) and stay inside it.
+     */
+    public static Control portraitFallback(Control landscape, float heightOverWidth) {
+        float aspect = Float.isNaN(heightOverWidth) ? 1f : Math.max(1f, heightOverWidth);
+        float box = Math.min(PORTRAIT_BOX_MAX, 1f / aspect);
+        float top = 1f - box;
+        Control c = landscape.copy();
+        float halfWidth;
+        float halfHeight;
+        if (c.type == Type.LOOK) {
+            c.height = clamp(landscape.height * box, 0.05f, box);
+            halfWidth = c.width / 2;
+            halfHeight = c.height / 2;
+        } else {
+            // A size is a fraction of the screen's height: the same part of the short side is size / aspect of it.
+            float maxSize = Math.min(MAX_SIZE, box);
+            c.size = clamp(landscape.size * PORTRAIT_SHRINK / aspect, Math.min(MIN_SIZE, maxSize), maxSize);
+            halfWidth = c.size * aspect / 2;
+            halfHeight = c.size / 2;
+        }
+        c.x = within(landscape.x, halfWidth, 1f - halfWidth);
+        c.y = within(top + landscape.y * box, top + halfHeight, 1f - halfHeight);
+        return c;
+    }
+
+    /** {@code v} kept between {@code min} and {@code max} (centred when the range is empty). */
+    private static float within(float v, float min, float max) {
+        if (min > max) {
+            return (min + max) / 2;
+        }
+        return clamp(v, min, max);
     }
 
     /** The control with this id, or null. */
@@ -325,11 +453,18 @@ public final class GameLayout {
         return true;
     }
 
-    /** Gives every control a unique, non-empty id. */
+    /** Gives every control a unique, non-empty id (in each version). */
     void fixIds() {
+        fixIds(controls);
+        if (portrait != null) {
+            fixIds(portrait);
+        }
+    }
+
+    private static void fixIds(List<Control> list) {
         java.util.Set<String> seen = new java.util.HashSet<>();
         int next = 1;
-        for (Control c : controls) {
+        for (Control c : list) {
             if (c.id == null || c.id.isEmpty() || !seen.add(c.id)) {
                 while (seen.contains("c" + next)) {
                     next++;
