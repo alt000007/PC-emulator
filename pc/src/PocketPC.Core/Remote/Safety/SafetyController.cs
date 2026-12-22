@@ -486,8 +486,12 @@ public sealed class SafetyController : IDisposable, ITouchpadGate
         return await ChangeAtFreshStartAsync(PendingSettingsChange.Reset(scope, forgetPairing, by), forgetPairing);
     }
 
-    /// <summary>Restores a settings backup (at a fresh start: PocketPC restarts for it). False if there's no such backup.</summary>
-    public async Task<bool> RestoreBackupAsync(string id, string by)
+    /// <summary>
+    /// Restores a settings backup (at a fresh start: PocketPC restarts for it). False if there's no such backup.
+    /// <paramref name="fromPhone"/>: the restore never weakens <see cref="SettingsBackups.Protections"/> (the phone also
+    /// needed a fresh passkey unlock to ask, see <see cref="Security.RiskyActions"/>).
+    /// </summary>
+    public async Task<bool> RestoreBackupAsync(string id, string by, bool fromPhone = false)
     {
         if (_backups is null || !SettingsBackups.IsValidId(id) || _backups.List().All(b => b.Id != id))
         {
@@ -496,7 +500,7 @@ public sealed class SafetyController : IDisposable, ITouchpadGate
 
         _confirmations.RevertAll();
         LogFromPc(by, "settings.restore", id);
-        await ChangeAtFreshStartAsync(PendingSettingsChange.Restore(id, by), forgetPairing: false);
+        await ChangeAtFreshStartAsync(PendingSettingsChange.Restore(id, by, fromPhone), forgetPairing: false);
         return true;
     }
 
@@ -796,7 +800,7 @@ public sealed class SafetyController : IDisposable, ITouchpadGate
             throw new RemoteArgumentException("id");
         }
 
-        return await RestoreBackupAsync(id, call.Device.Name)
+        return await RestoreBackupAsync(id, call.Device.Name, fromPhone: true)
             ? RemoteReply.Ok(new { restart = _startup.Restart is not null })
             : RemoteReply.Fail("unknown_backup", 404);
     }

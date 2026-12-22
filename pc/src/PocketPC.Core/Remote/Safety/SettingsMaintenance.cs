@@ -27,6 +27,19 @@ public sealed record SettingsBackup(string Id, DateTimeOffset CreatedAt, string 
 public sealed partial class SettingsBackups
 {
     public const int DefaultKeep = 5;
+
+    /// <summary>
+    /// What a phone's restore may never weaken: (file, setting, its safe value, what keeping it means). A backup with
+    /// the safe value restores it; a backup with the other value leaves the current value as it is. A missing setting
+    /// means its default, which is the safe value for all four. Restores from the PC itself (the tray) restore as saved.
+    /// </summary>
+    public static readonly IReadOnlyList<(string File, string Setting, bool Safe, string Kept)> Protections =
+    [
+        ("safety.json", "riskyNeedsPasskey", true, "risky actions ask for the passkey again"),
+        ("safety.json", "localInputWins", true, "your own mouse and keyboard pause the phone"),
+        ("safety.json", "runAsAdmin", false, "PocketPC doesn't run as administrator"),
+        ("status.json", "peekAllowed", false, "Peek stays off"),
+    ];
     private const string InfoFile = "backup.json";
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -121,8 +134,15 @@ public sealed partial class SettingsBackups
     /// Puts a backup's settings back (the current ones are backed up first). Settings files the backup didn't have go
     /// back to their defaults. Run before the settings are loaded (PocketPC restarts for it). False if there's no such backup.
     /// </summary>
-    public bool Restore(string id)
+    public bool Restore(string id) => Restore(id, neverWeaken: false, out _);
+
+    /// <summary>
+    /// <see cref="Restore(string)"/>; with <paramref name="neverWeaken"/> (a phone asked), the <see cref="Protections"/>
+    /// that are safe now stay safe. <paramref name="kept"/> says which ones the backup would have weakened.
+    /// </summary>
+    public bool Restore(string id, bool neverWeaken, out IReadOnlyList<string> kept)
     {
+        kept = [];
         if (!IsValidId(id))
         {
             return false;
@@ -143,11 +163,18 @@ public sealed partial class SettingsBackups
                     ? File.ReadAllText(Path.Combine(folder, Path.GetFileName(target)))
                     : null);
 
+            // The protections as they are now, before anything is overwritten.
+            var safeNow = neverWeaken
+                ? Protections.Where(p => CurrentValue(Path.Combine(_paths.Root, p.File), p.Setting, p.Safe) == p.Safe).ToList()
+                : [];
+            var keptList = new List<string>();
+
             Create("before restoring " + id);
             foreach (var (target, text) in saved)
             {
                 if (text is null)
                 {
+                    // No file: defaults, which are the safe value of every protection.
                     if (target != _paths.Settings)
                     {
                         File.Delete(target);
@@ -156,12 +183,77 @@ public sealed partial class SettingsBackups
                     continue;
                 }
 
-                AtomicFile.WriteAllText(target, WithoutRunningState(Path.GetFileName(target), text, target));
+                var name = Path.GetFileName(target);
+                var restored = WithoutRunningState(name, text, target);
+                var guarded = safeNow.Where(p => p.File == name).ToList();
+                if (guarded.Count > 0)
+                {
+                    restored = KeepSafe(restored, guarded, keptList);
+                }
+
+                AtomicFile.WriteAllText(target, restored);
             }
 
+            kept = keptList;
             return true;
         }
     }
+
+    /// <summary>A protection's value in a settings file as it is now; its default (<paramref name="safe"/>) when unset or unreadable.</summary>
+    private static bool CurrentValue(string path, string setting, bool safe)
+    {
+        try
+        {
+            if (File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject json
+                && Find(json, setting) is { } key && json[key] is JsonValue value && value.TryGetValue<bool>(out var b))
+            {
+                return b;
+            }
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        {
+            // The loader would use the defaults.
+        }
+
+        return safe;
+    }
+
+    /// <summary>Puts back the safe value of each guarded setting the restored text would weaken.</summary>
+    private static string KeepSafe(string text, List<(string File, string Setting, bool Safe, string Kept)> guarded, List<string> kept)
+    {
+        JsonObject? json;
+        try
+        {
+            json = JsonNode.Parse(text) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return text; // a broken file loads as the defaults, which are safe
+        }
+
+        if (json is null)
+        {
+            return text;
+        }
+
+        var changed = false;
+        foreach (var p in guarded)
+        {
+            var key = Find(json, p.Setting);
+            if (key is not null && json[key] is JsonValue value && value.TryGetValue<bool>(out var restored) && restored != p.Safe)
+            {
+                json[key] = p.Safe;
+                kept.Add(p.Kept);
+                changed = true;
+            }
+        }
+
+        return changed ? json.ToJsonString(Options) : text;
+    }
+
+    /// <summary>The property's name as written in the file (the loaders read names case-insensitively).</summary>
+    private static string? Find(JsonObject json, string name) =>
+        json.Select(p => p.Key).FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// A restored file never brings back a running state (privacy mode on, the room held muted, keep-awake on, an old
@@ -342,10 +434,14 @@ public sealed record PendingSettingsChange
     /// <summary>Who asked: a phone's name or "tray".</summary>
     public string By { get; init; } = "";
 
+    /// <summary>A phone asked: a restore then never weakens <see cref="SettingsBackups.Protections"/>.</summary>
+    public bool FromPhone { get; init; }
+
     public static PendingSettingsChange Reset(ResetScope scope, bool forgetPairing, string by) =>
         new() { Kind = "reset", Scope = scope, ForgetPairing = forgetPairing, By = by };
 
-    public static PendingSettingsChange Restore(string backupId, string by) => new() { Kind = "restore", BackupId = backupId, By = by };
+    public static PendingSettingsChange Restore(string backupId, string by, bool fromPhone = false) =>
+        new() { Kind = "restore", BackupId = backupId, By = by, FromPhone = fromPhone };
 
     public void Save(CompanionPaths paths)
     {
@@ -394,9 +490,15 @@ public sealed record PendingSettingsChange
                             : $"All settings were reset; pairing was kept (asked by {change.By}).";
                 case "restore" when change.BackupId is { } id:
                     var when = Describe(backups, id);
-                    return backups.Restore(id)
+                    if (!backups.Restore(id, change.FromPhone, out var kept))
+                    {
+                        return "The settings backup to restore wasn't found; nothing was changed.";
+                    }
+
+                    return kept.Count == 0
                         ? $"Settings restored from the backup of {when} (asked by {change.By})."
-                        : "The settings backup to restore wasn't found; nothing was changed.";
+                        : $"Settings restored from the backup of {when} (asked by {change.By}). A phone's restore can't weaken " +
+                          $"these, so they stay as they were: {string.Join("; ", kept)}.";
                 default:
                     return null;
             }

@@ -5,8 +5,10 @@ namespace PocketPC.Core.Security;
 /// <summary>
 /// Remote actions that ask for a fresh passkey unlock (within <see cref="SessionAuthority.FreshWindow"/>) when the PC's
 /// "Ask for the passkey again for risky actions" is on (the default): shutting down or restarting the PC, Peek
-/// (a screenshot), taking over the mouse and keyboard (the touchpad, phone input on), running as administrator and
-/// switching this protection off. The ways out (emergency stop, resets, privacy off) never ask.
+/// (a screenshot), taking over the mouse and keyboard (the touchpad, phone input on), running as administrator,
+/// switching this protection off, restoring a settings backup (a backup can hold weaker settings than the current
+/// ones) and a reset that forgets every paired phone. The ways out (emergency stop, normal resets, privacy off) never
+/// ask. A phone's restore also never weakens the protections in <see cref="Remote.Safety.SettingsBackups.Protections"/>.
 /// </summary>
 public static class RiskyActions
 {
@@ -51,6 +53,11 @@ public static class RiskyActions
                 return null;
             case "input.adminMode":
                 return Bool(args, "enabled") == true ? "running PocketPC as administrator" : null;
+            case "settings.restore":
+                return "restoring a settings backup";
+            case "settings.reset":
+                // A normal reset (input or everything, pairing kept) is a way out and never asks.
+                return Bool(args, "forgetPairing") == true ? "forgetting every paired phone" : null;
             default:
                 return null;
         }
