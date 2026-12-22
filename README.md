@@ -77,6 +77,8 @@ repository's source code, use the [GitHub CLI](https://cli.github.com):
 gh attestation verify PocketPC.apk --repo alt000007/PocketPC
 ```
 
+The test build v0.2.0-rc1 was made under the repository's earlier name, so use `--repo alt000007/PC-emulator` for it.
+
 ## Known limits
 
 - **The PC must be on and awake.** PocketPC can't wake it from outside your home yet
