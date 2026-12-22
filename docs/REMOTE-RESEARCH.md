@@ -1,12 +1,11 @@
-# PocketPC Remote: Step 0 research report (Dec 2026)
+# PocketPC Remote: research report (Dec 2026)
 
-PCRemote lets you control your PC's main settings from your phone, at home and away. The most important
+The Remote tab lets you control your PC's main settings from your phone, at home and away. The most important
 part is **privacy mode**: the screens go dark and the sound goes down, while everything on the PC keeps
-running (Claude using the computer, GameMind, downloads, renders).
+running (downloads, renders, automation).
 
-> **Status:** approved (Dec 2026), building. Your hardware check results are in
-> [section 1](#your-results-dec-2026). Step 1 (Remote API and the phone's Remote screen) is done; see the
-> [README](../README.md#remote-tab-pcremote-control-your-pcs-settings-from-the-phone).
+> This is the report written before building, with notes on what was built. For how it works today, see
+> [The Remote tab](REMOTE.md).
 
 ## Summary
 
@@ -19,13 +18,13 @@ running (Claude using the computer, GameMind, downloads, renders).
 | Sound | Windows' audio API for volume, mute, per-app volume and the volume cap. Sonar's local API for Sonar channels and output devices. |
 | Access from outside home | **Tailscale.** No router ports are opened. The companion already accepts Tailscale addresses only, plus your home network. |
 
-## 1. Your hardware: run the check once
+## 1. Hardware check
 
-The script is [`scripts/check-remote-hardware.ps1`](../scripts/check-remote-hardware.ps1). It's also in the
-**PocketPC-Windows** download. Open PowerShell on the PC and run:
+The script is [`scripts/check-remote-hardware.ps1`](../scripts/check-remote-hardware.ps1). It's also in every
+release. Open PowerShell on the PC and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/alt000007/PC-emulator/claude/pcremote-phone-control-wjuluo/scripts/check-remote-hardware.ps1 -OutFile check.ps1
+irm https://raw.githubusercontent.com/alt000007/PocketPC/main/scripts/check-remote-hardware.ps1 -OutFile check.ps1
 powershell -ExecutionPolicy Bypass -File .\check.ps1
 ```
 
@@ -42,22 +41,6 @@ powershell -ExecutionPolicy Bypass -File .\check.ps1
      taps Shift and takes a screenshot, like an automation tool would. This is the core privacy-mode test.
 - **The result** is saved to your Desktop and copied to the clipboard. It has no serial numbers, IP addresses,
   Wi-Fi names or passwords.
-
-| Monitor | Cable | DDC/CI | Screen off works without moving windows? | Brightness 0 dark enough? | Privacy method |
-|---|---|---|---|---|---|
-| MSI MAG 242F (your only monitor) | HDMI, on the Radeon RX 580 | **No**: Windows gave no DDC/CI handle | can't test yet | can't test yet | **Capture-hidden black window** for now. It switches to screen off by itself if DDC/CI starts working. |
-
-### Your results (Dec 2026)
-
-| Area | What the check found | What it means |
-|---|---|---|
-| Monitor | One MSI MAG 242F over HDMI on the Radeon RX 580. Windows sees it but gives no DDC/CI handle, so the two monitor tests couldn't run. | Privacy mode uses the capture-hidden black window (section 3): screenshots, OBS and Claude still see the desktop, and the room sees black. The backlight stays on, and simulated input can't remove the window. To get real hardware dimming, first find out why DDC/CI isn't answering (see section 14). |
-| Sound | Sonar in **Streamer** mode. Voicemeeter's virtual devices and VB-Cable are installed. Real outputs: HUAWEI FreeBuds 5i (Bluetooth), the monitor's HDMI audio, S/PDIF. | Volume and the cap go on the **real** output you listen through (Sonar's virtual devices just pass the sound on). Sonar channels use the `streamer` routes (streaming and monitoring mixes). Voicemeeter is installed but not used, so PocketPC leaves it out (its devices count as virtual, never the room). |
-| Network | Your Wi-Fi is set to **Public**. PocketPC isn't installed yet. No Tailscale. | The installer asks to switch your home Wi-Fi to Private: the companion's firewall rule only opens on Private networks. Tailscale gets a short guide in step 8. |
-| OBS | OBS 33 with obs-websocket on port 4455, password set | "Live" status works. The password is read from OBS's own settings file when needed, kept in memory only, and never sent to the phone. |
-| Sensors | AMD GPU (no NVIDIA tools) | GPU load and temperature come from the AMD driver. CPU temperature needs LibreHardwareMonitor or HWiNFO running. |
-| Lighting | SteelSeries GG (GameSense) and Logitech G HUB | "RGB off" can cover both: GameSense for SteelSeries, the Logitech LED SDK for Logitech. |
-| Night light | Windows setting found | Night light on/off works (undocumented setting, see section 12). |
 
 ## 2. Displays and DDC/CI
 
@@ -95,7 +78,7 @@ Screen capture still sees the real desktop, and simulated mouse/keyboard input d
 |---|---|---|---|---|
 | **1. Screen off over DDC/CI** (`D6`) | Black, backlight off | ✅ real desktop. Windows doesn't know the screen is off. | ✅ no. There's nothing in Windows to wake. | Some DisplayPort monitors drop the connection when they turn off. Windows then removes the monitor and moves your windows, which is bad for automation that clicks by position. A few monitors wake up again by themselves, or need their power button. **The check tests all of this.** |
 | **2. Brightness 0 + contrast 0 over DDC/CI** | Very dim. On many LCDs text is still readable up close in a dark room. | ✅ | ✅ no | Never disconnects and always comes back. Used when method 1 misbehaves, or on top of it. |
-| **3. No DDC/CI: black window hidden from capture** | Black, but the backlight stays on (faint glow) | ✅ real desktop. Windows' "exclude from capture" flag (Windows 10 2004+) hides the window from screenshots, OBS and other capture tools. | ✅ no. The window ignores clicks, so they pass through to the apps underneath. | Start menu, notifications, admin (UAC) prompts and some full-screen games can appear on top of it. Uses power. I'll verify that every capture method Claude/OBS use honors the flag. |
+| **3. No DDC/CI: black window hidden from capture** | Black, but the backlight stays on (faint glow) | ✅ real desktop. Windows' "exclude from capture" flag (Windows 10 2004+) hides the window from screenshots, OBS and other capture tools. | ✅ no. The window ignores clicks, so they pass through to the apps underneath. | Start menu, notifications, admin (UAC) prompts and some full-screen games can appear on top of it. Uses power. Every capture method has to honor the flag. |
 | ✗ Plain black overlay | Black | ❌ screenshots show black, which breaks automation | — | **Not used.** |
 | ✗ Windows "turn off display" | Black | ✅ | ❌ any input, simulated too, turns it back on | **Not used.** |
 | ✗ Gamma (color table) set to black | Black, backlight on | ✅ | ✅ | Windows refuses fully black tables unless an admin registry change is made. It resets on display changes and doesn't work in HDR, and Microsoft advises against it. **Not used.** |
@@ -108,8 +91,7 @@ Screen capture still sees the real desktop, and simulated mouse/keyboard input d
   privacy mode. While privacy mode is on, and only then, it also reads each monitor's power state every 30 seconds.
   Monitors don't tell Windows when they wake up by themselves, so there is no event for that.
 - **Sound (optional, on by default):** mutes the room output, or caps it at a low level. That means the real speakers or
-  headphones, not individual apps or Sonar channels, so what OBS sends to your stream is not changed. *(To confirm on
-  your setup in the audio step.)*
+  headphones, not individual apps or Sonar channels, so what OBS sends to your stream is not changed.
 - **RGB off (optional, off by default):** through SteelSeries GG's lighting API (GameSense) for SteelSeries gear, and
   through the LED SDK that Logitech G HUB installs for Logitech gear. PocketPC asks each app to show black (as a game
   would) and lets go afterwards, so each app shows your own lighting again: nothing in their settings changes. Other
@@ -165,7 +147,7 @@ Screen capture still sees the real desktop, and simulated mouse/keyboard input d
 | Keep awake (+ timer) | Windows power request (documented); shows in `powercfg /requests` as "PocketPC" | Prevents sleep. Doesn't force the screens on. |
 | Lock, sleep, restart, shut down | Standard Windows calls, after a **countdown on the PC** (default 10 s) | You confirm on the phone. The PC shows a "Shutting down in 10 s – Cancel" notice, and you can cancel from the phone or the PC. These stop background work, so they're manual only and never part of a preset. Waking a sleeping PC remotely comes with PocketPC's Wake-on-LAN step. |
 | Night light on/off | No public API. Windows stores it in an undocumented registry value. | Works with the layout the community knows. A Windows update could change it. The companion checks the result and shows "not available" if it didn't apply. |
-| Do Not Disturb / notifications off | No public on/off API. Windows' "Focus" API needs a special unlock from Microsoft. | I'll use the undocumented Do Not Disturb switch if it verifies on your Windows build. Otherwise I'll use the notifications master switch from Settings. Either way the app shows what actually changed. |
+| Do Not Disturb / notifications off | No public on/off API. Windows' "Focus" API needs a special unlock from Microsoft. | PocketPC uses the notifications master switch from Settings, and the app shows what actually changed. |
 
 ## 6. Status panel
 
@@ -188,23 +170,23 @@ Screen capture still sees the real desktop, and simulated mouse/keyboard input d
 
 ## 7. Phone side: native tab, not a PWA
 
-You asked for a PWA unless there's a strong reason not to. Here there are three:
+A PWA (a web app) would have been simpler to update, but there are three strong reasons for a native app:
 
-1. **The app already exists.** You asked for a Remote tab inside PocketPC if it has a phone app, and it does.
+1. **The app already exists**, so Remote can be a tab inside it.
 2. **Security is already built in, and a PWA can't use it.**
    - The phone's key lives in the Android Keystore and can't be copied. Every request uses mutual TLS with the PC's pinned
      certificate, and revoke works instantly.
    - A PWA in Chrome can't use that key.
-   - Chrome also won't install a PWA, or run it offline, from a PC with a self-signed certificate. We'd need real
+   - Chrome also won't install a PWA, or run it offline, from a PC with a self-signed certificate. It would need real
      certificates and a weaker login token stored in the browser.
 3. **Background features need a native app.**
    - Auto-Away when you leave home.
    - A Quick Settings tile or home-screen widget for one-tap privacy mode.
    - A notification for a power-action countdown.
 
-   Without a cloud push server, which we don't want, a PWA can't do any of these.
+   Without a cloud push server, a PWA can't do any of these.
 
-**Trade-offs:** it's Android-only (your phone is Android), and updates arrive as a new APK from CI, as they do now.
+**Trade-offs:** it's Android-only, and updates arrive as a new APK.
 
 **Layout:** a **Remote** button in the top bar of the PC list (you can also long-press a PC). The Remote screen has a big
 **Privacy mode** switch and preset buttons at the top. Below them are four tabs: **Status**, **Display**, **Sound** and
@@ -219,7 +201,7 @@ You asked for a PWA unless there's a strong reason not to. Here there are three:
   - accepts Tailscale addresses (`100.64.0.0/10`) and drops public addresses before encryption even starts
   - puts the PC's Tailscale address in the pairing QR code
 - **Firewall:** PocketPC's rule allows only *Private* networks, and Tailscale sets its own network to Private. The check
-  confirms this on your PC.
+  confirms this.
 - **One setting to change:** turn off **key expiry** for the PC in the Tailscale admin page, so it stays reachable.
 - **Not used:**
   - router port forwarding / UPnP: exposes the PC to the internet
@@ -249,8 +231,8 @@ New for Remote:
   events, and timers for schedules. Nothing polls in a loop.
 - **Status sampling** runs only while a phone is watching. The only exception is the 30-second monitor check while privacy
   mode is on.
-- **Target:** about 0% CPU when idle, and RAM close to today's companion. I'll measure both before and after and put the
-  numbers in the README.
+- **Target:** about 0% CPU when idle, and RAM close to today's companion. The measured numbers are in
+  [The Remote tab](REMOTE.md#how-much-cpu-and-memory-pocketpc-uses).
 
 ## 11. Presets and schedules
 
@@ -264,16 +246,10 @@ New for Remote:
   - **How it decides you've left:** the phone counts as "home" while it can reach the PC's home address directly. When
     Android reports a network change and the PC is only reachable over Tailscale, the phone sends **Away** after 5 minutes.
   - **Cost:** no GPS, no location permission and no polling.
-  - **On Xiaomi/HyperOS** you'll need to set PocketPC's battery setting to "No restrictions".
+  - **On Xiaomi's HyperOS** you'll need to set PocketPC's battery setting to "No restrictions".
   - **Coming home** does *not* turn privacy mode off automatically. One tap does that.
 
-## 12. What your hardware might not be able to do
-
-These are general limits. On your PC, from the check:
-- **Your monitor doesn't answer DDC/CI yet**, so privacy mode uses the capture-hidden black window, and the brightness
-  and contrast sliders say "not available" for it until DDC/CI works.
-
-In general:
+## 12. What some hardware can't do
 
 - **A monitor without DDC/CI**, or one behind a dock or KVM, gets the capture-hidden black window instead (section 3).
 - **A DisplayPort monitor that disconnects when turned off** gets "brightness 0 + contrast 0" instead of screen off.
@@ -300,25 +276,7 @@ In general:
 | ✅ 6 | **Presets and schedules**, auto-Away | Automated: preset apply/restore, schedule timing (days, missed while asleep, clock and daylight saving changes). Auto-Away manual (needs a phone leaving home). |
 | ✅ 7 | **Status panel**: CPU/RAM/GPU/temperatures, OBS live, StreamPilot, Peek | Automated: sampling stops when no phone watches, Peek off by default and only switched on at the PC, every Peek logged; OBS against a fake obs-websocket server. CI on Windows: real CPU/RAM/GPU counters and a test Peek. Temperatures and OBS manual on your PC. |
 | ✅ 8 | **Remote access**: Tailscale guide, "reachable away from home" indicator, the phone learns the PC's Tailscale address, home addresses first at home | Automated: Tailscale's answer, when it's asked, address learning and order (C# and Java). CI on Windows: `--test-access`. Manual: phone on mobile data. |
-| ✅ 9 | **Polish**: measured idle CPU/RAM (`--measure`, CI), RGB off in privacy mode (SteelSeries GG, Logitech G HUB), no polling while the main window is closed, README checklist for your PC | CI on Windows: `--measure` (idle 0.07 % of one core, 87 MB private) and `--test-lights`. Automated: RGB off (C#, a fake GameSense server). Manual: `--test-lights` on your PC. |
-
-## 14. What I need from you
-
-**Approved** (Dec 2026):
-- native Remote tab instead of a PWA
-- privacy mode by hardware (screen off, then dimming), with the capture-hidden black window only for monitors that have
-  no DDC/CI
-- privacy mode **mutes** the room sound by default (instead of capping it)
-- coming home does **not** turn privacy mode off automatically
-
-**Still useful, whenever you're at the PC** (nothing is blocked meanwhile):
-1. **Run the check again** (same two commands as in section 1; it's version 2 now). It reports Windows' error code
-   for the monitor, which tells whether DDC/CI is off in the monitor, blocked by the driver, or unsupported. It also
-   fixes the Sonar timeouts from the first run.
-2. **Look in the monitor's on-screen menu** for a **DDC/CI** option (often under Settings or System). If it's there,
-   turn it on.
-3. **Sound:** which output do you actually listen through (FreeBuds, monitor speakers, S/PDIF speakers)?
-   *(Voicemeeter: installed but not used, so PocketPC ignores it; answered Dec 2026.)*
+| ✅ 9 | **Polish**: measured idle CPU/RAM (`--measure`, CI), RGB off in privacy mode (SteelSeries GG, Logitech G HUB), no polling while the main window is closed, a checklist for your own PC | CI on Windows: `--measure` (idle 0.07 % of one core, 87 MB private) and `--test-lights`. Automated: RGB off (C#, a fake GameSense server). Manual: `--test-lights` on your PC. |
 
 ## Sources
 

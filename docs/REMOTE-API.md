@@ -180,7 +180,7 @@ roles: console, multimedia, communications).
   "monitors": [
     {
       "id": "m1a2b3c4d5e",
-      "name": "MSI MAG 242F",
+      "name": "Example Monitor",
       "primary": true,
       "connection": "HDMI",
       "ddc": true,
@@ -276,13 +276,13 @@ roles: console, multimedia, communications).
 {
   "on": true,
   "since": "2026-12-03T23:10:04+01:00",
-  "startedBy": "Redmi Note 14",
+  "startedBy": "Pixel",
   "coverSupported": true,
   "exitHotkey": "Ctrl+Alt+Shift+P",
   "monitors": [
     {
       "id": "m1a2b3c4d5e",
-      "name": "MSI MAG 242F",
+      "name": "Example Monitor",
       "choice": "auto",
       "method": "cover",
       "available": ["auto", "cover"],
@@ -329,7 +329,7 @@ roles: console, multimedia, communications).
   "outputs": [
     {
       "id": "{0.0.0.00000000}.{aaaa…}",
-      "name": "4 - MAG 242F (AMD High Definition Audio Device)",
+      "name": "4 - Example Monitor (AMD High Definition Audio Device)",
       "kind": "physical",
       "room": true,
       "roomAuto": true,
@@ -713,7 +713,7 @@ Errors are `{"error":"code"}`, sometimes with `"detail"`.
 - **Command log:** every command, plus every refused Remote request, is written to
   `%LOCALAPPDATA%\PocketPC\commands.log`:
   ```
-  2026-12-03 14:02:11 +01:00 | Redmi Note 14 [3f9a1c2b] | 192.168.1.20 | sound.setVolume {"value":30} | ok | 12 ms
+  2026-12-03 14:02:11 +01:00 | Pixel [3f9a1c2b] | 192.168.1.20 | sound.setVolume {"value":30} | ok | 12 ms
   2026-12-03 14:05:40 +01:00 | unpaired phone | 192.168.1.77 | POST /v1/remote/command | refused: not_paired
   ```
   - The log rotates at 1 MB and keeps 5 files.
