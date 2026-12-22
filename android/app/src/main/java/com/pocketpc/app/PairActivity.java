@@ -32,6 +32,7 @@ import com.limelight.utils.UiHelper;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.PairingCode;
 import com.pocketpc.core.PairedPc;
+import com.pocketpc.core.PairingSafety;
 import com.pocketpc.core.PairingUri;
 import com.pocketpc.core.QrImage;
 
@@ -328,10 +329,29 @@ public class PairActivity extends Activity {
         confirmAndPair(uri);
     }
 
+    /**
+     * Links and pictures can come from anywhere, and the name in them is whatever the sender chose: show where it
+     * leads, refuse public addresses and PCs that would replace a saved one, and ask.
+     */
     private void confirmAndPair(PairingUri uri) {
+        boolean anyLocal = false;
+        for (String host : uri.hosts) {
+            anyLocal |= PairingSafety.classify(host) != PairingSafety.HostKind.PUBLIC;
+        }
+        if (!anyLocal) {
+            showResult(getString(R.string.pocketpc_error_not_local, String.join(", ", uri.hosts)), true);
+            return;
+        }
+        PairedPc known = PairingSafety.conflictingPc(PairedPcStore.all(this), uri.pcId, uri.serverFingerprint);
+        if (known != null) {
+            showResult(getString(R.string.pocketpc_error_pc_changed, known.name), true);
+            return;
+        }
+
         new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.pocketpc_confirm_title, uri.pcName))
-                .setMessage(getString(R.string.pocketpc_confirm_message, uri.pcName))
+                .setMessage(getString(R.string.pocketpc_confirm_message_address, uri.pcName,
+                        PairingSafety.describe(uri.hosts, uri.port)))
                 .setPositiveButton(R.string.pocketpc_pair_button, (d, w) -> startFlow(flow -> flow.runWithQr(uri)))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();

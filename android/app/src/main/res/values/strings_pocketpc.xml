@@ -21,6 +21,9 @@
     <string name="pocketpc_classic_add">Add a PC without PocketPC (classic Moonlight)</string>
     <string name="pocketpc_confirm_title">Pair with %1$s?</string>
     <string name="pocketpc_confirm_message">This lets this phone stream from %1$s and control it. Only continue if you opened the pairing window on that PC yourself.</string>
+    <string name="pocketpc_confirm_message_address">This lets this phone stream from \"%1$s\" and control it.\n\nAddress: %2$s\n\nThe name comes from the link or picture and can be anything. Only continue if you opened the pairing window on your PC yourself and its window shows this address.</string>
+    <string name="pocketpc_error_not_local">PocketPC only pairs with PCs on your home network or Tailscale. This leads somewhere else (%1$s), so it can\'t be your PC.</string>
+    <string name="pocketpc_error_pc_changed">This phone is already paired with a PC called \"%1$s\" that had the same id but a different certificate. If you reinstalled PocketPC on that PC, remove it on this phone first (Remote tab → the PC → Remove), then pair again. Otherwise someone else\'s PC is pretending to be yours: don\'t pair.</string>
     <string name="pocketpc_not_a_pairing_qr">That QR code isn\'t a PocketPC pairing code.</string>
     <string name="pocketpc_enter_host_and_code">Enter the PC address and the code shown on the PC.</string>
     <string name="pocketpc_paired_toast">Paired with %1$s. Pick a game or the desktop to start streaming.</string>
@@ -52,6 +55,10 @@
     <string name="pocketpc_remote_pc">PC: %1$s</string>
     <string name="pocketpc_remote_change_pc">Change</string>
     <string name="pocketpc_remote_choose_pc">Choose a PC</string>
+    <string name="pocketpc_remote_pair_another">Pair another</string>
+    <string name="pocketpc_remote_remove_pc">Remove</string>
+    <string name="pocketpc_remote_remove_pc_title">Remove %1$s from this phone?</string>
+    <string name="pocketpc_remote_remove_pc_message">This phone forgets the PC and its passkey. To use it again, pair again (a PC whose certificate changed, because PocketPC was reinstalled, can only be paired after this). To stop the PC accepting this phone too, revoke the phone in PocketPC\'s window on the PC.</string>
     <string name="pocketpc_remote_no_pc">Pair this phone with your PC first. Remote works with PCs paired through PocketPC.</string>
     <string name="pocketpc_remote_connecting">Connecting to %1$s…</string>
     <string name="pocketpc_remote_connected_home">Connected on your home network</string>
@@ -645,6 +652,7 @@
     <string name="pocketpc_touchpad_admin_title">Run PocketPC as administrator?</string>
     <string name="pocketpc_touchpad_admin_message">Windows doesn\'t let a normal program click or type into windows that run as administrator (Task Manager, installers, some settings pages). Running PocketPC on the PC as administrator lets the touchpad reach them.\n\nThe trade-off: PocketPC then has full control of the PC, so a mistake, or someone with your unlocked phone, could do more damage.\n\nNothing changes until someone at the PC clicks Yes on Windows\' prompt. It stays off unless you switch it on, and you can switch it off again in the Remote tab → Safety or the tray menu. Even as administrator, nothing can click the Windows security screens (administrator prompts, lock screen).</string>
     <string name="pocketpc_touchpad_admin_go">Ask the PC</string>
+    <string name="pocketpc_safety_admin_blocked">The PC won\'t run PocketPC as administrator from where it\'s installed: %1$s</string>
     <string name="pocketpc_touchpad_admin_sent">Windows on the PC now asks whether PocketPC may run as administrator. Someone at the PC must click Yes; the touchpad reconnects by itself after PocketPC restarts.</string>
     <string name="pocketpc_touchpad_admin_already">PocketPC on the PC already runs as administrator.</string>
     <string name="pocketpc_touchpad_ctrl_alt_del">No app can send Ctrl+Alt+Del: Windows reserves it for the person at the PC (it\'s how Windows makes sure the sign-in and security screens are real). To open Task Manager, use Ctrl+Shift+Esc instead.</string>

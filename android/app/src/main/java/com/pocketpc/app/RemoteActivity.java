@@ -254,7 +254,7 @@ public class RemoteActivity extends Activity {
     private void showPc() {
         boolean hasPc = pc != null;
         pcName.setText(hasPc ? getString(R.string.pocketpc_remote_pc, pc.name) : "");
-        changePc.setVisibility(PairedPcStore.all(this).size() > 1 ? View.VISIBLE : View.GONE);
+        changePc.setVisibility(hasPc ? View.VISIBLE : View.GONE);
         pairButton.setVisibility(hasPc ? View.GONE : View.VISIBLE);
         sectionContainer.setVisibility(hasPc ? View.VISIBLE : View.GONE);
         if (!hasPc) {
@@ -269,7 +269,7 @@ public class RemoteActivity extends Activity {
         for (int i = 0; i < pcs.size(); i++) {
             names[i] = pcs.get(i).name;
         }
-        new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(R.string.pocketpc_remote_choose_pc)
                 .setItems(names, (d, which) -> {
                     disconnect();
@@ -279,7 +279,45 @@ public class RemoteActivity extends Activity {
                     showPc();
                     connect();
                 })
+                .setPositiveButton(R.string.pocketpc_remote_pair_another, (d, w) -> startActivity(new Intent(this, PairActivity.class)));
+        if (pc != null) {
+            final PairedPc current = pc;
+            builder.setNeutralButton(R.string.pocketpc_remote_remove_pc, (d, w) -> confirmRemovePc(current));
+        }
+        builder.show();
+    }
+
+    /**
+     * Removes a PC from this phone only (its passkey and session too). Needed before pairing again with a PC whose
+     * certificate changed (PocketPC reinstalled): pairing never replaces a saved PC by itself. The PC keeps this phone
+     * in its list until it's revoked there.
+     */
+    private void confirmRemovePc(PairedPc target) {
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.pocketpc_remote_remove_pc_title, target.name))
+                .setMessage(R.string.pocketpc_remote_remove_pc_message)
+                .setPositiveButton(R.string.pocketpc_remote_remove_pc, (d, w) -> {
+                    PairedPcStore.remove(this, target.pcId);
+                    PasskeyStore.delete(target.pcId);
+                    Sessions.forget(target.pcId);
+                    onPairingForgottenFor(target);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    private void onPairingForgottenFor(PairedPc removed) {
+        if (pc != null && pc.pcId.equals(removed.pcId)) {
+            disconnect();
+            pc = pickPc();
+            forgetState();
+            showPc();
+            if (pc != null) {
+                connect();
+            }
+        } else {
+            showPc();
+        }
     }
 
     // ---- Live connection ----
