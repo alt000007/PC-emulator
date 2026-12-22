@@ -1033,6 +1033,7 @@ public sealed class SafetyController : IDisposable, ITouchpadGate
                     elevated = _environment.Elevated,
                     adminMode = _settings.RunAsAdmin,
                     adminModeSupported = _environment.AdminModeSupported,
+                    adminModeBlocked = _environment.AdminModeBlocked,
                     gamepadDriver = _environment.GamepadDriver,
                     pending = _confirmations.Pending.Select(p => new
                     {

@@ -88,7 +88,7 @@ internal sealed class CompanionHost : IAsyncDisposable
         Settings = CompanionSettings.LoadOrCreate(paths.Settings);
         Devices = new DeviceStore(paths.Devices);
         SunshineLogins = new SunshineLoginStore(paths.SunshineCredentials, protector);
-        Sunshine = new SunshineConnection(SunshineLogins);
+        Sunshine = new SunshineConnection(SunshineLogins, paths.SunshineCertificate);
         Pairing = new PairingWindow();
         Revoker = new DeviceRevoker(Devices, Sunshine, LoggerFactory.CreateLogger<DeviceRevoker>());
         Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory,
@@ -161,6 +161,7 @@ internal sealed class CompanionHost : IAsyncDisposable
             Elevated = _injector.Elevated,
             AdminMode = Safety.Settings.RunAsAdmin,
             AdminModeSupported = true,
+            AdminModeBlocked = WindowsInstallLocation.Current.AdminAllowed ? null : WindowsInstallLocation.Current.Message,
             TouchpadSupported = true,
             GamepadDriver = WindowsInputInjector.GamepadDriverState(),
         });
@@ -477,11 +478,17 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>
     /// <c>input.adminMode {"enabled": bool}</c> from a phone (asks for a fresh passkey unlock). Switching it on restarts
     /// PocketPC as administrator, which Windows asks the person at the PC to allow (a UAC prompt): nothing changes
-    /// unless someone at the PC says yes.
+    /// unless someone at the PC says yes. Refused (<c>admin_mode_unsafe_location</c>) while PocketPC.exe is in a
+    /// folder normal programs can change.
     /// </summary>
     private RemoteReply AdminModeCommand(RemoteCall call)
     {
         var enabled = call.GetBool("enabled");
+        if (enabled && !WindowsInstallLocation.Current.AdminAllowed)
+        {
+            return RemoteReply.Fail("admin_mode_unsafe_location", 409, WindowsInstallLocation.Current.Message);
+        }
+
         Safety.SetRunAsAdmin(enabled, call.Device.Name);
         if (enabled && !_injector.Elevated && !Options.SafeMode)
         {

@@ -143,6 +143,11 @@ internal sealed class SelfCheck
             : new CheckResult("Safety", "Emergency hotkey", CheckOutcome.Fail,
                 $"Another program uses {WindowsEmergencyHotkey.Text}; PocketPC tries again every 30 seconds.",
                 "Close or reconfigure the program that uses it. Until then, use Emergency stop in the tray menu."));
+        var location = WindowsInstallLocation.Current;
+        add(location.AdminAllowed
+            ? new CheckResult("Safety", "Install location", CheckOutcome.Pass, location.Message)
+            : new CheckResult("Safety", "Install location", _host.Safety.Settings.RunAsAdmin || _host.Elevated ? CheckOutcome.Fail : CheckOutcome.Info,
+                location.Message, "Run install-pc.ps1 as administrator: it moves PocketPC to " + PocketPC.Core.Security.InstallLocationPolicy.SuggestedFolder + "."));
         var safety = _host.Safety;
         add(new CheckResult("Safety", "Phone input", CheckOutcome.Info, safety.SafeMode
             ? "Safe mode: phone input and the on-screen controller are off. Tray menu → Restart normally."

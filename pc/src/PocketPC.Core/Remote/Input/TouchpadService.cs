@@ -30,6 +30,12 @@ public sealed record InputEnvironment
     /// <summary>This PC can switch "Run as administrator" (Windows).</summary>
     public bool AdminModeSupported { get; init; }
 
+    /// <summary>
+    /// Why "Run as administrator" can't be switched on here (PocketPC.exe is in a folder normal programs can change),
+    /// or null when it can.
+    /// </summary>
+    public string? AdminModeBlocked { get; init; }
+
     /// <summary>This PC offers the touchpad (<c>/v1/remote/input</c>).</summary>
     public bool TouchpadSupported { get; init; }
 

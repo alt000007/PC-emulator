@@ -747,6 +747,13 @@ public class TouchpadActivity extends Activity {
                 } else if (e.needsUnlock() || e.needsPasskey()) {
                     Sessions.forget(pc.pcId);
                     post(gen, this::askToUnlock);
+                } else if ("admin_mode_unsafe_location".equals(e.error)) {
+                    final String why = e.detail;
+                    post(gen, () -> new AlertDialog.Builder(this)
+                            .setTitle(R.string.pocketpc_touchpad_admin_title)
+                            .setMessage(getString(R.string.pocketpc_safety_admin_blocked, why == null ? "" : why))
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show());
                 } else {
                     post(gen, () -> Toast.makeText(this, getString(R.string.pocketpc_remote_error, e.error), Toast.LENGTH_LONG).show());
                 }

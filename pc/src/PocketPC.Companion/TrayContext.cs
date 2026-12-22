@@ -517,6 +517,12 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
 
+        if (!WindowsInstallLocation.Current.AdminAllowed)
+        {
+            MessageBox.Show(WindowsInstallLocation.Current.Message, "Run PocketPC as administrator", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
         var answer = MessageBox.Show(
             "Windows doesn't let normal programs send mouse and keyboard input into windows that run as administrator " +
             "(Task Manager, installers, some games and tools). Running PocketPC as administrator lets the phone's touchpad " +

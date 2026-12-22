@@ -192,18 +192,25 @@ internal static class Program
             : null;
 
         // "Run as administrator" (off by default; README "Run as administrator"): ask Windows to start PocketPC elevated.
-        // The person at the PC answers the UAC prompt; if they say no, PocketPC carries on as a normal user.
+        // The person at the PC answers the UAC prompt; if they say no, PocketPC carries on as a normal user. Never from a
+        // folder normal programs can change (they could swap PocketPC.exe and get administrator rights).
         string? startNotice = null;
         if (safeModeReason is null && !args.Contains(AppRestart.NoElevateFlag) && !WindowsIdentityIsElevated()
             && SafetySettings.Load(CompanionPaths.Default.Safety).RunAsAdmin)
         {
-            if (AppRestart.Start(safeMode: false, elevate: true, background: args.Contains("--background")))
+            if (!WindowsInstallLocation.Current.AdminAllowed)
+            {
+                startNotice = "\"Run as administrator\" is on, but PocketPC runs as a normal user: " + WindowsInstallLocation.Current.Message;
+            }
+            else if (AppRestart.Start(safeMode: false, elevate: true, background: args.Contains("--background")))
             {
                 return;
             }
-
-            startNotice = "\"Run as administrator\" is on, but Windows' prompt was declined, so PocketPC runs as a normal user: " +
-                "the touchpad can't reach administrator windows. (Tray menu → Phone control to switch it off.)";
+            else
+            {
+                startNotice = "\"Run as administrator\" is on, but Windows' prompt was declined, so PocketPC runs as a normal user: " +
+                    "the touchpad can't reach administrator windows. (Tray menu → Phone control to switch it off.)";
+            }
         }
 
         // One companion per Windows user; a second launch just shows the running one's window. A restart (tray menu,

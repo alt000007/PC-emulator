@@ -246,10 +246,15 @@ final class SafetyPanel implements RemotePanel {
         updating = false;
 
         boolean adminSupported = section.optBoolean("adminModeSupported", section.has("adminMode"));
+        // The PC refuses admin mode while PocketPC.exe is in a folder normal programs can change.
+        String adminBlocked = section.isNull("adminModeBlocked") ? "" : section.optString("adminModeBlocked", "");
         adminMode.setVisibility(adminSupported ? View.VISIBLE : View.GONE);
+        adminMode.setEnabled(adminBlocked.isEmpty() || section.optBoolean("adminMode"));
         adminNote.setVisibility(adminSupported ? View.VISIBLE : View.GONE);
         boolean elevated = section.optBoolean("elevated");
-        if (section.optBoolean("adminMode") && !elevated) {
+        if (!adminBlocked.isEmpty() && !elevated) {
+            adminNote.setText(context.getString(R.string.pocketpc_safety_admin_blocked, adminBlocked));
+        } else if (section.optBoolean("adminMode") && !elevated) {
             adminNote.setText(R.string.pocketpc_safety_admin_waiting);
         } else if (elevated) {
             adminNote.setText(R.string.pocketpc_safety_admin_on_note);
