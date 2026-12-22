@@ -320,6 +320,13 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle # fewer downloads from Maven Central, which sometimes answers "429 Too Many Requests"
+          # Its own cache key. With the default key (every Gradle file in the repository) this job shared one cache with
+          # the Android job; when that job saved it first, the test libraries (JUnit) were missing, and as a saved
+          # cache never changes, every run here downloaded them again and sometimes got the 429.
+          cache-dependency-path: |
+            android/pocketpc-core/*.gradle
+            android/pocketpc-core/gradle/verification-metadata.xml
+            android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Start headless companion
         run: |
@@ -355,6 +362,13 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle # fewer downloads from Maven Central, which sometimes answers "429 Too Many Requests"
+          # A key of its own (the interop job has another), renewed when a dependency or its checksum changes.
+          cache-dependency-path: |
+            android/*.gradle
+            android/app/*.gradle
+            android/pocketpc-core/*.gradle
+            android/gradle/verification-metadata.xml
+            android/gradle/wrapper/gradle-wrapper.properties
 
       # The Android Gradle plugin downloads the exact SDK platform and NDK the app asks for
       # (compileSdk / ndkVersion in app/build.gradle) once the licenses are accepted.
