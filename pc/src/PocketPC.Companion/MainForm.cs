@@ -333,6 +333,10 @@ internal sealed class MainForm : Form
             case SunshineAccess.NeedsInitialSetup:
                 ShowSunshine(access, "Sunshine: first-time setup needed.", "Set up automatically…");
                 break;
+            case SunshineAccess.CertificateChanged:
+                ShowSunshine(access, "Sunshine: ✖ its certificate changed, so PocketPC doesn't send it the password.", "Trust the new certificate…");
+                _sunshineStatus.ForeColor = Color.Firebrick;
+                break;
             default:
                 ShowSunshine(access, "Sunshine: PocketPC needs your Sunshine login to approve phones.", "Enter Sunshine login…");
                 break;
@@ -361,7 +365,21 @@ internal sealed class MainForm : Form
 
     private async void OnSunshineAction()
     {
-        if (_lastAccess is SunshineAccess.NeedsInitialSetup or SunshineAccess.Unauthorized)
+        if (_lastAccess is SunshineAccess.CertificateChanged)
+        {
+            var answer = MessageBox.Show(this,
+                "The program answering on Sunshine's port presents a different certificate than before, and PocketPC " +
+                "can't read Sunshine's own certificate file to check it.\n\n" +
+                "If you just reinstalled or updated Sunshine, that's expected: trust the new certificate.\n" +
+                "If you didn't, another program may be pretending to be Sunshine to get its admin password: click No and " +
+                "check what runs on this PC.\n\nTrust the new certificate?",
+                "Sunshine's certificate changed", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (answer == DialogResult.Yes)
+            {
+                _host.Sunshine.TrustNewCertificate();
+            }
+        }
+        else if (_lastAccess is SunshineAccess.NeedsInitialSetup or SunshineAccess.Unauthorized)
         {
             using var dialog = new SunshineLoginForm(_host, _lastAccess.Value);
             dialog.ShowDialog(this);

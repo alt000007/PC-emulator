@@ -94,9 +94,12 @@ internal sealed class SunshineLoginForm : Form
             _host.SunshineLogins.Delete();
         }
 
-        ShowResult(access == SunshineAccess.NotRunning
-            ? "Sunshine isn't running, so the login couldn't be checked."
-            : "Sunshine rejected this username or password.", ok: false);
+        ShowResult(access switch
+        {
+            SunshineAccess.NotRunning => "Sunshine isn't running, so the login couldn't be checked.",
+            SunshineAccess.CertificateChanged => "Sunshine's certificate changed, so the login wasn't sent. Close this and use \"Trust the new certificate…\" in PocketPC's window if you reinstalled Sunshine.",
+            _ => "Sunshine rejected this username or password.",
+        }, ok: false);
     }
 
     private async Task CreateAutomaticallyAsync()

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using PocketPC.Core.Security;
 
@@ -285,9 +286,26 @@ public sealed class UpnpRouterProbe : IRouterProbe, IDisposable
         return Encoding.UTF8.GetString(bytes);
     }
 
-    private static XDocument Parse(string xml) =>
-        // No DTDs (the default for XDocument.Parse in .NET): a device on the network can't make this read files.
-        XDocument.Parse(xml.TrimStart('﻿'), LoadOptions.None);
+    /// <summary>
+    /// Reads a router's XML with DTDs prohibited: XDocument.Parse would process them (entity expansion), so a device
+    /// on the network could make PocketPC expand entities. Any DOCTYPE makes it throw; no external resolver; the size
+    /// is capped. Public so the tests can check it.
+    /// </summary>
+    public static XDocument Parse(string xml)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = MaxBodyBytes,
+            MaxCharactersFromEntities = 0,
+            IgnoreComments = true,
+            IgnoreProcessingInstructions = true,
+        };
+        using var text = new StringReader(xml.TrimStart('﻿'));
+        using var reader = XmlReader.Create(text, settings);
+        return XDocument.Load(reader, LoadOptions.None);
+    }
 
     /// <summary>The router's WAN connection services and their control addresses, from its description.</summary>
     public static IReadOnlyList<(string ServiceType, Uri Control)> FindWanServices(XDocument description, Uri location)

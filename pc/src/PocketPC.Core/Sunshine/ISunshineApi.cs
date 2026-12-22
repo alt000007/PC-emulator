@@ -12,6 +12,12 @@ public enum SunshineAccess
     Unauthorized,
 
     Ok,
+
+    /// <summary>
+    /// Something answered on Sunshine's port with a certificate other than the one PocketPC knows: maybe another
+    /// program pretending to be Sunshine, maybe a reinstalled Sunshine. PocketPC sends it nothing.
+    /// </summary>
+    CertificateChanged,
 }
 
 /// <summary>A Moonlight pairing request waiting for its PIN (Sunshine 2026.9+).</summary>

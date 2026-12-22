@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Time.Testing;
 using PocketPC.Core.Devices;
+using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Safety;
@@ -348,6 +349,176 @@ public sealed class SecurityFixesTests : IDisposable
         Assert.NotNull(limiter.TryAcquire("192.168.1.21", out _));
         Assert.Null(limiter.TryAcquire("192.168.1.21", out var why));
         Assert.Equal("too_many_connections", why);
+    }
+}
+
+/// <summary>11. Smaller fixes: the router's XML never processes DTDs.</summary>
+public sealed class RouterXmlTests
+{
+    [Fact]
+    public void A_router_answer_with_a_DTD_is_refused()
+    {
+        const string laughs = """
+            <?xml version="1.0"?>
+            <!DOCTYPE root [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>
+            <root><URLBase>&b;</URLBase></root>
+            """;
+        Assert.Throws<System.Xml.XmlException>(() => UpnpRouterProbe.Parse(laughs));
+
+        const string external = """
+            <?xml version="1.0"?>
+            <!DOCTYPE root SYSTEM "file:///c:/windows/win.ini">
+            <root/>
+            """;
+        Assert.Throws<System.Xml.XmlException>(() => UpnpRouterProbe.Parse(external));
+    }
+
+    [Fact]
+    public void A_normal_router_answer_still_reads()
+    {
+        var doc = UpnpRouterProbe.Parse("\ufeff<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><URLBase>http://192.168.1.1:5000/</URLBase></root>");
+        Assert.Equal("http://192.168.1.1:5000/", doc.Root!.Elements().Single().Value);
+    }
+}
+
+/// <summary>9. "Run as administrator" only from a folder normal programs can't change.</summary>
+public sealed class InstallLocationTests
+{
+    private const string User = "S-1-5-21-1000-2000-3000-1001";
+    private const string Users = "S-1-5-32-545";
+    private const string AuthenticatedUsers = "S-1-5-11";
+    private const string Admins = "S-1-5-32-544";
+    private const string System = "S-1-5-18";
+    private const string TrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    private const string CreatorOwner = "S-1-3-0";
+    private const string AllAppPackages = "S-1-15-2-1";
+    private const uint Full = 0x1F01FF;
+    private const uint Modify = 0x1301BF;
+    private const uint ReadExecute = 0x1200A9;
+    private const uint GenericReadExecute = 0xA0000000;
+
+    // What Windows sets up (icacls on a fresh Windows 11).
+    private static readonly PathSecurity Drive = new(@"C:\", TrustedInstaller,
+    [
+        new(Admins, true, Full), new(System, true, Full), new(Users, true, ReadExecute),
+        new(AuthenticatedUsers, true, Modify, InheritOnly: true),
+        new(AuthenticatedUsers, true, InstallLocationPolicy.AppendData), // "create folders" at the root
+    ]);
+
+    private static readonly PathSecurity ProgramFiles = new(@"C:\Program Files", TrustedInstaller,
+    [
+        new(TrustedInstaller, true, Full), new(System, true, Modify), new(Admins, true, Modify), new(Users, true, ReadExecute),
+        new(Users, true, GenericReadExecute, InheritOnly: true), new(CreatorOwner, true, 0x10000000, InheritOnly: true),
+        new(AllAppPackages, true, ReadExecute),
+    ]);
+
+    private static PathSecurity Inherited(string path, string owner) =>
+        new(path, owner, [new(System, true, Full), new(Admins, true, Full), new(Users, true, ReadExecute), new(AllAppPackages, true, ReadExecute)]);
+
+    private static InstallLocationCheck CheckProgramFiles(PathSecurity? file = null, PathSecurity? folder = null) =>
+        InstallLocationPolicy.Check(
+            file ?? Inherited(@"C:\Program Files\PocketPC\PocketPC.exe", Admins),
+            folder ?? Inherited(@"C:\Program Files\PocketPC", Admins),
+            [ProgramFiles, Drive],
+            [User, Users, AuthenticatedUsers, "S-1-5-4", "S-1-1-0"]);
+
+    [Fact]
+    public void Program_Files_installed_by_the_installer_allows_admin_mode()
+    {
+        var check = CheckProgramFiles();
+        Assert.True(check.AdminAllowed, check.Message);
+    }
+
+    [Fact]
+    public void The_old_LOCALAPPDATA_install_is_refused()
+    {
+        var appData = new PathSecurity(@"C:\Users\me\AppData\Local\Programs\PocketPC", User,
+            [new(System, true, Full), new(Admins, true, Full), new(User, true, Full)]);
+        var check = InstallLocationPolicy.Check(
+            new PathSecurity(appData.Path + @"\PocketPC.exe", User, appData.Entries),
+            appData,
+            [
+                new(@"C:\Users\me\AppData\Local\Programs", User, appData.Entries),
+                new(@"C:\Users\me\AppData\Local", User, appData.Entries),
+                new(@"C:\Users\me\AppData", User, appData.Entries),
+                new(@"C:\Users\me", User, appData.Entries),
+                new(@"C:\Users", System, [new(System, true, Full), new(Admins, true, Full), new(Users, true, ReadExecute)]),
+                Drive,
+            ],
+            [User, Users, AuthenticatedUsers]);
+        Assert.False(check.AdminAllowed);
+        Assert.Contains("install-pc.ps1", check.Message);
+        Assert.Contains(InstallLocationPolicy.SuggestedFolder, check.Message);
+    }
+
+    [Fact]
+    public void A_folder_a_user_made_at_the_drive_root_is_refused()
+    {
+        // C:\PocketPC made without admin rights: the user owns it and Authenticated Users may change it.
+        var folder = new PathSecurity(@"C:\PocketPC", User,
+            [new(Admins, true, Full), new(System, true, Full), new(Users, true, ReadExecute), new(AuthenticatedUsers, true, Modify)]);
+        var check = InstallLocationPolicy.Check(new PathSecurity(@"C:\PocketPC\PocketPC.exe", Admins, folder.Entries), folder, [Drive], [User]);
+        Assert.False(check.AdminAllowed);
+    }
+
+    [Theory]
+    [InlineData(InstallLocationPolicy.WriteData)]
+    [InlineData(InstallLocationPolicy.Delete)]
+    [InlineData(InstallLocationPolicy.WriteDac)]
+    [InlineData(InstallLocationPolicy.WriteOwner)]
+    [InlineData(InstallLocationPolicy.GenericAll)]
+    public void Any_way_for_users_to_change_the_exe_is_refused(uint right)
+    {
+        var file = Inherited(@"C:\Program Files\PocketPC\PocketPC.exe", Admins);
+        file = file with { Entries = [.. file.Entries, new(Users, true, right)] };
+        Assert.False(CheckProgramFiles(file: file).AdminAllowed);
+    }
+
+    [Theory]
+    [InlineData(InstallLocationPolicy.WriteData)]   // plant a DLL next to it
+    [InlineData(InstallLocationPolicy.DeleteChild)] // delete and replace PocketPC.exe
+    [InlineData(InstallLocationPolicy.WriteDac)]
+    public void A_folder_users_can_add_to_or_delete_from_is_refused(uint right)
+    {
+        var folder = Inherited(@"C:\Program Files\PocketPC", Admins);
+        folder = folder with { Entries = [.. folder.Entries, new(AuthenticatedUsers, true, right)] };
+        Assert.False(CheckProgramFiles(folder: folder).AdminAllowed);
+    }
+
+    [Fact]
+    public void Owned_by_the_user_inherit_only_entries_and_admins_rights()
+    {
+        Assert.False(CheckProgramFiles(file: Inherited(@"C:\Program Files\PocketPC\PocketPC.exe", User)).AdminAllowed);
+
+        // Entries only for new children don't count; administrators and SYSTEM may change anything.
+        var folder = Inherited(@"C:\Program Files\PocketPC", Admins);
+        folder = folder with { Entries = [.. folder.Entries, new(Users, true, Full, InheritOnly: true), new(Admins, true, Full), new(System, true, Full)] };
+        Assert.True(CheckProgramFiles(folder: folder).AdminAllowed);
+
+        // Even if a token lists Administrators, it never counts as a normal user.
+        var check = InstallLocationPolicy.Check(
+            Inherited(@"C:\Program Files\PocketPC\PocketPC.exe", Admins), Inherited(@"C:\Program Files\PocketPC", Admins),
+            [ProgramFiles, Drive], [User, Admins, System]);
+        Assert.True(check.AdminAllowed);
+    }
+
+    [Fact]
+    public void A_folder_above_that_users_can_rename_or_empty_is_refused()
+    {
+        var weakProgramFiles = ProgramFiles with { Entries = [.. ProgramFiles.Entries, new(Users, true, InstallLocationPolicy.DeleteChild)] };
+        var check = InstallLocationPolicy.Check(
+            Inherited(@"C:\Program Files\PocketPC\PocketPC.exe", Admins), Inherited(@"C:\Program Files\PocketPC", Admins),
+            [weakProgramFiles, Drive], [User]);
+        Assert.False(check.AdminAllowed);
+        Assert.Contains("a folder above it", check.Message);
+    }
+
+    [Fact]
+    public void An_unreadable_location_is_refused()
+    {
+        var check = InstallLocationCheck.Unknown(@"C:\x\PocketPC.exe", "access denied");
+        Assert.False(check.AdminAllowed);
+        Assert.Contains("won't run as administrator", check.Message);
     }
 }
 

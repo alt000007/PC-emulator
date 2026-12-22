@@ -23,18 +23,27 @@ public sealed class SunshineApiClient : ISunshineApi, IDisposable
 
     /// <param name="webUiPort">Sunshine's web UI port (base port + 1, normally 47990).</param>
     /// <param name="login">Returns the stored admin login (decrypted on demand).</param>
-    /// <param name="pinnedCertificateFingerprint">
-    /// Sunshine's certificate fingerprint if we could read it. When null we still only ever
-    /// connect to 127.0.0.1, so a remote attacker can't impersonate Sunshine.
+    /// <param name="pin">
+    /// Which certificate Sunshine must present: from its certificate file, or remembered from the first time
+    /// (<see cref="SunshineCertificatePin"/>). We also only ever connect to 127.0.0.1.
     /// </param>
-    public SunshineApiClient(int webUiPort, Func<SunshineLogin?> login, string? pinnedCertificateFingerprint)
-        : this(new Uri($"https://127.0.0.1:{webUiPort}/"), login, pinnedCertificateFingerprint)
+    public SunshineApiClient(int webUiPort, Func<SunshineLogin?> login, SunshineCertificatePin pin)
+        : this(new Uri($"https://127.0.0.1:{webUiPort}/"), login, pin)
     {
     }
 
+    /// <param name="pinnedCertificateFingerprint">Sunshine's certificate; null: the first one seen (not remembered).</param>
     internal SunshineApiClient(Uri baseAddress, Func<SunshineLogin?> login, string? pinnedCertificateFingerprint)
+        : this(baseAddress, login, pinnedCertificateFingerprint is null
+            ? SunshineCertificatePin.Remembered(null)
+            : SunshineCertificatePin.Known(pinnedCertificateFingerprint, null))
+    {
+    }
+
+    internal SunshineApiClient(Uri baseAddress, Func<SunshineLogin?> login, SunshineCertificatePin pin)
     {
         _login = login;
+        Pin = pin;
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -43,15 +52,16 @@ public sealed class SunshineApiClient : ISunshineApi, IDisposable
             SslOptions = new SslClientAuthenticationOptions
             {
                 RemoteCertificateValidationCallback = (_, certificate, _, _) =>
-                    certificate is not null &&
-                    (pinnedCertificateFingerprint is null ||
-                     Fingerprint.Matches(Fingerprint.Of(certificate.GetRawCertData()), pinnedCertificateFingerprint)),
+                    certificate is not null && pin.Accept(Fingerprint.Of(certificate.GetRawCertData())),
             },
         };
 
         // Pairing requests are held open by Sunshine until the Moonlight handshake finishes.
         _http = new HttpClient(handler) { BaseAddress = baseAddress, Timeout = TimeSpan.FromSeconds(60) };
     }
+
+    /// <summary>The certificate Sunshine must present.</summary>
+    public SunshineCertificatePin Pin { get; }
 
     public async Task<SunshineAccess> CheckAccessAsync(CancellationToken ct = default)
     {
@@ -64,6 +74,10 @@ public sealed class SunshineApiClient : ISunshineApi, IDisposable
                 >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest => SunshineAccess.NeedsInitialSetup,
                 _ => SunshineAccess.Unauthorized,
             };
+        }
+        catch (HttpRequestException e) when (e.HttpRequestError == HttpRequestError.SecureConnectionError && Pin.Mismatch)
+        {
+            return SunshineAccess.CertificateChanged;
         }
         catch (Exception e) when (IsConnectionFailure(e))
         {

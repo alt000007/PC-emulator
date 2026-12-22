@@ -29,6 +29,12 @@ public sealed class CompanionPaths(string root)
     /// </summary>
     public string RefusedLog => Path.Combine(Root, Remote.RefusedRequestLog.FileName);
 
+    /// <summary>
+    /// Sunshine's certificate fingerprint, remembered so Sunshine's admin password is only ever sent to that
+    /// certificate, also when Sunshine's certificate file can't be read (<see cref="Sunshine.SunshineCertificatePin"/>).
+    /// </summary>
+    public string SunshineCertificate => Path.Combine(Root, "sunshine-certificate.txt");
+
     /// <summary>Privacy mode: per-monitor method choices and, while it's on, the values to restore.</summary>
     public string Privacy => Path.Combine(Root, "privacy.json");
 

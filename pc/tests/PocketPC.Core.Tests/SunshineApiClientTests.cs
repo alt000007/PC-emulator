@@ -127,14 +127,50 @@ public sealed class SunshineApiClientTests : IAsyncLifetime
         _clientLogin = new("admin", "wrong");
         Assert.Null(await client.GetVersionAsync());
 
-        using var nothing = new SunshineApiClient(new Uri("https://127.0.0.1:1/"), () => null, null);
+        using var nothing = new SunshineApiClient(new Uri("https://127.0.0.1:1/"), () => null, (string?)null);
         Assert.Null(await nothing.GetVersionAsync());
+    }
+
+    [Fact]
+    public async Task Without_its_certificate_file_the_first_certificate_is_remembered_and_another_refused()
+    {
+        var memory = Path.Combine(Path.GetTempPath(), "pocketpc-sunshine-cert-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            // First start: Sunshine's certificate file can't be read, so the first certificate seen is learned.
+            using (var first = new SunshineApiClient(_base, () => _clientLogin, SunshineCertificatePin.Remembered(memory)))
+            {
+                Assert.Equal(SunshineAccess.Ok, await first.CheckAccessAsync());
+                Assert.Equal(_fingerprint, File.ReadAllText(memory).Trim());
+            }
+
+            // Next start: the remembered one must match. A different certificate (another program on the port, or a
+            // reinstalled Sunshine) gets no password until the PC trusts it.
+            File.WriteAllText(memory, new string('a', 64));
+            var pin = SunshineCertificatePin.Remembered(memory);
+            using var client = new SunshineApiClient(_base, () => _clientLogin, pin);
+            _requests.Clear();
+            Assert.Equal(SunshineAccess.CertificateChanged, await client.CheckAccessAsync());
+            Assert.Empty(_requests); // nothing (no password) was sent
+
+            pin.Forget();
+            Assert.Equal(SunshineAccess.Ok, await client.CheckAccessAsync());
+            Assert.Equal(_fingerprint, File.ReadAllText(memory).Trim());
+
+            // When the file can be read, it wins and is remembered.
+            SunshineCertificatePin.Known(new string('b', 64), memory);
+            Assert.Equal(new string('b', 64), File.ReadAllText(memory).Trim());
+        }
+        finally
+        {
+            File.Delete(memory);
+        }
     }
 
     [Fact]
     public async Task Not_running_when_nothing_listens()
     {
-        using var client = new SunshineApiClient(new Uri("https://127.0.0.1:1/"), () => null, null);
+        using var client = new SunshineApiClient(new Uri("https://127.0.0.1:1/"), () => null, (string?)null);
         Assert.Equal(SunshineAccess.NotRunning, await client.CheckAccessAsync());
     }
 
