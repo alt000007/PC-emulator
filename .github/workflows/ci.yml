@@ -6,7 +6,7 @@ name: CI
 # Pushing a tag like v0.2.0 builds the release APK with the private key (job android-release, which waits for the
 # owner's approval: the key is only in the protected "release" environment, README "Release signing key"), then
 # publishes PocketPC.exe, the installer, the release APK and SHA256SUMS.txt as a GitHub Release with build
-# attestations (gh attestation verify <file> --repo alt000007/pc-emulator). A tag with a hyphen (v0.2.0-rc1) is
+# attestations (gh attestation verify <file> --repo alt000007/PocketPC). A tag with a hyphen (v0.2.0-rc1) is
 # published as a pre-release.
 #
 # Every action is pinned to a full commit hash (the tag it was taken from is in the comment); Dependabot

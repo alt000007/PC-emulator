@@ -29,7 +29,7 @@ separate program that sends the PC's picture and sound. PocketPC's installer add
 ## 2. Install PocketPC on the PC
 
 ### Download three files
-1. On the PC, open the [Releases page](https://github.com/alt000007/PC-emulator/releases). Use the newest release that
+1. On the PC, open the [Releases page](https://github.com/alt000007/PocketPC/releases). Use the newest release that
    **isn't** marked **Pre-release** (those are test builds).
 2. Under **Assets**, download these three files into your **Downloads** folder:
    - `PocketPC.exe`
@@ -95,7 +95,7 @@ doesn't stop PocketPC: it keeps running as an icon near the clock.
 
 ## 4. Install the app on the phone
 
-1. **On the phone**, open the same [Releases page](https://github.com/alt000007/PC-emulator/releases) and download
+1. **On the phone**, open the same [Releases page](https://github.com/alt000007/PocketPC/releases) and download
    `PocketPC.apk` from the **same release** you used on the PC.
 2. Open the downloaded file. The first time, Android says your browser isn't allowed to install apps: tap **Settings**,
    turn on **Allow from this source**, and go back.
@@ -182,7 +182,7 @@ for 30 minutes.
 
 ### Still stuck?
 On the PC, click **Self-check…** in the PocketPC window. Any line that says **FAIL** also says how to fix it. If that
-doesn't help, [open an issue](https://github.com/alt000007/PC-emulator/issues) and describe the step you're on and the
+doesn't help, [open an issue](https://github.com/alt000007/PocketPC/issues) and describe the step you're on and the
 exact message. Issues are public: leave out your IP addresses, codes and passwords. For a security problem, use
 [SECURITY.md](../SECURITY.md) instead.
 

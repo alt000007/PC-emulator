@@ -42,7 +42,7 @@ Out of scope:
 
 ## How PocketPC protects you
 
-The design is described in the README's [Security](README.md#security) section and in
+The design is described in [docs/SECURITY-DESIGN.md](docs/SECURITY-DESIGN.md) and
 [docs/PAIRING.md](docs/PAIRING.md). In short: a pairing code or QR code before any phone can do anything, mutual TLS,
 a passkey and short sessions for every command, no ports open to the internet (Tailscale away from home), no
 passwords stored in plain text, and a log of every command.
@@ -53,8 +53,8 @@ Every release has `SHA256SUMS.txt` and a build attestation for each file:
 
 ```
 sha256sum -c SHA256SUMS.txt
-gh attestation verify PocketPC.apk --repo alt000007/pc-emulator
-gh attestation verify PocketPC.exe --repo alt000007/pc-emulator
+gh attestation verify PocketPC.apk --repo alt000007/PocketPC
+gh attestation verify PocketPC.exe --repo alt000007/PocketPC
 ```
 
 The release APK is signed with a private key held only in the repository's protected `release` environment: only a
