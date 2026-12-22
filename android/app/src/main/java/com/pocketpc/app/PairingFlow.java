@@ -113,7 +113,14 @@ public final class PairingFlow {
                 return;
             }
 
-            List<String> knownHosts = new ArrayList<>(hosts);
+            // Kept: names (they follow the PC's address) and local addresses. A public address the link listed is
+            // never saved, so the phone never tries it later.
+            List<String> knownHosts = new ArrayList<>();
+            for (String host : hosts) {
+                if (PairingSafety.classify(host) != PairingSafety.HostKind.PUBLIC) {
+                    knownHosts.add(host);
+                }
+            }
             PairedPc pc = new PairedPc(result.pcId, result.pcName, knownHosts, port, result.serverFingerprint,
                     result.deviceId, result.sunshineHttpPort, null, System.currentTimeMillis())
                     .withPreferredHost(client.host());
