@@ -1281,10 +1281,12 @@ can read):
 `android/app/debug-shared.keystore` (password `android`, public) signs only debug builds. A release build without the
 key fails (`checkReleaseSigning`), and so does a tag's release when the environment is missing a secret or variable.
 
-**Create the key once, on your own computer** (any JDK has `keytool`; Android Studio has one in `jbr/bin`):
+**Create the key once, on your own computer.** Any JDK has `keytool`: Android Studio has one in `jbr\bin`
+(`& "C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe"` in PowerShell), or install one with
+`winget install EclipseAdoptium.Temurin.21.JDK` and open a new PowerShell window. Work in a folder that isn't synced
+to a cloud drive (for example `mkdir $HOME\pocketpc-key; cd $HOME\pocketpc-key`), then run this as one line:
 ```
-keytool -genkeypair -keystore pocketpc-release.jks -storetype PKCS12 -alias pocketpc \
-  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=PocketPC"
+keytool -genkeypair -keystore pocketpc-release.jks -storetype PKCS12 -alias pocketpc -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=PocketPC"
 ```
 It asks for a password twice; use a long random one (a password manager can make it). With PKCS12 the key password is
 the same as the store password.
@@ -1310,8 +1312,10 @@ Paste the base64 text straight into GitHub's form; don't save it in a file in th
 every branch. If you added them there earlier, delete them there.
 
 **Make a release:**
-1. **Test first** with a pre-release tag, for example `git tag v0.2.0-rc1 && git push origin v0.2.0-rc1`. A tag with a
-   hyphen is published as a **pre-release**: public, but marked as a test build and never shown as the latest.
+1. **Test first** with a pre-release tag, for example `git tag v0.2.0-rc1` then `git push origin v0.2.0-rc1`, on an
+   up-to-date `main`. Don't make the tag on GitHub's **Draft a new release** page: the workflow creates the release
+   itself, and fails if one already exists for that tag. A tag with a hyphen is published as a **pre-release**:
+   public, but marked as a test build and never shown as the latest.
 2. Open the run under **Actions**: the `Phone app release` job waits at **Review deployments**. Approve it. A run you
    didn't start (a tag you didn't push) should never be approved.
 3. When the run is green, the release has the APK, PocketPC.exe, the installer, `SHA256SUMS.txt` and attestations.
