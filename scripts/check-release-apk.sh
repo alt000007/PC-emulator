@@ -8,7 +8,7 @@
 #
 # Usage: scripts/check-release-apk.sh path/to/app.apk
 # Optional: POCKETPC_EXPECTED_CERT_SHA256=<hex> also requires that exact signer certificate (the release key's public
-# fingerprint, from the repository variable POCKETPC_RELEASE_CERT_SHA256), so a swapped key is caught too.
+# fingerprint, from the "release" environment's variable POCKETPC_RELEASE_CERT_SHA256), so a swapped key is caught too.
 # Needs the Android SDK build tools (ANDROID_HOME or ANDROID_SDK_ROOT) and keytool (any JDK).
 set -euo pipefail
 

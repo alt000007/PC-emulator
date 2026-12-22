@@ -57,5 +57,6 @@ gh attestation verify PocketPC.apk --repo alt000007/pc-emulator
 gh attestation verify PocketPC.exe --repo alt000007/pc-emulator
 ```
 
-The release APK is signed with a private key that only the repository's GitHub Actions secrets hold. Its certificate's
-SHA-256 is in the release notes; Android refuses an update signed with any other key.
+The release APK is signed with a private key held only in the repository's protected `release` environment: only a
+`v*` tag's release job can use it, and only after the owner approves that run. Its certificate's SHA-256 is in the
+release notes; Android refuses an update signed with any other key.

@@ -1210,8 +1210,8 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
    - If you already use Sunshine, enter its login instead.
 
 ### On the phone
-1. Download `PocketPC.apk` from **Releases** (or **PocketPC-Android** from an Actions run), then open it on the phone
-   to install it. Allow "install unknown apps" when asked.
+1. Download `PocketPC.apk` from **Releases**, then open it on the phone to install it. Allow "install unknown apps"
+   when asked.
    - **Had PocketPC before this version?** Earlier builds were signed with a public key, so this one can't install
      over them: uninstall the old app once, install this one, and pair again (on the PC, **Revoke** the old entry).
    - **PocketPC-Android-debug** is for testing only (signed with the public debug key); don't use it day to day.
@@ -1269,10 +1269,17 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 
 ### Release signing key
 Android only installs an update signed with the same key as the installed app, so the release key is the app's
-identity: whoever has it can ship an update that replaces PocketPC on your phone. CI signs release APKs with a private
-key from the repository's **GitHub Actions secrets**; `android/app/debug-shared.keystore` (password `android`, public)
-signs only debug builds. A release build without the secrets fails (`checkReleaseSigning`), and on a release tag CI
-fails instead of publishing.
+identity: whoever has it can ship an update that replaces PocketPC on your phone. So the key is kept in a protected
+GitHub **environment** called `release`, not in the repository's normal secrets (which every workflow on every branch
+can read):
+- only the `android-release` job uses it, and that job runs only for a tag starting with `v`;
+- the environment allows only `v*` tags, and each run waits until you approve it (Actions › the run › **Review
+  deployments** › **Approve and deploy**);
+- every other build (pushes, pull requests, other branches) checks the release build with a throwaway key made for
+  that run, and never publishes it.
+
+`android/app/debug-shared.keystore` (password `android`, public) signs only debug builds. A release build without the
+key fails (`checkReleaseSigning`), and so does a tag's release when the environment is missing a secret or variable.
 
 **Create the key once, on your own computer** (any JDK has `keytool`; Android Studio has one in `jbr/bin`):
 ```
@@ -1282,17 +1289,33 @@ keytool -genkeypair -keystore pocketpc-release.jks -storetype PKCS12 -alias pock
 It asks for a password twice; use a long random one (a password manager can make it). With PKCS12 the key password is
 the same as the store password.
 
-**Add it to GitHub** (repository › **Settings** › **Secrets and variables** › **Actions**):
+**Set up the `release` environment** (repository › **Settings** › **Environments**). If it isn't there yet, click
+**New environment** and name it `release`. Then check or set:
+1. **Required reviewers:** on, with yourself. Leave **Prevent self-review** off (you approve your own releases) and
+   **Allow administrators to bypass** off.
+2. **Deployment branches and tags:** **Selected branches and tags** › **Add deployment branch or tag rule** ›
+   **Ref type: Tag**, **Name pattern** `v*`. No branch rules.
+3. **Environment secrets** (on the same page, not under Settings › Secrets and variables › Actions):
 
-| Name | Kind | Value |
+| Name | Where | Value |
 |---|---|---|
-| `POCKETPC_RELEASE_KEYSTORE_BASE64` | secret | the keystore as base64: `base64 -w0 pocketpc-release.jks` (Linux), `base64 -i pocketpc-release.jks` (macOS), `[Convert]::ToBase64String([IO.File]::ReadAllBytes("pocketpc-release.jks"))` (PowerShell) |
-| `POCKETPC_RELEASE_STORE_PASSWORD` | secret | the password |
-| `POCKETPC_RELEASE_KEY_ALIAS` | secret | `pocketpc` |
-| `POCKETPC_RELEASE_KEY_PASSWORD` | secret | the same password |
-| `POCKETPC_RELEASE_CERT_SHA256` | variable (not secret) | the certificate's SHA-256, from `keytool -list -v -keystore pocketpc-release.jks` (the `SHA256:` line, colons are fine). CI then refuses an APK signed with anything else. |
+| `POCKETPC_RELEASE_KEYSTORE_BASE64` | environment secret | the keystore as base64: `base64 -w0 pocketpc-release.jks` (Linux), `base64 -i pocketpc-release.jks` (macOS), `[Convert]::ToBase64String([IO.File]::ReadAllBytes("pocketpc-release.jks"))` (PowerShell) |
+| `POCKETPC_RELEASE_STORE_PASSWORD` | environment secret | the password |
+| `POCKETPC_RELEASE_KEY_ALIAS` | environment secret | `pocketpc` |
+| `POCKETPC_RELEASE_KEY_PASSWORD` | environment secret | the same password |
+| `POCKETPC_RELEASE_CERT_SHA256` | environment variable (not secret) | the certificate's SHA-256, from `keytool -list -v -keystore pocketpc-release.jks` (the `SHA256:` line, colons are fine). Required: the release fails without it, and refuses an APK signed with anything else. |
 
 Paste the base64 text straight into GitHub's form; don't save it in a file in the repository, a chat or an issue.
+**Don't add these as repository secrets** (Settings › Secrets and variables › Actions): those reach every workflow on
+every branch. If you added them there earlier, delete them there.
+
+**Make a release:**
+1. **Test first** with a pre-release tag, for example `git tag v0.2.0-rc1 && git push origin v0.2.0-rc1`. A tag with a
+   hyphen is published as a **pre-release**: public, but marked as a test build and never shown as the latest.
+2. Open the run under **Actions**: the `Phone app release` job waits at **Review deployments**. Approve it. A run you
+   didn't start (a tag you didn't push) should never be approved.
+3. When the run is green, the release has the APK, PocketPC.exe, the installer, `SHA256SUMS.txt` and attestations.
+   Install and test it; if it's good, push the real tag (`v0.2.0`) the same way.
 
 **Back it up, then keep it out of reach:**
 - Keep **two offline copies** of `pocketpc-release.jks` and its password, in different places (for example an
@@ -1300,7 +1323,8 @@ Paste the base64 text straight into GitHub's form; don't save it in a file in th
   installed over PocketPC again: everyone has to uninstall, install and pair again.
 - Never commit it: `*.jks` and `*.keystore` are in `.gitignore`, except the public debug key. CI decodes it to a private
   temporary file and deletes it after the build; the logs show only the certificate's public SHA-256.
-- If it ever leaks, make a new key, replace the secrets and variable, and tell users to uninstall and reinstall.
+- If it ever leaks, make a new key, replace the environment's secrets and variable, and tell users to uninstall and
+  reinstall.
 - **The old public key stays in git history.** Anyone can sign an APK with it, so a phone that has an old build
   installed should uninstall it once and install the release (then pair again).
 
@@ -1312,7 +1336,7 @@ Paste the base64 text straight into GitHub's form; don't save it in a file in th
 5. **One-tap streaming pairing** finds the phone's Sunshine request by the phone's IP address. If something fails halfway, pairing again replaces the old entry.
 6. **Revoking on Sunshine versions older than 2026.9** can't end just one phone's stream. In that case it closes the running game for everyone.
 7. **App id `com.pocketpc.app`, minimum Android 7.0** (the QR scanner needs it).
-8. **Only debug APKs use the committed, public key** (`android/app/debug-shared.keystore`), so each test build installs over the previous one as "PocketPC (Debug)". Release APKs are signed with the private key from GitHub Actions secrets, and the build fails without it ([Release signing key](#release-signing-key)).
+8. **Only debug APKs use the committed, public key** (`android/app/debug-shared.keystore`), so each test build installs over the previous one as "PocketPC (Debug)". Release APKs are signed with the private key from the protected `release` environment (only `v*` tags, after your approval), and the build fails without it ([Release signing key](#release-signing-key)).
 9. **PC app:** .NET 10 (LTS) WinForms, published as a single self-contained `PocketPC.exe` (about 64 MB), so you don't need to install .NET. The program is in `C:\Program Files\PocketPC`; settings and logs are in `%LOCALAPPDATA%\PocketPC`.
 10. **Remote access will use Tailscale** (your answer: "do what you think is best").
 11. **Remote's live connection uses Server-Sent Events**, not WebSockets. Updates only flow from the PC to the phone
@@ -1772,6 +1796,9 @@ Hardware-test fixes ("verify, never assume"):
 175. **OpenSSL 4.0.4 is built from source with the NDK** (the same options as before), and its shared header now picks
      the right word size for 32-bit and 64-bit phones (the old one said 64-bit for all; only the RSA/bignum types
      depend on it).
+176. **The signed release build gets no Gradle cache** (it downloads everything, a few minutes slower), so nothing a
+     run on another branch saved can reach the build that uses the private key. Every download is still checked
+     against the verification metadata.
 
 ## Tests
 

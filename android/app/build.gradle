@@ -3,8 +3,8 @@ apply plugin: 'com.android.application'
 // PocketPC phone app. Based on Moonlight for Android v12.2 (GPL-3.0); see ../UPSTREAM.md
 // for what was changed. New PocketPC code lives in src/main/java/com/pocketpc/app.
 
-// The release signing key comes only from the environment (GitHub Actions secrets, decoded to a temporary file by
-// .github/workflows/ci.yml). It is never committed, and a release build without it fails (checkReleaseSigning) instead
+// The release signing key comes only from the environment (the protected "release" environment's secrets, decoded to a
+// temporary file by the android-release job in .github/workflows/ci.yml). It is never committed, and a release build without it fails (checkReleaseSigning) instead
 // of falling back to the public debug key. Only the variable NAMES ever appear in output, never their values.
 def releaseSigningEnv = [
         'POCKETPC_RELEASE_KEYSTORE',
@@ -170,7 +170,7 @@ def checkReleaseSigning = tasks.register('checkReleaseSigning') {
         if (!missing.isEmpty()) {
             throw new GradleException(
                     "Release builds need the private signing key, but these environment variables are not set: " +
-                            missing.join(', ') + ". In CI they come from the GitHub Actions secrets " +
+                            missing.join(', ') + ". In CI they come from the \"release\" environment's secrets " +
                             "(README, \"Release signing key\"). For a test build, use assembleNonRootDebug.")
         }
         def keystore = new File(keystorePath)

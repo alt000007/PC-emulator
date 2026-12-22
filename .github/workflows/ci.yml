@@ -1,11 +1,13 @@
 name: CI
 
 # Builds and tests everything on every push. Download the ready-to-use files from the run's "Artifacts":
-# PocketPC-Windows (PocketPC.exe, installer and hardware-check scripts, SHA256SUMS.txt), PocketPC-Android (the
-# release APK, only when the release signing key is set up: README, "Release signing key") and PocketPC-Android-debug
+# PocketPC-Windows (PocketPC.exe, installer and hardware-check scripts, SHA256SUMS.txt) and PocketPC-Android-debug
 # (a debug APK for testing, signed with the public debug key; never published).
-# Pushing a tag like v0.1.0 publishes PocketPC.exe, the installer, the release APK and SHA256SUMS.txt as a GitHub
-# Release, with build attestations (gh attestation verify <file> --repo alt000007/pc-emulator).
+# Pushing a tag like v0.2.0 builds the release APK with the private key (job android-release, which waits for the
+# owner's approval: the key is only in the protected "release" environment, README "Release signing key"), then
+# publishes PocketPC.exe, the installer, the release APK and SHA256SUMS.txt as a GitHub Release with build
+# attestations (gh attestation verify <file> --repo alt000007/pc-emulator). A tag with a hyphen (v0.2.0-rc1) is
+# published as a pre-release.
 #
 # Every action is pinned to a full commit hash (the tag it was taken from is in the comment); Dependabot
 # (.github/dependabot.yml) proposes updates.
@@ -337,12 +339,11 @@ jobs:
         if: always()
         run: cat "$RUNNER_TEMP/testhost.log"
 
+  # Every push and pull request. This job can't read the release signing key: it lives in the protected "release"
+  # environment, which only the android-release job below uses.
   android:
     name: Phone app (Android)
     runs-on: ubuntu-latest
-    env:
-      # Secrets can't be used in "if:" directly; this says whether the release key is set up (never its value).
-      HAS_RELEASE_KEY: ${{ secrets.POCKETPC_RELEASE_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
@@ -365,38 +366,14 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon assembleNonRootDebug
 
-      # The release APK, signed with the private key from the repository's secrets. The keystore is decoded to a
-      # private temporary file and deleted afterwards; the secrets are passed only as environment variables.
-      - name: Build release APK (private release key)
-        if: env.HAS_RELEASE_KEY == 'true'
-        working-directory: android
-        env:
-          KEYSTORE_BASE64: ${{ secrets.POCKETPC_RELEASE_KEYSTORE_BASE64 }}
-          POCKETPC_RELEASE_STORE_PASSWORD: ${{ secrets.POCKETPC_RELEASE_STORE_PASSWORD }}
-          POCKETPC_RELEASE_KEY_ALIAS: ${{ secrets.POCKETPC_RELEASE_KEY_ALIAS }}
-          POCKETPC_RELEASE_KEY_PASSWORD: ${{ secrets.POCKETPC_RELEASE_KEY_PASSWORD }}
-        run: |
-          umask 077
-          mkdir -p "$RUNNER_TEMP/release-signing"
-          export POCKETPC_RELEASE_KEYSTORE="$RUNNER_TEMP/release-signing/release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$POCKETPC_RELEASE_KEYSTORE"
-          ./gradlew --no-daemon assembleNonRootRelease
-
-      - name: No release key on a release tag
-        if: env.HAS_RELEASE_KEY != 'true' && startsWith(github.ref, 'refs/tags/v')
-        run: |
-          echo "::error::A release must be signed with the private release key, but the POCKETPC_RELEASE_KEYSTORE_BASE64 secret is not set (README, \"Release signing key\")."
-          exit 1
-
-      # No private key here (it isn't set up yet, or this is a fork): the release build is still checked (shrinking,
-      # not debuggable, signed) with a key made for this run only. That APK is never uploaded or published.
-      - name: Check the release build (throwaway key, not published)
-        if: env.HAS_RELEASE_KEY != 'true' && !startsWith(github.ref, 'refs/tags/v')
+      # The release build (shrinking, not debuggable, signed) checked on every push with a key made for this run only.
+      # That APK is never uploaded or published; the real one is built by android-release.
+      - name: Check the release build (throwaway key, never published)
         working-directory: android
         run: |
           umask 077
-          mkdir -p "$RUNNER_TEMP/release-signing"
-          export POCKETPC_RELEASE_KEYSTORE="$RUNNER_TEMP/release-signing/throwaway.jks"
+          mkdir -p "$RUNNER_TEMP/throwaway-signing"
+          export POCKETPC_RELEASE_KEYSTORE="$RUNNER_TEMP/throwaway-signing/throwaway.jks"
           export POCKETPC_RELEASE_KEY_ALIAS=throwaway
           POCKETPC_RELEASE_STORE_PASSWORD="$(openssl rand -hex 24)"
           echo "::add-mask::$POCKETPC_RELEASE_STORE_PASSWORD"
@@ -406,40 +383,102 @@ jobs:
             -storepass "$POCKETPC_RELEASE_STORE_PASSWORD" -keypass "$POCKETPC_RELEASE_KEY_PASSWORD" > /dev/null
           ./gradlew --no-daemon assembleNonRootRelease
 
-      - name: Delete the signing key
+      - name: Delete the throwaway key
         if: always()
-        run: rm -rf "$RUNNER_TEMP/release-signing"
+        run: rm -rf "$RUNNER_TEMP/throwaway-signing"
 
-      # Fails if the APK is debuggable, unsigned, or signed with the public debug key. If the repository variable
-      # POCKETPC_RELEASE_CERT_SHA256 is set, the signer must also be exactly that certificate.
+      # Fails if the APK is debuggable, unsigned, or signed with the public debug key.
       - name: Check release APK
-        if: env.HAS_RELEASE_KEY == 'true' || !startsWith(github.ref, 'refs/tags/v')
-        env:
-          POCKETPC_EXPECTED_CERT_SHA256: ${{ env.HAS_RELEASE_KEY == 'true' && vars.POCKETPC_RELEASE_CERT_SHA256 || '' }}
         run: scripts/check-release-apk.sh android/app/build/outputs/apk/nonRoot/release/app-nonRoot-release.apk
 
-      - name: Rename APKs
-        run: |
-          cp android/app/build/outputs/apk/nonRoot/debug/*.apk PocketPC-debug.apk
-          if [ "$HAS_RELEASE_KEY" = "true" ]; then
-            cp android/app/build/outputs/apk/nonRoot/release/app-nonRoot-release.apk PocketPC.apk
-          fi
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.HAS_RELEASE_KEY == 'true'
-        with:
-          name: PocketPC-Android
-          path: PocketPC.apk
+      - name: Rename debug APK
+        run: cp android/app/build/outputs/apk/nonRoot/debug/*.apk PocketPC-debug.apk
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PocketPC-Android-debug
           path: PocketPC-debug.apk
 
+  # The signed release APK. Only for a v* tag, and only after the owner approves the run: the signing secrets are in
+  # the "release" environment (README, "Release signing key"), which needs that approval and only allows v* tags. No
+  # other job, branch or pull request can read them.
+  android-release:
+    name: Phone app release (private key, needs approval)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android]
+    runs-on: ubuntu-latest
+    environment: release
+    outputs:
+      cert_sha256: ${{ steps.check.outputs.cert_sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # No Gradle cache here: the signed build starts clean, so nothing another branch's run saved can reach it.
+      # Every download is still checked against gradle/verification-metadata.xml.
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      # The keystore is decoded to a private temporary file and deleted afterwards; the secrets are passed only as
+      # environment variables. Any missing secret or variable fails the release.
+      - name: Build release APK (private release key)
+        working-directory: android
+        env:
+          POCKETPC_RELEASE_KEYSTORE_BASE64: ${{ secrets.POCKETPC_RELEASE_KEYSTORE_BASE64 }}
+          POCKETPC_RELEASE_STORE_PASSWORD: ${{ secrets.POCKETPC_RELEASE_STORE_PASSWORD }}
+          POCKETPC_RELEASE_KEY_ALIAS: ${{ secrets.POCKETPC_RELEASE_KEY_ALIAS }}
+          POCKETPC_RELEASE_KEY_PASSWORD: ${{ secrets.POCKETPC_RELEASE_KEY_PASSWORD }}
+          POCKETPC_RELEASE_CERT_SHA256: ${{ vars.POCKETPC_RELEASE_CERT_SHA256 }}
+        run: |
+          missing=""
+          for name in POCKETPC_RELEASE_KEYSTORE_BASE64 POCKETPC_RELEASE_STORE_PASSWORD POCKETPC_RELEASE_KEY_ALIAS \
+                      POCKETPC_RELEASE_KEY_PASSWORD POCKETPC_RELEASE_CERT_SHA256; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::The \"release\" environment is missing:$missing (README, \"Release signing key\")."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/release-signing"
+          export POCKETPC_RELEASE_KEYSTORE="$RUNNER_TEMP/release-signing/release.jks"
+          printf '%s' "$POCKETPC_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$POCKETPC_RELEASE_KEYSTORE"
+          unset POCKETPC_RELEASE_KEYSTORE_BASE64
+          ./gradlew --no-daemon assembleNonRootRelease
+
+      - name: Delete the signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/release-signing"
+
+      # Not debuggable, validly signed, not the public debug key, and exactly the certificate in
+      # POCKETPC_RELEASE_CERT_SHA256, so a swapped key is caught too.
+      - name: Check the signed APK
+        id: check
+        env:
+          POCKETPC_EXPECTED_CERT_SHA256: ${{ vars.POCKETPC_RELEASE_CERT_SHA256 }}
+        run: |
+          set -o pipefail
+          scripts/check-release-apk.sh android/app/build/outputs/apk/nonRoot/release/app-nonRoot-release.apk | tee apk-check.txt
+          cert="$(grep -o 'certificate SHA-256 [0-9a-f]*' apk-check.txt | awk '{print $3}')"
+          test -n "$cert"
+          echo "cert_sha256=$cert" >> "$GITHUB_OUTPUT"
+          cp android/app/build/outputs/apk/nonRoot/release/app-nonRoot-release.apk PocketPC.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PocketPC-Android
+          path: PocketPC.apk
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [pc, hardware-check, interop, android]
+    needs: [pc, hardware-check, interop, android, android-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release
@@ -458,12 +497,14 @@ jobs:
           name: PocketPC-Android
           path: dist/android
 
+      # The APK must still be the one android-release checked (same certificate).
       - name: Check the APK again and gather the files
         env:
-          POCKETPC_EXPECTED_CERT_SHA256: ${{ vars.POCKETPC_RELEASE_CERT_SHA256 }}
+          POCKETPC_EXPECTED_CERT_SHA256: ${{ needs.android-release.outputs.cert_sha256 }}
         run: |
-          scripts/check-release-apk.sh dist/android/PocketPC.apk | tee apk-check.txt
-          grep -o 'certificate SHA-256 [0-9a-f]*' apk-check.txt | awk '{print $3}' > apk-cert.txt
+          set -o pipefail
+          test -n "$POCKETPC_EXPECTED_CERT_SHA256"
+          scripts/check-release-apk.sh dist/android/PocketPC.apk
           (cd dist/windows && sha256sum -c SHA256SUMS.txt)
           mkdir release
           cp dist/windows/PocketPC.exe dist/windows/install-pc.ps1 dist/windows/check-remote-hardware.ps1 dist/android/PocketPC.apk release/
@@ -477,14 +518,25 @@ jobs:
             release/check-remote-hardware.ps1
             release/PocketPC.apk
 
-      # GitHub's own CLI (on the runner) instead of a third-party action with write access.
+      # GitHub's own CLI (on the runner) instead of a third-party action with write access. A tag with a hyphen
+      # (v0.2.0-rc1) is published as a pre-release: a test build, never shown as the latest release.
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          APK_CERT: ${{ needs.android-release.outputs.cert_sha256 }}
         run: |
-          APK_CERT="$(cat apk-cert.txt)"
+          prerelease=()
+          test_note=""
+          case "$GITHUB_REF_NAME" in
+            *-*)
+              prerelease=(--prerelease)
+              test_note="**Pre-release (test build).** For testing before the real release; use the latest normal release day to day."
+              ;;
+          esac
           cat > notes.md <<NOTES
           PocketPC $GITHUB_REF_NAME.
+
+          $test_note
 
           PocketPC.apk is signed with the release key, certificate SHA-256 \`$APK_CERT\`. Android installs an update
           only when it's signed with the same key.
@@ -495,5 +547,5 @@ jobs:
 
           install-pc.ps1 checks PocketPC.exe against SHA256SUMS.txt itself when both are in the same folder.
           NOTES
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${prerelease[@]}" \
             --title "PocketPC $GITHUB_REF_NAME" --notes-file notes.md release/*
