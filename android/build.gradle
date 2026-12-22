@@ -15,6 +15,17 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        maven { url 'https://jitpack.io' }
+
+        // JitPack builds artifacts from any GitHub repository on demand, so it may serve exactly one library here
+        // (ShieldControllerExtensions, from upstream Moonlight's author), and that library only from JitPack. Every
+        // other dependency comes from Google's repository or Maven Central. Checksums: gradle/verification-metadata.xml.
+        exclusiveContent {
+            forRepository {
+                maven { url 'https://jitpack.io' }
+            }
+            filter {
+                includeModule 'com.github.cgutman', 'ShieldControllerExtensions'
+            }
+        }
     }
 }
