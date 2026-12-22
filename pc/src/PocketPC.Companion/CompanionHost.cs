@@ -91,7 +91,8 @@ internal sealed class CompanionHost : IAsyncDisposable
         Sunshine = new SunshineConnection(SunshineLogins);
         Pairing = new PairingWindow();
         Revoker = new DeviceRevoker(Devices, Sunshine, LoggerFactory.CreateLogger<DeviceRevoker>());
-        Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory);
+        Remote = new RemoteControl(Devices, new CommandLog(paths.CommandLog), LoggerFactory,
+            refusedLog: new RefusedRequestLog(paths.RefusedLog));
         _displayBackend = new WindowsDisplayBackend(LoggerFactory.CreateLogger<WindowsDisplayBackend>());
         _privacyBackend = new WindowsPrivacyBackend(LoggerFactory.CreateLogger<WindowsPrivacyBackend>());
 

@@ -91,6 +91,13 @@ public sealed class RemoteServerTests : IAsyncLifetime
 
     private string LogText() => File.Exists(_log.FilePath) ? File.ReadAllText(_log.FilePath) : "";
 
+    /// <summary>refused.log: requests turned away before reaching a command (kept out of the command log).</summary>
+    private string RefusedText()
+    {
+        _remote.RefusedLog.Flush();
+        return File.Exists(_remote.RefusedLog.FilePath) ? File.ReadAllText(_remote.RefusedLog.FilePath) : "";
+    }
+
     [Fact]
     public async Task Unpaired_phone_is_refused_everywhere_and_logged()
     {
@@ -107,10 +114,14 @@ public sealed class RemoteServerTests : IAsyncLifetime
         }
 
         Assert.Equal(0, _remote.State.ListenerCount);
-        var log = LogText();
-        Assert.Contains("unpaired phone", log);
-        Assert.Contains("POST /v1/remote/command | refused: not_paired", log);
-        Assert.Contains("GET /v1/remote/live | refused: not_paired", log);
+
+        // Logged in refused.log, never in the command log: the first refusal in full, the next two (same address and
+        // reason, within 10 s) as a count, so an unpaired flood can't push real commands out of commands.log.
+        var refused = RefusedText();
+        Assert.Contains("unpaired phone", refused);
+        Assert.Contains("GET /v1/remote/state | refused: not_paired", refused);
+        Assert.Contains("+2 more refused within 10 s", refused);
+        Assert.DoesNotContain("not_paired", LogText());
     }
 
     [Fact]
@@ -268,7 +279,7 @@ public sealed class RemoteServerTests : IAsyncLifetime
 
         // Still paired: streaming and the rest of the API keep working.
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("v1/status")).StatusCode);
-        Assert.Contains("POST /v1/remote/command | refused: remote_not_allowed", LogText());
+        Assert.Contains("POST /v1/remote/command | refused: remote_not_allowed", RefusedText());
 
         _devices.Update(deviceId, d => d with { RemoteAllowed = true });
         Assert.Equal(HttpStatusCode.OK, (await Command(client, "ping")).StatusCode);

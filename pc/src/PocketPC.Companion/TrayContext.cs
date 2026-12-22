@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using PocketPC.Core.Remote.Power;
 using PocketPC.Core.Remote.Safety;
+using PocketPC.Core.Sunshine;
 
 namespace PocketPC.Companion;
 
@@ -22,6 +23,9 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ToolStripMenuItem _riskyPasskey;
     private readonly ToolStripMenuItem _runAsAdmin;
     private readonly ToolStripMenuItem _resetPasskey;
+    private readonly ToolStripMenuItem _sunshineUpdate;
+    private readonly System.Windows.Forms.Timer _sunshineVersionTimer = new() { Interval = 6 * 60 * 60 * 1000 };
+    private SunshineVersionCheck? _sunshineVersion;
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showWait;
     private readonly SynchronizationContext _ui;
@@ -52,6 +56,15 @@ internal sealed class TrayContext : ApplicationContext
         _privacyTest = new ToolStripMenuItem($"Test privacy mode ({PrivacyTestSeconds} s)", null, (_, _) => TestPrivacy());
 
         var menu = new ContextMenuStrip();
+
+        // Shown only while the installed Sunshine is older than the minimum (known security holes).
+        _sunshineUpdate = new ToolStripMenuItem("⚠ Sunshine needs a security update…", null, (_, _) => ShowSunshineUpdate())
+        {
+            Visible = false,
+            ForeColor = Color.Firebrick,
+            Font = new Font(menu.Font, FontStyle.Bold),
+        };
+        menu.Items.Add(_sunshineUpdate);
 
         // The way out of anything: works the same as Ctrl+Alt+Shift+P, which works even if this menu doesn't.
         var emergency = new ToolStripMenuItem($"Emergency stop ({WindowsEmergencyHotkey.Text})", null, (_, _) =>
@@ -118,6 +131,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Open Sunshine web page", null, (_, _) => OpenUrl(_host.Sunshine.WebUi.ToString()));
         menu.Items.Add(_startWithWindows);
         menu.Items.Add("Command log…", null, (_, _) => OpenCommandLog(null, _host));
+        menu.Items.Add("Refused requests log…", null, (_, _) => OpenRefusedLog(null, _host));
         menu.Items.Add("Open log folder", null, (_, _) => OpenUrl(_host.Paths.Root));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Reset settings…", null, (_, _) => ResetSettings());
@@ -193,6 +207,11 @@ internal sealed class TrayContext : ApplicationContext
         _host.Server.DevicePaired += (_, device) => _ui.Post(_ =>
             _tray.ShowBalloonTip(4000, "PocketPC", $"Paired with {device.Name}.", ToolTipIcon.Info), null);
 
+        // Sunshine's version: a few seconds after start (its service may still be starting), then every 6 hours.
+        _sunshineVersionTimer.Tick += async (_, _) => await CheckSunshineVersionAsync();
+        _sunshineVersionTimer.Start();
+        _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(_ => _ui.Post(async _ => await CheckSunshineVersionAsync(), null), TaskScheduler.Default);
+
         _showEvent = SingleInstance.CreateShowWindowEvent();
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, (_, _) => _ui.Post(_ => ShowMain(), null), null, -1, false);
 
@@ -220,10 +239,75 @@ internal sealed class TrayContext : ApplicationContext
         Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = false });
     }
 
+    /// <summary>
+    /// Opens refused.log: requests turned away before reaching a command (unpaired devices, no session, no fresh
+    /// unlock), at most one line per address every 10 seconds, kept apart so they can't push commands.log out.
+    /// </summary>
+    public static void OpenRefusedLog(IWin32Window? owner, CompanionHost host)
+    {
+        var path = host.Remote.RefusedLog.FilePath;
+        if (!File.Exists(path))
+        {
+            MessageBox.Show(owner, "No request has been refused yet.", "Refused requests", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = false });
+    }
+
+    /// <summary>
+    /// Warns (balloon, the tray item, companion.log) when Sunshine is older than <see cref="SunshineVersionPolicy.Minimum"/>.
+    /// The balloon is shown once per start, and again only if Sunshine was fine in between.
+    /// </summary>
+    private async Task CheckSunshineVersionAsync()
+    {
+        SunshineVersionCheck check;
+        try
+        {
+            _host.Sunshine.Reload();
+            if (_host.Sunshine.Installation is null)
+            {
+                return;
+            }
+
+            check = await _host.Sunshine.CheckVersionAsync();
+        }
+        catch (Exception e)
+        {
+            _host.Log.LogWarning(e, "Checking Sunshine's version failed");
+            return;
+        }
+
+        var warnedBefore = _sunshineVersion?.TooOld == true;
+        _sunshineVersion = check;
+        _sunshineUpdate.Visible = check.TooOld;
+        if (!check.TooOld)
+        {
+            return;
+        }
+
+        _host.Log.LogWarning("{Message}", check.Message);
+        if (!warnedBefore)
+        {
+            _tray.ShowBalloonTip(20000, "PocketPC: update Sunshine", check.Message, ToolTipIcon.Warning);
+        }
+    }
+
+    private void ShowSunshineUpdate()
+    {
+        var message = (_sunshineVersion?.Message ?? SunshineVersionPolicy.Check(null).Message) +
+            "\n\nOpen Sunshine's download page now?";
+        if (MessageBox.Show(message, "PocketPC: update Sunshine", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+        {
+            OpenUrl(SunshineVersionPolicy.DownloadPage);
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _sunshineVersionTimer.Dispose();
             _showWait.Unregister(null);
             _showEvent.Dispose();
             _tray.Visible = false;

@@ -116,14 +116,18 @@ public sealed partial class RemoteCommandRouter
     private readonly Dictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
     private readonly object _lock = new();
     private readonly CommandLog _log;
+    private readonly RefusedRequestLog _refused;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
 
-    public RemoteCommandRouter(CommandLog log, ILogger? logger = null, TimeProvider? time = null)
+    /// <param name="refused">Where <see cref="LogRefused"/> writes; by default <c>refused.log</c> next to <paramref name="log"/>.</param>
+    public RemoteCommandRouter(CommandLog log, ILogger? logger = null, TimeProvider? time = null, RefusedRequestLog? refused = null)
     {
         _log = log;
         _logger = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
+        _refused = refused ?? new RefusedRequestLog(
+            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(log.FilePath))!, RefusedRequestLog.FileName), _time);
     }
 
     public IReadOnlyCollection<string> Actions
@@ -238,9 +242,12 @@ public sealed partial class RemoteCommandRouter
         }
     }
 
-    /// <summary>Logs a request that never reached a handler (unpaired phone, Remote switched off for the phone).</summary>
+    /// <summary>
+    /// Logs a request that never reached a handler (unpaired phone, no session, Remote switched off for the phone) to
+    /// <c>refused.log</c>, not the command log: limited per address, so a flood can't push real commands out.
+    /// </summary>
     public void LogRefused(string device, string? address, string what, string reason) =>
-        _log.Write(new CommandLogEntry(_time.GetLocalNow(), device, address, what, null, "refused: " + reason));
+        _refused.Write(device, address, what, reason);
 
     /// <summary>Logs something that isn't a command but belongs in the audit trail (live view opened/closed).</summary>
     public void LogEvent(PairedDevice device, string? address, string what, string result) =>

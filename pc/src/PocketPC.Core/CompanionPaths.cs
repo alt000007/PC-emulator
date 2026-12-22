@@ -23,6 +23,12 @@ public sealed class CompanionPaths(string root)
     /// <summary>Every Remote command a phone sent (time, phone, action, result). Rotated, 5 × 1 MB.</summary>
     public string CommandLog => Path.Combine(Root, "commands.log");
 
+    /// <summary>
+    /// Requests refused before they reached a command (unpaired devices, no session…), limited per address so they can
+    /// never push commands out of <see cref="CommandLog"/>. Rotated, 5 × 1 MB.
+    /// </summary>
+    public string RefusedLog => Path.Combine(Root, Remote.RefusedRequestLog.FileName);
+
     /// <summary>Privacy mode: per-monitor method choices and, while it's on, the values to restore.</summary>
     public string Privacy => Path.Combine(Root, "privacy.json");
 

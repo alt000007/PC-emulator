@@ -39,6 +39,7 @@ var devices = new DeviceStore(paths.Devices);
 var commandLog = new CommandLog(paths.CommandLog);
 commandLog.LineWritten += (_, line) => log.LogInformation("command: {Line}", line);
 using var remote = new RemoteControl(devices, commandLog, loggerFactory);
+remote.RefusedLog.LineWritten += (_, line) => log.LogInformation("refused: {Line}", line);
 remote.Commands.Register("test.publish", call =>
 {
     remote.State.Publish("test", call.Args);

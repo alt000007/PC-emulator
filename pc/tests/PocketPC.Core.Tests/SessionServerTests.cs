@@ -73,6 +73,13 @@ public sealed class SessionServerTests : IAsyncLifetime
         _dir.Dispose();
     }
 
+    /// <summary>refused.log: requests turned away before reaching a command (kept out of the command log).</summary>
+    private string RefusedText()
+    {
+        _remote.RefusedLog.Flush();
+        return File.Exists(_remote.RefusedLog.FilePath) ? File.ReadAllText(_remote.RefusedLog.FilePath) : "";
+    }
+
     [Fact]
     public async Task A_paired_phone_without_a_session_can_do_nothing()
     {
@@ -101,8 +108,8 @@ public sealed class SessionServerTests : IAsyncLifetime
 
         TestPasskey.UseToken(client, "made-up-token");
         Assert.Equal("session_expired", await ErrorOf(await Command(client, "ping")));
-        Assert.Contains("refused: session_required", File.ReadAllText(_log.FilePath));
-        Assert.Contains("refused: session_expired", File.ReadAllText(_log.FilePath));
+        Assert.Contains("refused: session_required", RefusedText());
+        Assert.Contains("refused: session_expired", RefusedText());
 
         // A token is this phone's only: another paired phone can't use it.
         var token = await passkey.UnlockAsync(client, deviceId);
@@ -254,7 +261,7 @@ public sealed class SessionServerTests : IAsyncLifetime
         Assert.Equal("fresh_unlock_required", body.GetProperty("error").GetString());
         Assert.Equal("shut down the PC", body.GetProperty("detail").GetString());
         Assert.Equal(HttpStatusCode.Forbidden, (await OpenTouchpadRaw(client)).StatusCode);
-        Assert.Contains("refused: fresh_unlock_required", File.ReadAllText(_log.FilePath));
+        Assert.Contains("refused: fresh_unlock_required", RefusedText());
 
         await passkey.UnlockAsync(client, deviceId);
         Assert.Equal(HttpStatusCode.OK, (await Command(client, "power.action", new { action = "restart", confirm = true })).StatusCode);

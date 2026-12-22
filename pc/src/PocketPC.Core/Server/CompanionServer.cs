@@ -4,8 +4,11 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
@@ -39,6 +42,12 @@ public sealed class CompanionServerOptions
 
     /// <summary>"Ask for the passkey again for risky actions" (safety.json); on when not given.</summary>
     public Func<bool>? RiskyNeedsPasskey { get; init; }
+
+    /// <summary>Connections per address, the pool unknown devices share, how long unpaired connections stay open.</summary>
+    public ConnectionLimits Connections { get; init; } = new();
+
+    /// <summary>How long a TLS handshake may take before the connection is dropped.</summary>
+    public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>
@@ -52,6 +61,7 @@ public sealed class CompanionServer : IAsyncDisposable
     public const int ApiVersion = 1;
 
     private const string DeviceItemKey = "pocketpc.device";
+    private const string LeaseItemKey = "pocketpc.connection";
 
     private readonly CompanionServerOptions _options;
     private readonly DeviceStore _devices;
@@ -64,6 +74,7 @@ public sealed class CompanionServer : IAsyncDisposable
     private readonly ILogger _log;
     private readonly TimeProvider _time;
     private readonly string _serverFingerprint;
+    private readonly ConnectionLimiter _connections;
     private WebApplication? _app;
 
     public CompanionServer(
@@ -88,7 +99,11 @@ public sealed class CompanionServer : IAsyncDisposable
         _time = time ?? TimeProvider.System;
         _sessions = sessions ?? new SessionAuthority(devices, _loggerFactory.CreateLogger<SessionAuthority>(), _time);
         _serverFingerprint = Fingerprint.Of(options.Certificate);
+        _connections = new ConnectionLimiter(options.Connections);
     }
+
+    /// <summary>Open connections and the limits on them.</summary>
+    public ConnectionLimiter Connections => _connections;
 
     public string ServerFingerprint => _serverFingerprint;
 
@@ -112,21 +127,32 @@ public sealed class CompanionServer : IAsyncDisposable
         {
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = 64 * 1024;
-            kestrel.Limits.MaxConcurrentConnections = 64;
+            kestrel.Limits.MaxConcurrentConnections = _connections.Limits.Total;
             kestrel.ListenAnyIP(_options.Port, listen =>
             {
-                // Runs on the raw TCP connection, before TLS: public addresses never get a handshake.
-                listen.Use(next => connection =>
+                // Runs on the raw TCP connection, before TLS: public addresses never get a handshake, and no address
+                // (and no group of unknown devices) can hold more connections than ConnectionLimits allows.
+                listen.Use(next => async connection =>
                 {
                     var remote = (connection.RemoteEndPoint as IPEndPoint)?.Address;
                     if (!NetworkPolicy.IsAllowed(remote))
                     {
                         _log.LogWarning("Dropped connection from non-private address {Address}", remote);
                         connection.Abort();
-                        return Task.CompletedTask;
+                        return;
                     }
 
-                    return next(connection);
+                    var address = NetworkPolicy.ToComparableString(remote!);
+                    using var lease = _connections.TryAcquire(address, out var refusal);
+                    if (lease is null)
+                    {
+                        _remote.Commands.LogRefused("connection", address, "new connection", refusal!);
+                        connection.Abort();
+                        return;
+                    }
+
+                    connection.Items[LeaseItemKey] = lease;
+                    await next(connection);
                 });
 
                 listen.UseHttps(new HttpsConnectionAdapterOptions
@@ -134,12 +160,38 @@ public sealed class CompanionServer : IAsyncDisposable
                     ServerCertificate = _options.Certificate,
                     SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                     ClientCertificateMode = ClientCertificateMode.RequireCertificate,
+                    HandshakeTimeout = _options.HandshakeTimeout,
 
                     // Phones use self-signed certificates; we authorise them by fingerprint per request.
                     ClientCertificateValidation = (_, _, _) => true,
                 });
+
+                // After the handshake: a paired phone's connection leaves the shared pool; any other connection is
+                // closed after ConnectionLimits.UnpairedLifetime unless it has paired by then.
+                listen.Use(next => connection =>
+                {
+                    var lease = connection.Items.TryGetValue(LeaseItemKey, out var item) ? item as ConnectionLimiter.Lease : null;
+                    var certificate = connection.Features.Get<ITlsConnectionFeature>()?.ClientCertificate;
+                    var fingerprint = certificate is null ? null : Fingerprint.Of(certificate);
+                    if (fingerprint is not null && _devices.FindByFingerprint(fingerprint) is not null)
+                    {
+                        lease?.MarkPaired();
+                    }
+                    else
+                    {
+                        _ = CloseIfStillUnpairedAsync(connection, fingerprint, lease);
+                    }
+
+                    return next(connection);
+                });
             });
         });
+
+        // Phones that were seen before this start keep their reserved places from their last address.
+        foreach (var known in _devices.All)
+        {
+            _connections.RememberPairedAddress(known.LastAddress, known.LastSeenAt);
+        }
 
         var app = builder.Build();
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
@@ -425,6 +477,27 @@ public sealed class CompanionServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Closes an unpaired connection after its lifetime, unless its certificate was paired meanwhile.</summary>
+    private async Task CloseIfStillUnpairedAsync(ConnectionContext connection, string? fingerprint, ConnectionLimiter.Lease? lease)
+    {
+        try
+        {
+            await Task.Delay(_connections.Limits.UnpairedLifetime, connection.ConnectionClosed);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // closed already
+        }
+
+        if (fingerprint is not null && _devices.FindByFingerprint(fingerprint) is not null)
+        {
+            lease?.MarkPaired();
+            return;
+        }
+
+        connection.Abort(new ConnectionAbortedException("unpaired connection lifetime over"));
+    }
+
     private PairedDevice? Authenticate(HttpContext http)
     {
         var certificate = http.Connection.ClientCertificate;
@@ -436,7 +509,11 @@ public sealed class CompanionServer : IAsyncDisposable
         var device = _devices.FindByFingerprint(Fingerprint.Of(certificate));
         if (device is not null)
         {
-            _devices.Touch(device.Id, RemoteAddress(http), _time.GetUtcNow());
+            var address = RemoteAddress(http);
+            _devices.Touch(device.Id, address, _time.GetUtcNow());
+            _connections.RememberPairedAddress(address);
+            (http.Features.Get<IConnectionItemsFeature>()?.Items.TryGetValue(LeaseItemKey, out var lease) == true
+                ? lease as ConnectionLimiter.Lease : null)?.MarkPaired();
         }
 
         return device;

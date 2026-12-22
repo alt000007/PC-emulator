@@ -12,11 +12,15 @@ namespace PocketPC.Core.Remote;
 /// </summary>
 public sealed class RemoteControl : IDisposable
 {
-    public RemoteControl(DeviceStore devices, CommandLog log, ILoggerFactory? loggerFactory = null, TimeProvider? time = null)
+    /// <param name="refusedLog">Where refused requests go; by default <c>refused.log</c> next to <paramref name="log"/>.</param>
+    public RemoteControl(DeviceStore devices, CommandLog log, ILoggerFactory? loggerFactory = null, TimeProvider? time = null,
+        RefusedRequestLog? refusedLog = null)
     {
         var factory = loggerFactory ?? NullLoggerFactory.Instance;
         Log = log;
-        Commands = new RemoteCommandRouter(log, factory.CreateLogger<RemoteCommandRouter>(), time);
+        RefusedLog = refusedLog ?? new RefusedRequestLog(
+            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(log.FilePath))!, RefusedRequestLog.FileName), time);
+        Commands = new RemoteCommandRouter(log, factory.CreateLogger<RemoteCommandRouter>(), time, RefusedLog);
         State = new RemoteStateHub(devices, factory.CreateLogger<RemoteStateHub>());
 
         // Connection check for the phone ("is the PC answering and am I allowed?"). Logged like any command.
@@ -24,6 +28,9 @@ public sealed class RemoteControl : IDisposable
     }
 
     public CommandLog Log { get; }
+
+    /// <summary>Requests refused before reaching a command (kept apart from <see cref="Log"/>, limited per address).</summary>
+    public RefusedRequestLog RefusedLog { get; }
 
     public RemoteCommandRouter Commands { get; }
 
