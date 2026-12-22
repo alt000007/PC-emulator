@@ -1299,7 +1299,7 @@ the same as the store password.
 
 | Name | Where | Value |
 |---|---|---|
-| `POCKETPC_RELEASE_KEYSTORE_BASE64` | environment secret | the keystore as base64: `base64 -w0 pocketpc-release.jks` (Linux), `base64 -i pocketpc-release.jks` (macOS), `[Convert]::ToBase64String([IO.File]::ReadAllBytes("pocketpc-release.jks"))` (PowerShell) |
+| `POCKETPC_RELEASE_KEYSTORE_BASE64` | environment secret | the keystore as base64: `base64 -w0 pocketpc-release.jks` (Linux), `base64 -i pocketpc-release.jks` (macOS), `[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\pocketpc-release.jks).Path)) \| Set-Clipboard` (PowerShell: copies it without showing it; paste with Ctrl+V, then copy something else so it doesn't stay on the clipboard) |
 | `POCKETPC_RELEASE_STORE_PASSWORD` | environment secret | the password |
 | `POCKETPC_RELEASE_KEY_ALIAS` | environment secret | `pocketpc` |
 | `POCKETPC_RELEASE_KEY_PASSWORD` | environment secret | the same password |
