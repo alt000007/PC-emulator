@@ -557,6 +557,7 @@ roles: console, multimedia, communications).
 - `riskyNeedsPasskey`: risky actions ask for a fresh passkey unlock (on by default). Switching it off with `input.set`
   is itself risky.
 - `elevated`: PocketPC runs as administrator right now. `adminMode`: it's set to run as administrator (off by default).
+  `adminModeBlocked`: why it can't be switched on (PocketPC.exe is in a folder normal programs can change), else `null`.
   Windows doesn't let a normal program send input into a window that runs as administrator, so without it the
   touchpad reports `admin_window` for those.
 - `gamepadDriver`: `installed`, `missing` or `unknown`: the virtual gamepad driver (ViGEmBus) Sunshine needs for the
@@ -567,7 +568,7 @@ Commands for this section:
 | Action | Args | Notes |
 |---|---|---|
 | `input.set` | any of `phoneInput`, `overlayAllowed`, `localInputWins`, `riskyNeedsPasskey` (bool), `displayAutoRestoreMinutes` (int) | Riskier changes return `{"confirmId","what","seconds"}`: "Keep these settings?" |
-| `input.adminMode` | `{"enabled": bool}` | On: `{"restart":true,"pcMustApprove":true}`: PocketPC restarts as administrator once someone at the PC says yes to Windows' prompt. Off: takes effect at the next start. Turning it on asks for a fresh unlock |
+| `input.adminMode` | `{"enabled": bool}` | On: `{"restart":true,"pcMustApprove":true}`: PocketPC restarts as administrator once someone at the PC says yes to Windows' prompt. Off: takes effect at the next start. Turning it on asks for a fresh unlock, and is refused with `409 admin_mode_unsafe_location` (and `detail`) while PocketPC.exe is in a folder normal programs can change |
 
 The emergency stop (Ctrl+Alt+Shift+P, or the tray) has no command: it can only be done at the PC. It's logged as
 `PC (hotkey) | - | emergency.stop | 1 stream ended; privacy mode off; …`.
@@ -622,10 +623,18 @@ with their fingerprint, face or screen lock. The PC keeps the public key; nothin
   session_required`; an ended one: `401 session_expired`; no passkey yet: `401 passkey_not_registered`. Refusals are in
   the command log.
 - **Risky actions** (when `riskyNeedsPasskey` is on): `power.action` shutdown/restart/sleep, `status.peek`, the
-  touchpad, `input.set` switching phone input or the on-screen controller on or a protection off, and
-  `input.adminMode` on. They need an unlock in the last **2 minutes**, else `403 fresh_unlock_required` with `detail`
-  saying what ("shut down the PC"); the phone asks for the passkey and sends the request again. The ways out
-  (emergency stop, resets, privacy off) never ask.
+  touchpad, `input.set` switching phone input or the on-screen controller on or a protection off,
+  `input.adminMode` on, `settings.restore`, and `settings.reset` with `forgetPairing`. They need an unlock in the last
+  **2 minutes**, else `403 fresh_unlock_required` with `detail` saying what ("shut down the PC", "restoring a settings
+  backup"); the phone asks for the passkey and sends the request again. The ways out (emergency stop, resets that keep
+  pairing, privacy off) never ask.
+- **A phone's restore never weakens a protection.** `riskyNeedsPasskey`, `runAsAdmin`, `localInputWins` and
+  `peekAllowed` keep their current value when the backup has a weaker one (passkey off, administrator on, your own
+  input no longer winning, Peek on); the rest of the backup is restored, and the PC's start notice lists what was kept.
+  The tray's restore, at the PC, restores everything.
+- **Refused requests** (not paired, revoked, no session, too many connections) are written to `refused.log`, not the
+  command log, at most one line per address, device and reason every 10 s (then a count) and 20 lines per 10 s in all,
+  so a flood can't push real commands out of `commands.log`.
 
 ## Touchpad
 

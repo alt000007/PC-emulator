@@ -26,6 +26,9 @@ Use your Windows PC and play PC games on your Android phone:
   the PC screen with the camera app, or a screenshot sent to the phone), or the phone's own camera app can open the
   pairing link. Typing the PC's address and code still works too.
 - **Revoking** a phone on the PC blocks it right away and ends its stream.
+- **Pairing links and photos are checked.** The phone shows the PC's addresses before pairing, refuses addresses
+  outside your home network and Tailscale, and never replaces a PC you already paired with: remove it first (PC list
+  › **Change** › **Remove**).
 
 ## Remote tab (PCRemote): control your PC's settings from the phone
 
@@ -85,8 +88,12 @@ off). The PC keeps working and stays unlocked, and screen capture still sees the
 - **PC:** the PocketPC window has a **Remote** column and an **Allow Remote control / Turn off Remote control** button
   for each phone. Turning it off blocks only the Remote screen: streaming keeps working. The phone's open Remote
   screen is disconnected right away.
-- **Command log:** every command, and every refused attempt, is written to `%LOCALAPPDATA%\PocketPC\commands.log`.
+- **Command log:** every command from a paired phone is written to `%LOCALAPPDATA%\PocketPC\commands.log`.
   Open it from the tray menu or the window (**Command log…**).
+- **Refused requests** (an unpaired or revoked device, no session, too many connections) go to a separate
+  `refused.log` (tray › **Refused requests log…**), at most one line per address and reason every 10 seconds (then a
+  count) and 20 lines per 10 seconds in all. A device that floods the PC can't push real commands out of the command
+  log.
 - **Screens on the PC:** the companion finds your monitors when it starts and again whenever Windows reports a display
   change, so the phone's list stays current. Monitor "off" is the monitor's own standby (DDC/CI): Windows stays
   unlocked and awake, and your programs keep running.
@@ -846,6 +853,10 @@ safety** and the tray menu → **Phone control**).
 - **What it still can't do:** nothing can click Windows' security screens (administrator prompts, lock screen,
   Ctrl+Alt+Del screen), not even as administrator.
 - **Turning it off** takes effect the next time PocketPC starts.
+- **Only from a safe folder.** PocketPC refuses to run as administrator while `PocketPC.exe`, its folder or a folder
+  above it can be changed by a normal user (for example an old install in `%LOCALAPPDATA%\Programs\PocketPC`): any
+  program you run could replace it and get administrator rights at the next start. The phone, the tray and
+  **Self-check…** say so; run `install-pc.ps1` again to move PocketPC to `C:\Program Files\PocketPC`.
 
 ### Passkey lock
 PocketPC's passkey is your phone's own **fingerprint, face or screen lock** (PIN, pattern or password). PocketPC is a
@@ -1113,7 +1124,8 @@ Reset from the tray (**Reset settings…**) or from the phone (Remote tab › **
 | **Input and controller settings only** | **On the PC:** phone input on, on-screen controller allowed, your mouse and keyboard pause the phone (3 s), held input let go after 5 s, dark screens back after 60 min. This applies at once. **On the phone:** the on-screen controller off and its layout back to the default. |
 | **Everything** | The above, plus privacy mode, sound, power, presets and status settings on the PC (PocketPC restarts), and the phone app's stream settings. |
 
-- **Pairing is kept** unless you also tick **forget pairing**. Then every phone must pair again.
+- **Pairing is kept** unless you also tick **forget pairing**. Then every phone must pair again, so from the phone it
+  asks for your passkey again (a fresh unlock). A reset that keeps pairing never asks.
 - **The PC backs up its settings first.**
 - **When the PC can't be reached,** the phone still resets its own settings, and says that only the phone was reset.
 
@@ -1121,8 +1133,11 @@ Reset from the tray (**Reset settings…**) or from the phone (Remote tab › **
 PocketPC keeps the **last 5 versions** of its settings in `%LOCALAPPDATA%\PocketPC\backups\`. It takes one when it
 starts with changed settings, and before every reset and restore.
 
-- **To restore:** tray › **Restore a settings backup…**, or the phone's **Restore a backup…**. PocketPC restarts with
-  those settings.
+- **To restore:** tray › **Restore a settings backup…**, or the phone's **Restore a backup…** (asks for your passkey
+  again). PocketPC restarts with those settings.
+- **A restore from the phone never weakens a protection.** If the backup had the passkey check for risky actions off,
+  run as administrator on, your own mouse and keyboard not winning, or Peek allowed, those keep today's safer value and
+  PocketPC says so when it starts. The tray's restore, at the PC, restores everything.
 - **Running states are never brought back:** privacy mode, a muted room and keep-awake stay off.
 - **Pairing and passwords are never in a backup.**
 
@@ -1138,7 +1153,8 @@ Quit PocketPC first (tray › **Quit PocketPC**, or end `PocketPC.exe` in Task M
 | `devices.json`, `server-identity.bin`, `sunshine-login.bin` | pairing (deleting them unpairs every phone) |
 | `session.json` | the "is PocketPC running" marker for crash detection |
 | `backups\` | the last 5 settings backups |
-| `commands.log`, `companion.log` | the logs |
+| `commands.log`, `refused.log`, `companion.log` | the logs (commands from paired phones; refused requests; the app's own log) |
+| `sunshine-certificate.txt` | Sunshine's certificate fingerprint, so the Sunshine login is only sent to that certificate |
 
 On the phone, **Settings › Clear saved on-screen controls layout** resets the controller layout too.
 
@@ -1181,16 +1197,24 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 ### On the PC (once)
 1. Open this repository's **Actions** tab, open the latest green run, and download **PocketPC-Windows** (or take it from **Releases**). Unzip it.
 2. Right-click `install-pc.ps1` → **Run with PowerShell** and approve the admin prompt. It:
-   - installs **Sunshine** (with `winget`)
+   - installs **Sunshine** (with `winget`), or updates it when it's older than **2026.906.222525** (older versions
+     have known security holes; if it can't update, it says so in red and the PocketPC window warns too)
    - offers the virtual gamepad driver **ViGEmBus** (needed for the on-screen controller in games; answer **Y**)
-   - installs PocketPC into your user folder and adds a Start-menu shortcut
+   - checks `PocketPC.exe` against `SHA256SUMS.txt` and installs it to `C:\Program Files\PocketPC` (only
+     administrators can change files there) with a Start-menu shortcut
+   - moves an older install from your user folder: removes the old copy and points the shortcut, **Start with
+     Windows** and the firewall rule to the new one (your settings stay in `%LOCALAPPDATA%\PocketPC`)
    - allows PocketPC through the firewall on **private (home) networks only**
 3. The PocketPC window opens:
    - At **Sunshine: first-time setup needed**, click **Set up automatically…** → **Create a login for me**.
    - If you already use Sunshine, enter its login instead.
 
 ### On the phone
-1. Download **PocketPC-Android** from the same Actions run, then open `PocketPC.apk` on the phone to install it. Allow "install unknown apps" when asked.
+1. Download `PocketPC.apk` from **Releases** (or **PocketPC-Android** from an Actions run), then open it on the phone
+   to install it. Allow "install unknown apps" when asked.
+   - **Had PocketPC before this version?** Earlier builds were signed with a public key, so this one can't install
+     over them: uninstall the old app once, install this one, and pair again (on the PC, **Revoke** the old entry).
+   - **PocketPC-Android-debug** is for testing only (signed with the public debug key); don't use it day to day.
 2. On the PC, click **Pair new phone…**. On the phone, open **PocketPC**, tap **+** → **Scan QR code** (allow the
    camera when asked). If scanning doesn't work, use **Read QR from a photo or screenshot**, or type the address and code.
 3. When asked, **set up your passkey**: one touch of your fingerprint, face or screen lock. From now on the app asks
@@ -1222,7 +1246,63 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
   Risky actions (power, Peek, taking over the mouse and keyboard, run as administrator, switching a protection off)
   ask for the passkey again. See [Passkey lock](#passkey-lock).
 - **No passwords are stored in plain text.** The Sunshine login and the PC's key are encrypted with Windows DPAPI for your user. You sign in to Steam and other game launchers yourself; PocketPC never sees those passwords.
+- **Pairing links can't trick the phone.** It shows the addresses, accepts only home-network and Tailscale addresses,
+  and never replaces a saved PC or its passkey with one whose certificate differs.
+- **Restoring a backup or forgetting every phone asks for the passkey again,** and a phone's restore can't switch a
+  protection off (passkey check, administrator mode, your own input wins, Peek).
+- **An unpaired device can't crowd out your phone or the log:** connections are limited per address (more for paired
+  phones), unpaired connections are closed after 10 s, and refused requests go to a separate, rate-limited
+  `refused.log` ([details](docs/PAIRING.md)).
+- **PocketPC runs from `C:\Program Files\PocketPC`,** and refuses to run as administrator from a folder normal
+  programs can change.
+- **Sunshine 2026.906.222525 or newer** is required (CVE-2026-32253 and CVE-2026-111044 are fixed there): the installer
+  updates it, and the PocketPC window, tray and self-check warn while it's older. The Sunshine login is only sent to
+  Sunshine's own certificate, also when its certificate file can't be read (the first one seen is remembered).
+- **The phone's keys stay on the phone.** The PocketPC key is in the Android Keystore; Moonlight's `client.key` and
+  `client.crt` are left out of Android backups and phone-to-phone transfers. Release builds aren't debuggable, so USB
+  debugging can't read them either.
+- **Releases are signed and checkable:** the APK with a private key (see [Release signing key](#release-signing-key)),
+  every file listed in `SHA256SUMS.txt` with a GitHub build attestation (`gh attestation verify PocketPC.apk --repo
+  alt000007/pc-emulator`). CI pins every action to a commit hash, and Gradle checks every dependency's checksum.
+- **Found a security problem?** Please report it privately: [SECURITY.md](SECURITY.md).
 - Protocol details: [docs/PAIRING.md](docs/PAIRING.md).
+
+### Release signing key
+Android only installs an update signed with the same key as the installed app, so the release key is the app's
+identity: whoever has it can ship an update that replaces PocketPC on your phone. CI signs release APKs with a private
+key from the repository's **GitHub Actions secrets**; `android/app/debug-shared.keystore` (password `android`, public)
+signs only debug builds. A release build without the secrets fails (`checkReleaseSigning`), and on a release tag CI
+fails instead of publishing.
+
+**Create the key once, on your own computer** (any JDK has `keytool`; Android Studio has one in `jbr/bin`):
+```
+keytool -genkeypair -keystore pocketpc-release.jks -storetype PKCS12 -alias pocketpc \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=PocketPC"
+```
+It asks for a password twice; use a long random one (a password manager can make it). With PKCS12 the key password is
+the same as the store password.
+
+**Add it to GitHub** (repository › **Settings** › **Secrets and variables** › **Actions**):
+
+| Name | Kind | Value |
+|---|---|---|
+| `POCKETPC_RELEASE_KEYSTORE_BASE64` | secret | the keystore as base64: `base64 -w0 pocketpc-release.jks` (Linux), `base64 -i pocketpc-release.jks` (macOS), `[Convert]::ToBase64String([IO.File]::ReadAllBytes("pocketpc-release.jks"))` (PowerShell) |
+| `POCKETPC_RELEASE_STORE_PASSWORD` | secret | the password |
+| `POCKETPC_RELEASE_KEY_ALIAS` | secret | `pocketpc` |
+| `POCKETPC_RELEASE_KEY_PASSWORD` | secret | the same password |
+| `POCKETPC_RELEASE_CERT_SHA256` | variable (not secret) | the certificate's SHA-256, from `keytool -list -v -keystore pocketpc-release.jks` (the `SHA256:` line, colons are fine). CI then refuses an APK signed with anything else. |
+
+Paste the base64 text straight into GitHub's form; don't save it in a file in the repository, a chat or an issue.
+
+**Back it up, then keep it out of reach:**
+- Keep **two offline copies** of `pocketpc-release.jks` and its password, in different places (for example an
+  encrypted USB stick at home and a password manager's file attachment). If the key is lost, no update can be
+  installed over PocketPC again: everyone has to uninstall, install and pair again.
+- Never commit it: `*.jks` and `*.keystore` are in `.gitignore`, except the public debug key. CI decodes it to a private
+  temporary file and deletes it after the build; the logs show only the certificate's public SHA-256.
+- If it ever leaks, make a new key, replace the secrets and variable, and tell users to uninstall and reinstall.
+- **The old public key stays in git history.** Anyone can sign an APK with it, so a phone that has an old build
+  installed should uninstall it once and install the release (then pair again).
 
 ## Judgment calls (sensible defaults, change any time)
 1. **Phone app = fork of Moonlight for Android v12.2 (GPL-3.0).** This reuses its proven streaming engine, which makes the phone app GPL-3.0 as well. New phone code is Java, to match Moonlight's code. See [android/UPSTREAM.md](android/UPSTREAM.md).
@@ -1232,8 +1312,8 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 5. **One-tap streaming pairing** finds the phone's Sunshine request by the phone's IP address. If something fails halfway, pairing again replaces the old entry.
 6. **Revoking on Sunshine versions older than 2026.9** can't end just one phone's stream. In that case it closes the running game for everyone.
 7. **App id `com.pocketpc.app`, minimum Android 7.0** (the QR scanner needs it).
-8. **CI APKs are signed with a committed, non-secret key** (`android/app/debug-shared.keystore`). That lets each new build install over the previous one. It must never be used for a store release.
-9. **PC app:** .NET 10 (LTS) WinForms, published as a single self-contained `PocketPC.exe` (about 64 MB), so you don't need to install .NET. Settings and logs are in `%LOCALAPPDATA%\PocketPC`.
+8. **Only debug APKs use the committed, public key** (`android/app/debug-shared.keystore`), so each test build installs over the previous one as "PocketPC (Debug)". Release APKs are signed with the private key from GitHub Actions secrets, and the build fails without it ([Release signing key](#release-signing-key)).
+9. **PC app:** .NET 10 (LTS) WinForms, published as a single self-contained `PocketPC.exe` (about 64 MB), so you don't need to install .NET. The program is in `C:\Program Files\PocketPC`; settings and logs are in `%LOCALAPPDATA%\PocketPC`.
 10. **Remote access will use Tailscale** (your answer: "do what you think is best").
 11. **Remote's live connection uses Server-Sent Events**, not WebSockets. Updates only flow from the PC to the phone
     (commands are normal requests), so plain HTTPS is enough. It runs on the same mutual-TLS connection and needs no
@@ -1353,6 +1433,7 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 52. **Status runs only while a phone watches**, every 2 seconds. OBS stays connected for 30 s after the last phone
     leaves, so a quick look again doesn't reconnect.
 53. **Peek is off by default and only the PC can switch it on**, so a lost or stolen phone can't look at your screen.
+    A backup restored from the phone can't switch it on either.
     One per second at most, 640 pixels wide by default (the phone asks for its own width, at most 960), JPEG. Every
     Peek is logged with its size; the picture isn't stored on the PC or the phone. Switching Peek off at the PC also
     hides a picture the phone still shows.
@@ -1492,8 +1573,9 @@ Hardware-test fixes ("verify, never assume"):
     every 4 minutes. Locking ends them at once on the phone and on the PC.
 100. **Risky actions ask for the passkey again, on by default**, and an unlock counts for 2 minutes. Risky: shut down,
      restart, sleep, Peek, anything that takes over the mouse and keyboard (the touchpad, phone input on, the on-screen
-     controller allowed), run as administrator, and switching a protection off. Lock, screens, sound and presets
-     aren't risky, and the ways out never ask.
+     controller allowed), run as administrator, switching a protection off, restoring a settings backup, and a reset
+     that forgets every phone. Lock, screens, sound and presets aren't risky, and the ways out (including resets that
+     keep pairing) never ask.
 101. **A tap clicks after 0.28 s**, so a second tap can still make a double click or a drag. The **Left** button clicks
      at once. Long press = right click (0.55 s) is on by default.
 102. **Scrolling follows your fingers** (like scrolling on the phone). **Reverse scrolling** gives mouse-wheel direction.
@@ -1662,6 +1744,34 @@ Hardware-test fixes ("verify, never assume"):
 166. **The touchpad screen sideways** splits the width about 55 % pad, 45 % buttons (on a phone the button side is as
      wide as the upright screen, so every button keeps its size), and rearranges the same screen instead of loading a
      second layout, so turning never drops the connection.
+167. **Connection limits: 8 per address, 16 for an address a paired phone used in the last day, 32 not yet known,
+     128 in all**; the TLS handshake gets 5 s and an unpaired connection 10 s. A phone opens at most a few connections
+     (state, live updates, touchpad), so 8 leaves room; 32 unknown leaves room for several phones pairing at once
+     while 96 stay for paired ones. A paired phone that changed address is recognised by its certificate once TLS ends.
+168. **Refused requests: one line per (address, device, reason) every 10 s, then "+N more", and at most 20 lines per
+     10 s in all**, in `refused.log` (1 MB × 5, like the command log). 4096 senders are tracked at once; past that the
+     oldest are forgotten, which can only make the log say more, never hide a new sender.
+169. **"A folder normal users can change" means** an owner that isn't Administrators, SYSTEM or TrustedInstaller, or an
+     allow rule for a non-admin user or group that can write, delete, change permissions or take ownership of
+     `PocketPC.exe` or its folder; for the folders above, that can delete or rename what's in them, change permissions
+     or take ownership (making new folders doesn't count: every user may do that in `C:\`). Deny rules aren't counted,
+     so an unusual set-up is refused rather than trusted. If the check itself fails, administrator mode is refused.
+170. **A phone's restore keeps four settings at the safer value** (passkey check on, administrator mode off, your own
+     input wins, Peek off) instead of refusing the whole restore, so the rest of the backup still helps; the start
+     notice lists what was kept.
+171. **Pairing accepts the same addresses the PC does** (home network ranges, link-local, Tailscale `100.64/10`, IPv6
+     ULA, loopback). A link with some public and some local addresses keeps the local ones; one with none is refused.
+     A different PC with the same name is still allowed: only a saved PC's id, or the certificate it presents, counts.
+172. **Sunshine's certificate is remembered on first use** when its file can't be read, rather than asking you to
+     compare fingerprints you can't see. Only the person at the PC can trust a new one (the PocketPC window), never a
+     phone.
+173. **Sunshine minimum 2026.906.222525.** When its version can't be read (Sunshine not running, no login yet) it's
+     "unknown" (orange), not "too old" (red); the installer then tries to update anyway.
+174. **The installer moves an old install instead of leaving it**: a copy in `%LOCALAPPDATA%\Programs\PocketPC` would
+     still start with Windows and keep a firewall rule for a file anyone can replace. Settings stay where they are.
+175. **OpenSSL 4.0.4 is built from source with the NDK** (the same options as before), and its shared header now picks
+     the right word size for 32-bit and 64-bit phones (the old one said 64-bit for all; only the RSA/bignum types
+     depend on it).
 
 ## Tests
 
@@ -1693,6 +1803,7 @@ Hardware-test fixes ("verify, never assume"):
 | Keep these settings? | Automated (C# with a fake clock, and Java ↔ C# interop against the real companion in real time): a riskier change goes back by itself after 15 s; **Keep** keeps it; **Undo now** undoes it at once; safer changes need no answer; tray changes too; quitting with a change waiting undoes it; a reset undoes a change nobody kept. |
 | Crash, safe mode, startup | Automated: killed with the on-screen controller in use, the next start has it off and says why; a crash without it still starts safely and says so; a normal exit isn't a crash; a damaged marker or safety file; privacy mode brings the screens back after a crash; safe mode starts with phone input, the controller and keep-awake off and schedules not armed, and refuses to turn phone input on. **Java:** the phone's controller stays off after a stream that didn't end normally. |
 | Reset and backups | Automated (C#, and Java ↔ C# interop): input-only reset from the phone applies at once; everything from the tray restarts and keeps pairing; from the phone it can also forget pairing; in place without a restart; backups keep 5, skip duplicates and never bring back a running state; restoring from the phone; unknown and invalid backup ids are refused. **Manual:** the phone's reset dialog, and resetting the phone alone with the PC off. |
+| Security fixes (Dec 2026 audit) | **C# (`SecurityFixesTests`):** restore and forget-pairing need a fresh unlock (an old one gets `403` with what it was for); a phone's restore keeps the passkey check, administrator mode, your own input wins and Peek at the safer value, the tray's restores all; a flood of refused requests writes a few lines to `refused.log` and nothing to `commands.log`; connection limits per address, unknown and in all, paired addresses get more, an unpaired connection is closed and a paired phone's stays; Sunshine versions (too old, minimum, newer, unknown); a router answer with a DTD is refused; administrator mode allowed from Program Files and refused from `%LOCALAPPDATA%`, a user-made folder, or rights on the file, folder or a folder above (modelled on real Windows access lists); Sunshine's certificate remembered on first use and a different one refused until trusted (`SunshineApiClientTests`). **Java (`PairingSafetyTest`):** local and public addresses (IPv4, IPv6, mapped), names resolved, a saved PC with another certificate. **CI:** `install-pc.ps1 -SelfTest` on PowerShell 5.1 and 7 (version compare, checksums, old-install paths); the release APK is not debuggable and not signed with the public key (`scripts/check-release-apk.sh`); Gradle dependency verification. **Manual:** install on your PC over an old install (shortcut, Start with Windows, firewall rule), and install the release APK after uninstalling the old one. |
 | Dark screens come back | Automated: armed when the last phone leaves while the screens are dark, and fires after the set time; a phone coming back, or "never", cancels it; screens darkened with no phone connected are left alone; the lighting comes back with them. |
 | Phone: exit button and layout editing | **Manual** (Android screen): ✕ Exit is visible over the controller, also while editing the layout; ⚙ needs a long press; the banner says why input is paused. |
 | Touchpad moves the PC's pointer and clicks in a normal window; the status explains a block | **CI on Windows** (`--test-touchpad`, real Windows input into a test window): absolute and relative moves land where expected; 3 left clicks, a right, a middle and a double click reach the window; the drag holds the button; scrolling and typing arrive; PocketPC's own window never reads as blocked; a normal-user copy facing an **administrator window** reports `admin_window` and the phone is told. **C#:** the hello and status messages, moves, clicks, scrolls and keys reaching the PC, administrator window and secure desktop reported with nothing sent, bad messages answered with an error. **Java ↔ C# interop:** `thePcExplainsWhenInputIsBlocked`. **Manual:** open Task Manager at the PC and watch the touchpad say why it's blocked. |
@@ -1747,7 +1858,8 @@ pc/src/PocketPC.Companion    Windows tray app (WinForms)
 pc/tools/PocketPC.TestHost   headless companion for CI/dev
 pc/tests                     xUnit tests
 android/                     phone app (Moonlight fork) + pocketpc-core (pairing protocol)
-scripts/install-pc.ps1       PC installer
+scripts/install-pc.ps1       PC installer (Program Files, Sunshine minimum version, checksums, moving old installs; -SelfTest)
+scripts/check-release-apk.sh CI check: the release APK isn't debuggable and isn't signed with the public debug key
 scripts/check-remote-hardware.ps1  hardware check for the Remote tab (monitors/DDC/CI, sound, Sonar, Tailscale, OBS)
 docs/                        research reports (streaming, Remote tab), pairing and Remote protocols
 ```
