@@ -13,7 +13,7 @@ source, and built on [Sunshine](https://github.com/LizardByte/Sunshine) and
 **[Set it up](docs/SETUP.md)** · [Download](https://github.com/alt000007/PocketPC/releases) ·
 [Documentation](#documentation) · [Report a problem](https://github.com/alt000007/PocketPC/issues)
 
-> **Project status:** early. Only test builds have been published so far, so expect rough edges.
+> **Project status:** early. It works, but expect rough edges.
 
 ## Features
 

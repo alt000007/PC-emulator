@@ -46,7 +46,8 @@ Paste the base64 text straight into GitHub's form; don't save it in a file in th
 **Don't add these as repository secrets** (Settings › Secrets and variables › Actions): those reach every workflow on
 every branch. If you added them there earlier, delete them there.
 
-**Make a release:**
+**Make a release:** first set the new version in `android/app/build.gradle` (`versionName`, and `versionCode` one higher
+than the last release) and `pc/Directory.Build.props` (`Version`), through a pull request into `main`. Then:
 1. **Test first** with a pre-release tag, for example `git tag v0.2.0-rc1` then `git push origin v0.2.0-rc1`, on an
    up-to-date `main`. Don't make the tag on GitHub's **Draft a new release** page: the workflow creates the release
    itself, and fails if one already exists for that tag. A tag with a hyphen is published as a **pre-release**:
