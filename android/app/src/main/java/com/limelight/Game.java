@@ -7,11 +7,8 @@ import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.capture.InputCaptureManager;
 import com.limelight.binding.input.capture.InputCaptureProvider;
-import com.limelight.binding.input.touch.AbsoluteTouchContext;
-import com.limelight.binding.input.touch.RelativeTouchContext;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.evdev.EvdevListener;
-import com.limelight.binding.input.touch.TouchContext;
 import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
@@ -60,8 +57,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Rational;
 import android.view.Display;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -87,6 +88,14 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Locale;
 
+import com.pocketpc.app.StreamSafety;
+import com.pocketpc.core.ClickMode;
+import com.pocketpc.core.OverlaySafety;
+import com.pocketpc.core.StreamColor;
+import com.pocketpc.core.StreamFit;
+import com.pocketpc.core.StreamOrientation;
+import com.pocketpc.core.StreamTouch;
+
 
 public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
@@ -94,12 +103,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
     private int lastButtonState = 0;
 
-    // Only 2 touches are supported
-    private final TouchContext[] touchContextMap = new TouchContext[2];
+    /**
+     * PocketPC: fingers on the picture as the PC's mouse, trackpad or direct as Moonlight's setting says (it replaces
+     * Moonlight's two touch contexts with the same thresholds), plus the Right-click button, a two-finger tap that
+     * right-clicks whichever finger lifts first, and long press = right click in both modes.
+     */
+    private StreamTouch streamTouch;
+    private final Handler touchTimer = new Handler(Looper.getMainLooper());
+    private final Runnable touchTick = new Runnable() {
+        @Override
+        public void run() {
+            if (streamTouch != null) {
+                streamTouch.tick(SystemClock.uptimeMillis());
+                scheduleTouchTick();
+            }
+        }
+    };
     private long threeFingerDownTime = 0;
-
-    private static final int REFERENCE_HORIZ_RES = 1280;
-    private static final int REFERENCE_VERT_RES = 720;
+    /** PocketPC: the Orientation button (Auto keeps Moonlight's own turning). */
+    private StreamOrientation.Mode orientationMode = StreamOrientation.Mode.AUTO;
+    /** PocketPC: where the picture goes: Fit (letterboxed), zoomed or Fill, and where it is panned to. */
+    private final StreamFit streamFit = new StreamFit();
+    /** PocketPC: the picture is sized by {@link #streamFit} (portrait or zoomed), not by Moonlight's own fitting. */
+    private boolean fitLayoutActive;
+    /** PocketPC: the finger moving the zoomed picture in pan mode, and where it was. */
+    private int panPointerId = -1;
+    private float panLastX;
+    private float panLastY;
 
     private static final int STYLUS_DOWN_DEAD_ZONE_DELAY = 100;
     private static final int STYLUS_DOWN_DEAD_ZONE_RADIUS = 20;
@@ -112,6 +142,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
     private VirtualController virtualController;
+
+    // PocketPC: exit button, idle release, pausing for local input on the PC, on-screen controller safety
+    private StreamSafety streamSafety;
+    /** PocketPC: this stream's app in the game controls' per-game memory. */
+    private String controlsAppKey;
+    /** PocketPC: the phone's keyboard was opened because a text box on the PC got the focus. */
+    private boolean keyboardOpenedForPc;
+    /** PocketPC: whether the phone's keyboard is open, where Android can't say (before Android 11). */
+    private boolean keyboardShownGuess;
+    private OverlaySafety.Decision overlayDecision = OverlaySafety.Decision.OFF;
 
     private PreferenceConfiguration prefConfig;
     private SharedPreferences tombstonePrefs;
@@ -149,6 +189,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
+
+    // PocketPC: HDR or SDR. What was asked before the stream, what the PC really sends, and the PC's HDR switch.
+    private StreamColor.Reason hdrRequest = StreamColor.Reason.OFF_CHOSEN;
+    private StreamColor.Reason hdrResult;
+    /** The PC's last word on HDR (setHdrMode), or null when it hasn't said. */
+    private Boolean pcHdr;
+    /** "SDR · HEVC Main · 8-bit", shown under the performance overlay and in the exit menu. */
+    private String streamModeLine;
+    private String lastPerfText;
 
     private WifiManager.WifiLock highPerfWifiLock;
     private WifiManager.WifiLock lowLatencyWifiLock;
@@ -218,6 +267,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
+
+        // PocketPC: the game controls only appear by themselves when this game had them on (they were confirmed),
+        // the last stream that showed them ended normally, and the PC allowed them last time. Decided before the
+        // gamepad mask is built: Moonlight's on-screen controller (gamepad 1) is only there for the Gamepad layout.
+        controlsAppKey = StreamSafety.appKey(getIntent().getStringExtra(EXTRA_PC_UUID),
+                getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID),
+                getIntent().getStringExtra(EXTRA_APP_NAME));
+        overlayDecision = StreamSafety.decideOverlay(this, getIntent().getStringExtra(EXTRA_PC_UUID), controlsAppKey);
+        prefConfig.onscreenController = StreamSafety.startsWithGamepad(this, controlsAppKey, overlayDecision);
+
+        // PocketPC: on mobile data a lighter stream, unless "Save mobile data" is off (Settings → PocketPC).
+        if (com.pocketpc.app.Networks.saverActive(this)) {
+            int bitrate = Math.min(prefConfig.bitrate, com.pocketpc.app.Networks.SAVER_MAX_BITRATE_KBPS);
+            int fps = Math.min(prefConfig.fps, com.pocketpc.app.Networks.SAVER_MAX_FPS);
+            if (bitrate != prefConfig.bitrate || fps != prefConfig.fps) {
+                LimeLog.info("PocketPC: mobile data, stream limited to " + bitrate + " kbps, " + fps + " FPS");
+                prefConfig.bitrate = bitrate;
+                prefConfig.fps = fps;
+                Toast.makeText(this, getString(R.string.pocketpc_stream_saver_toast, bitrate / 1000.0, fps), Toast.LENGTH_LONG).show();
+            }
+        }
+
+        // PocketPC: the Orientation button's choice for this game or app (or the desktop); Auto is Moonlight's own.
+        orientationMode = StreamSafety.startOrientation(this, getIntent().getStringExtra(EXTRA_PC_UUID),
+                getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID),
+                getIntent().getStringExtra(EXTRA_APP_NAME));
 
         // Enter landscape unless we're on a square screen
         setPreferredOrientationForCurrentDisplay();
@@ -339,34 +414,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         GlPreferences glPrefs = GlPreferences.readPreferences(this);
         MediaCodecHelper.initialize(this, glPrefs.glRenderer);
 
-        // Check if the user has enabled HDR
-        boolean willStreamHdr = false;
-        if (prefConfig.enableHdr) {
-            // Start our HDR checklist
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                Display display = getWindowManager().getDefaultDisplay();
-                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
+        // PocketPC: HDR setting Auto (default) / On / Off against this phone's screen; the decoder is checked below.
+        boolean screenHdr10 = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Display display = getWindowManager().getDefaultDisplay();
+            Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
 
-                // We must now ensure our display is compatible with HDR10
-                if (hdrCaps != null) {
-                    // getHdrCapabilities() returns null on Lenovo Lenovo Mirage Solo (vega), Android 8.0
-                    for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                        if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                            willStreamHdr = true;
-                            break;
-                        }
+            // We must now ensure our display is compatible with HDR10
+            if (hdrCaps != null) {
+                // getHdrCapabilities() returns null on Lenovo Lenovo Mirage Solo (vega), Android 8.0
+                for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
+                    if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
+                        screenHdr10 = true;
+                        break;
                     }
                 }
-
-                if (!willStreamHdr) {
-                    // Nope, no HDR for us :(
-                    Toast.makeText(this, "Display does not support HDR10", Toast.LENGTH_LONG).show();
-                }
-            }
-            else {
-                Toast.makeText(this, "HDR requires Android 7.0 or later", Toast.LENGTH_LONG).show();
             }
         }
+        boolean willStreamHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && StreamColor.wantsTenBitDecoder(prefConfig.hdrMode, screenHdr10);
 
         // Check if the user has enabled performance stats overlay
         if (prefConfig.enablePerfOverlay) {
@@ -394,9 +460,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 this);
 
         // Don't stream HDR if the decoder can't support it
-        if (willStreamHdr && !decoderRenderer.isHevcMain10Hdr10Supported() && !decoderRenderer.isAv1Main10Supported()) {
-            willStreamHdr = false;
-            Toast.makeText(this, "Decoder does not support HDR10 profile", Toast.LENGTH_LONG).show();
+        boolean decoderMain10 = decoderRenderer.isHevcMain10Hdr10Supported() || decoderRenderer.isAv1Main10Supported();
+        hdrRequest = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? StreamColor.request(prefConfig.hdrMode, screenHdr10, decoderMain10)
+                : (StreamColor.OFF.equals(prefConfig.hdrMode) ? StreamColor.Reason.OFF_CHOSEN : StreamColor.Reason.PHONE_SCREEN);
+        willStreamHdr = hdrRequest == StreamColor.Reason.HDR;
+        LimeLog.info("PocketPC: HDR setting " + prefConfig.hdrMode + ", screen HDR10 " + screenHdr10
+                + ", 10-bit decoder " + decoderMain10 + ": " + hdrRequest);
+        if (StreamColor.ON.equals(prefConfig.hdrMode) && !willStreamHdr) {
+            // Asked for HDR on purpose: say why it isn't (Auto says it in the stream's mode line instead).
+            Toast.makeText(this, getString(R.string.pocketpc_hdr_not_possible, hdrReasonText(hdrRequest)), Toast.LENGTH_LONG).show();
         }
 
         // Display a message to the user if HEVC was forced on but we still didn't find a decoder
@@ -492,26 +565,160 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
 
-        // Initialize touch contexts
-        for (int i = 0; i < touchContextMap.length; i++) {
-            if (!prefConfig.touchscreenTrackpad) {
-                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
-            }
-            else {
-                touchContextMap[i] = new RelativeTouchContext(conn, i,
-                        REFERENCE_HORIZ_RES, REFERENCE_VERT_RES,
-                        streamView, prefConfig);
-            }
-        }
-
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
-            virtualController = new VirtualController(controllerHandler,
-                    (FrameLayout)streamView.getParent(),
-                    this);
-            virtualController.refreshLayout();
-            virtualController.show();
+            createGamepadController();
         }
+
+        // PocketPC: always-visible exit button and everything that keeps the stream from holding the PC's input
+        streamSafety = new StreamSafety(this, new StreamSafety.Host() {
+            @Override
+            public void disconnect() {
+                finish();
+            }
+
+            @Override
+            public boolean isGamepadShown() {
+                return virtualController != null;
+            }
+
+            @Override
+            public void showGamepad() {
+                if (virtualController == null) {
+                    // Gamepad 1 joins the stream with the next controller packet (the mask includes it now).
+                    prefConfig.onscreenController = true;
+                    createGamepadController();
+                }
+            }
+
+            @Override
+            public void hideGamepad() {
+                if (virtualController != null) {
+                    virtualController.hide();
+                    virtualController.removeElements();
+                    virtualController = null;
+                    // Centre the on-screen controller's sticks and release its buttons for good, so nothing of it
+                    // stays mixed into controller 0.
+                    controllerHandler.reportOscState(0, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
+                    prefConfig.onscreenController = false;
+                }
+            }
+
+            @Override
+            public boolean isEditingGamepad() {
+                return virtualController != null &&
+                        virtualController.getControllerMode() != VirtualController.ControllerMode.Active;
+            }
+
+            @Override
+            public void editGamepad() {
+                if (virtualController != null) {
+                    virtualController.startConfiguration();
+                }
+            }
+
+            @Override
+            public void finishEditingGamepad() {
+                if (virtualController != null) {
+                    virtualController.exitConfigurationMode();
+                }
+            }
+
+            @Override
+            public void setGamepadOpacity(int percent) {
+                prefConfig.oscOpacity = percent;
+                if (virtualController != null) {
+                    virtualController.setOpacity(percent);
+                }
+            }
+
+            @Override
+            public void cancelStreamTouches() {
+                // Lets go of a held drag at once, sends a waiting click's button-up, forgets every finger.
+                if (streamTouch != null) {
+                    streamTouch.reset();
+                }
+                touchTimer.removeCallbacks(touchTick);
+                panPointerId = -1;
+            }
+
+            @Override
+            public void setOrientationMode(StreamOrientation.Mode mode) {
+                orientationMode = mode;
+                setPreferredOrientationForCurrentDisplay();
+            }
+
+            @Override
+            public void setZoom(StreamFit.Zoom zoom) {
+                streamFit.setZoom(zoom);
+                applyStreamLayout();
+            }
+
+            @Override
+            public StreamFit.Zoom zoom() {
+                return streamFit.zoom();
+            }
+
+            @Override
+            public boolean canPan() {
+                return fitLayoutActive && streamFit.canPan();
+            }
+
+            @Override
+            public void centrePicture() {
+                streamFit.centre();
+                applyStreamLayout();
+            }
+
+            @Override
+            public void onToolbarChanged() {
+                applyStreamLayout();
+            }
+
+            @Override
+            public void toggleKeyboard() {
+                keyboardOpenedForPc = false; // the person's own choice: never closed for them
+                Game.this.toggleKeyboard();
+            }
+
+            @Override
+            public void openKeyboard() {
+                keyboardOpenedForPc = false; // a chat button: the person's own choice
+                showPhoneKeyboard();
+            }
+
+            @Override
+            public void onPcTextFocus(boolean editable) {
+                // A text box on the PC got (or lost) the focus: open the phone's keyboard for it, and close it again
+                // only if it was opened that way.
+                if (!StreamSafety.isAutoKeyboard(Game.this)) {
+                    return;
+                }
+                if (editable) {
+                    if (!isPhoneKeyboardShown()) {
+                        showPhoneKeyboard();
+                        keyboardOpenedForPc = true;
+                    }
+                } else if (keyboardOpenedForPc) {
+                    keyboardOpenedForPc = false;
+                    hidePhoneKeyboard();
+                }
+            }
+        }, conn, getIntent().getStringExtra(EXTRA_PC_UUID), host, overlayDecision, controlsAppKey);
+        streamSafety.initOrientation(getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID),
+                getIntent().getStringExtra(EXTRA_APP_NAME), orientationMode);
+        streamSafety.attach((FrameLayout) streamView.getParent());
+
+        // PocketPC: touches on the picture, with the Right-click button's state.
+        streamTouch = new StreamTouch(new StreamTouchOutput(), streamSafety.clickMode(), prefConfig.touchscreenTrackpad);
+
+        // PocketPC: the picture is sized again whenever the screen's shape changes (turning, split screen).
+        ((View) streamView.getParent()).addOnLayoutChangeListener(
+                (v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                        v.post(this::applyStreamLayout);
+                    }
+                });
 
         if (prefConfig.usbDriver) {
             // Start the USB driver
@@ -535,7 +742,31 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         streamView.getHolder().addCallback(this);
     }
 
+    /** PocketPC: Moonlight's Xbox-style on-screen controller (the Gamepad layout of the game controls). */
+    private void createGamepadController() {
+        virtualController = new VirtualController(controllerHandler,
+                (FrameLayout)streamView.getParent(),
+                this);
+        virtualController.refreshLayout();
+        virtualController.show();
+        virtualController.setOnModeChangedListener(new VirtualController.OnModeChangedListener() {
+            @Override
+            public void onModeChanged(VirtualController.ControllerMode mode) {
+                if (streamSafety != null) {
+                    streamSafety.onEditingLayout(mode != VirtualController.ControllerMode.Active);
+                }
+            }
+        });
+    }
+
     private void setPreferredOrientationForCurrentDisplay() {
+        // PocketPC: Landscape and Portrait from the Orientation button are fixed: neither the phone's sensor nor the
+        // logic below turns the screen then. Auto is Moonlight's own choice, as before.
+        setRequestedOrientation(orientationMode.request(moonlightOrientation()));
+    }
+
+    /** Moonlight's own choice of orientation for this display (the Orientation button's Auto). */
+    private int moonlightOrientation() {
         Display display = getWindowManager().getDefaultDisplay();
 
         // For semi-square displays, we use more complex logic to determine which orientation to use (if any)
@@ -558,19 +789,171 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             if (desiredOrientation == Configuration.ORIENTATION_LANDSCAPE) {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+                return ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
             }
             else if (desiredOrientation == Configuration.ORIENTATION_PORTRAIT) {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
+                return ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
             }
             else {
                 // If we don't have a reason to lock to portrait or landscape, allow any orientation
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                return ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
             }
         }
         else {
             // For regular displays, we always request landscape
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+            return ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+        }
+    }
+
+    /**
+     * PocketPC: sizes the picture. Landscape at Fit keeps Moonlight's own sizing (and its "stretch" setting). Portrait
+     * and the zooms use {@link StreamFit}: the whole picture without stretching (black bars), at the top just below the
+     * quick buttons in portrait; or bigger than the screen when zoomed, and then it can be panned. Touches map through
+     * the picture's position and size, so a tap lands on the point under the finger either way.
+     */
+    private void applyStreamLayout() {
+        if (streamView == null || prefConfig == null) {
+            return;
+        }
+        View parent = (View) streamView.getParent();
+        int width = parent.getWidth();
+        int height = parent.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        boolean tall = height > width;
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) streamView.getLayoutParams();
+        if (!tall && streamFit.zoom() == StreamFit.Zoom.FIT) {
+            if (fitLayoutActive) {
+                fitLayoutActive = false;
+                params.width = FrameLayout.LayoutParams.MATCH_PARENT;
+                params.height = FrameLayout.LayoutParams.MATCH_PARENT;
+                params.gravity = Gravity.CENTER;
+                params.setMargins(0, 0, 0, 0);
+                streamView.setLayoutParams(params);
+                if (streamSafety != null) {
+                    streamSafety.onPictureMoved();
+                }
+            }
+            return;
+        }
+        int inset = streamSafety != null ? streamSafety.toolbarBottom() : 0;
+        StreamFit.Placement placed = streamFit.place(width, height, (double) prefConfig.width / prefConfig.height, inset);
+        if (fitLayoutActive && params.width == placed.width && params.height == placed.height
+                && params.leftMargin == placed.x && params.topMargin == placed.y) {
+            return;
+        }
+        fitLayoutActive = true;
+        params.width = placed.width;
+        params.height = placed.height;
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.setMargins(placed.x, placed.y, 0, 0);
+        streamView.setLayoutParams(params);
+        if (streamSafety != null) {
+            streamSafety.onPictureMoved();
+        }
+    }
+
+    /** PocketPC: what the touches on the picture do on the PC. */
+    private final class StreamTouchOutput implements StreamTouch.Output {
+        @Override
+        public void moveTo(int x, int y, int width, int height) {
+            conn.sendMousePosition((short) x, (short) y, (short) width, (short) height);
+        }
+
+        @Override
+        public void move(int dx, int dy) {
+            if (prefConfig.absoluteMouseMode) {
+                conn.sendMouseMoveAsMousePosition((short) dx, (short) dy,
+                        (short) streamView.getWidth(), (short) streamView.getHeight());
+            }
+            else {
+                conn.sendMouseMove((short) dx, (short) dy);
+            }
+        }
+
+        @Override
+        public void button(ClickMode.Button button, boolean down) {
+            byte id;
+            switch (button) {
+                case RIGHT:
+                    id = MouseButtonPacket.BUTTON_RIGHT;
+                    break;
+                case MIDDLE:
+                    id = MouseButtonPacket.BUTTON_MIDDLE;
+                    break;
+                default:
+                    id = MouseButtonPacket.BUTTON_LEFT;
+                    break;
+            }
+            if (down) {
+                conn.sendMouseButtonDown(id);
+            }
+            else {
+                conn.sendMouseButtonUp(id);
+            }
+        }
+
+        @Override
+        public void scroll(int amount) {
+            conn.sendMouseHighResScroll((short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, amount)));
+        }
+
+        @Override
+        public void feedback() {
+            streamView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+    }
+
+    /** PocketPC: wakes the touch engine when its next timer is due (a click's button-up, a long press). */
+    private void scheduleTouchTick() {
+        touchTimer.removeCallbacks(touchTick);
+        if (streamTouch == null) {
+            return;
+        }
+        long next = streamTouch.nextDeadline();
+        if (next >= 0) {
+            touchTimer.postAtTime(touchTick, Math.max(next, SystemClock.uptimeMillis()));
+        }
+    }
+
+    /** PocketPC: pan mode: one finger moves the zoomed picture; nothing reaches the PC. */
+    private void handlePanTouch(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                panPointerId = event.getPointerId(0);
+                panLastX = event.getX(0);
+                panLastY = event.getY(0);
+                break;
+            case MotionEvent.ACTION_MOVE: {
+                int index = event.findPointerIndex(panPointerId);
+                if (index < 0) {
+                    break;
+                }
+                float x = event.getX(index);
+                float y = event.getY(index);
+                if (streamFit.panBy(x - panLastX, y - panLastY)) {
+                    applyStreamLayout();
+                }
+                panLastX = x;
+                panLastY = y;
+                break;
+            }
+            case MotionEvent.ACTION_POINTER_UP:
+                if (event.getPointerId(event.getActionIndex()) == panPointerId) {
+                    // Another finger goes on moving it, from where it is.
+                    int other = event.getActionIndex() == 0 ? 1 : 0;
+                    panPointerId = event.getPointerId(other);
+                    panLastX = event.getX(other);
+                    panLastY = event.getY(other);
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                panPointerId = -1;
+                break;
+            default:
+                break;
         }
     }
 
@@ -580,6 +963,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Set requested orientation for possible new screen size
         setPreferredOrientationForCurrentDisplay();
+
+        // PocketPC: a finger can't lift on a picture that moved away under it: let go of what touches held.
+        if (streamTouch != null && streamTouch.isTouching()) {
+            streamTouch.reset();
+        }
 
         if (virtualController != null) {
             // Refresh layout of OSC for possible new screen size
@@ -593,6 +981,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (virtualController != null) {
                     virtualController.hide();
+                }
+                if (streamSafety != null) {
+                    streamSafety.onPictureInPicture(true);
                 }
 
                 performanceOverlayView.setVisibility(View.GONE);
@@ -611,6 +1002,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (virtualController != null) {
                     virtualController.show();
+                }
+                if (streamSafety != null) {
+                    streamSafety.onPictureInPicture(false);
                 }
 
                 if (prefConfig.enablePerfOverlay) {
@@ -741,6 +1135,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+
+        // PocketPC: input only reaches the PC while the stream has the person's attention; losing focus (another
+        // app, the notification shade, a dialog, the screen going off) lets go of everything held.
+        if (streamSafety != null) {
+            streamSafety.onForeground(hasFocus);
+        }
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
@@ -1062,6 +1462,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        // PocketPC: let go of everything held on the PC as soon as the stream leaves the screen, and the Right-click
+        // button goes back to left click.
+        if (streamSafety != null) {
+            streamSafety.onForeground(false);
+            streamSafety.onBackground();
+        }
+
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -1487,21 +1894,39 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return true;
     }
 
-    private TouchContext getTouchContext(int actionIndex)
-    {
-        if (actionIndex < touchContextMap.length) {
-            return touchContextMap[actionIndex];
-        }
-        else {
-            return null;
-        }
-    }
-
     @Override
     public void toggleKeyboard() {
         LimeLog.info("Toggling keyboard overlay");
         InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         inputManager.toggleSoftInput(0, 0);
+        keyboardShownGuess = !keyboardShownGuess;
+    }
+
+    /** PocketPC: whether the phone's keyboard is open (exact on Android 11+, our own guess before). */
+    private boolean isPhoneKeyboardShown() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.view.WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+            if (insets != null) {
+                return insets.isVisible(android.view.WindowInsets.Type.ime());
+            }
+        }
+        return keyboardShownGuess;
+    }
+
+    /** PocketPC: opens the phone's keyboard if it isn't open (typing goes to the PC). */
+    private void showPhoneKeyboard() {
+        if (!isPhoneKeyboardShown()) {
+            toggleKeyboard();
+        }
+    }
+
+    /** PocketPC: closes the phone's keyboard if it's open. */
+    private void hidePhoneKeyboard() {
+        if (isPhoneKeyboardShown()) {
+            InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            inputManager.hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
+            keyboardShownGuess = false;
+        }
     }
 
     private byte getLiTouchTypeFromEvent(MotionEvent event) {
@@ -1782,7 +2207,47 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // Returns true if the event was consumed
     // NB: View is only present if called from a view callback
+    // PocketPC: every input event the stream screen receives counts as the person using the phone (idle release).
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity();
+            // Fingers resting on the glass (holding the on-screen stick still) are someone using the phone.
+            int action = event.getActionMasked();
+            int fingers;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                fingers = 0;
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                fingers = event.getPointerCount() - 1;
+            } else {
+                fingers = event.getPointerCount();
+            }
+            streamSafety.setFingersOnScreen(fingers);
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity();
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity();
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     private boolean handleMotionEvent(View view, MotionEvent event) {
+        if (streamSafety != null) {
+            streamSafety.noteUserActivity(); // also captured-pointer events, which skip the dispatch methods above
+        }
+
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!grabbedInput) {
             return false;
@@ -2000,8 +2465,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     return true;
                 }
 
-                // If this is the parent view, we'll offset our coordinates to appear as if they
-                // are relative to the StreamView like our StreamView touch events are.
+                if (streamTouch == null) {
+                    return true;
+                }
+
+                // PocketPC: pan mode (the picture is zoomed): one finger moves the picture; nothing reaches the PC.
+                if (streamSafety != null && streamSafety.isPanMode() && fitLayoutActive) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN && streamTouch.isTouching()) {
+                        streamTouch.reset();
+                    }
+                    handlePanTouch(event);
+                    return true;
+                }
+
+                // Direct mode works on the picture: coordinates from its top-left corner, and its size as shown
+                // (bigger than the screen when zoomed). The trackpad only uses movement.
                 float xOffset, yOffset;
                 if (view != streamView && !prefConfig.touchscreenTrackpad) {
                     xOffset = -streamView.getX();
@@ -2011,117 +2489,68 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     xOffset = 0.f;
                     yOffset = 0.f;
                 }
+                streamTouch.setViewSize(streamView.getWidth(), streamView.getHeight());
 
                 int actionIndex = event.getActionIndex();
-
+                int pointerId = event.getPointerId(actionIndex);
                 int eventX = (int)(event.getX(actionIndex) + xOffset);
                 int eventY = (int)(event.getY(actionIndex) + yOffset);
-
-                // Special handling for 3 finger gesture
-                if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN &&
-                        event.getPointerCount() == 3) {
-                    // Three fingers down
-                    threeFingerDownTime = event.getEventTime();
-
-                    // Cancel the first and second touches to avoid
-                    // erroneous events
-                    for (TouchContext aTouchContext : touchContextMap) {
-                        aTouchContext.cancelTouch();
-                    }
-
-                    return true;
-                }
-
-                // TODO: Re-enable native touch when have a better solution for handling
-                // cancelled touches from Android gestures and 3 finger taps to activate
-                // the software keyboard.
-                /*if (!prefConfig.touchscreenTrackpad && trySendTouchEvent(view, event)) {
-                    // If this host supports touch events and absolute touch is enabled,
-                    // send it directly as a touch event.
-                    return true;
-                }*/
-
-                TouchContext context = getTouchContext(actionIndex);
-                if (context == null) {
-                    return false;
-                }
+                long eventTime = event.getEventTime();
 
                 switch (event.getActionMasked())
                 {
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_DOWN:
-                    for (TouchContext touchContext : touchContextMap) {
-                        touchContext.setPointerCount(event.getPointerCount());
+                    if (event.getPointerCount() == 3) {
+                        // Three fingers: the keyboard gesture (the touch engine clicks nothing for it).
+                        threeFingerDownTime = eventTime;
                     }
-                    context.touchDownEvent(eventX, eventY, event.getEventTime(), true);
+                    streamTouch.down(eventTime, pointerId, eventX, eventY);
                     break;
                 case MotionEvent.ACTION_POINTER_UP:
                 case MotionEvent.ACTION_UP:
                     if (event.getPointerCount() == 1 &&
                             (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0)) {
                         // All fingers up
-                        if (event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
+                        if (eventTime - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
                             // This is a 3 finger tap to bring up the keyboard
+                            streamTouch.up(eventTime, pointerId, eventX, eventY);
                             toggleKeyboard();
+                            scheduleTouchTick();
                             return true;
                         }
                     }
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
-                        context.cancelTouch();
+                        // Android took this finger back (a palm, a system gesture): it clicks nothing.
+                        streamTouch.cancel();
                     }
                     else {
-                        context.touchUpEvent(eventX, eventY, event.getEventTime());
-                    }
-
-                    for (TouchContext touchContext : touchContextMap) {
-                        touchContext.setPointerCount(event.getPointerCount() - 1);
-                    }
-                    if (actionIndex == 0 && event.getPointerCount() > 1 && !context.isCancelled()) {
-                        // The original secondary touch now becomes primary
-                        context.touchDownEvent(
-                                (int)(event.getX(1) + xOffset),
-                                (int)(event.getY(1) + yOffset),
-                                event.getEventTime(), false);
+                        streamTouch.up(eventTime, pointerId, eventX, eventY);
                     }
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    // ACTION_MOVE is special because it always has actionIndex == 0
-                    // We'll call the move handlers for all indexes manually
-
-                    // First process the historical events
+                    // ACTION_MOVE carries every finger, with the in-between positions since the last one
                     for (int i = 0; i < event.getHistorySize(); i++) {
-                        for (TouchContext aTouchContextMap : touchContextMap) {
-                            if (aTouchContextMap.getActionIndex() < event.getPointerCount())
-                            {
-                                aTouchContextMap.touchMoveEvent(
-                                        (int)(event.getHistoricalX(aTouchContextMap.getActionIndex(), i) + xOffset),
-                                        (int)(event.getHistoricalY(aTouchContextMap.getActionIndex(), i) + yOffset),
-                                        event.getHistoricalEventTime(i));
-                            }
+                        for (int p = 0; p < event.getPointerCount(); p++) {
+                            streamTouch.move(event.getHistoricalEventTime(i), event.getPointerId(p),
+                                    (int)(event.getHistoricalX(p, i) + xOffset),
+                                    (int)(event.getHistoricalY(p, i) + yOffset));
                         }
                     }
-
-                    // Now process the current values
-                    for (TouchContext aTouchContextMap : touchContextMap) {
-                        if (aTouchContextMap.getActionIndex() < event.getPointerCount())
-                        {
-                            aTouchContextMap.touchMoveEvent(
-                                    (int)(event.getX(aTouchContextMap.getActionIndex()) + xOffset),
-                                    (int)(event.getY(aTouchContextMap.getActionIndex()) + yOffset),
-                                    event.getEventTime());
-                        }
+                    for (int p = 0; p < event.getPointerCount(); p++) {
+                        streamTouch.move(eventTime, event.getPointerId(p),
+                                (int)(event.getX(p) + xOffset),
+                                (int)(event.getY(p) + yOffset));
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
-                    for (TouchContext aTouchContext : touchContextMap) {
-                        aTouchContext.cancelTouch();
-                        aTouchContext.setPointerCount(0);
-                    }
+                    streamTouch.cancel();
                     break;
                 default:
                     return false;
                 }
+                scheduleTouchTick();
             }
 
             // Handled a known source
@@ -2226,6 +2655,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        // PocketPC: a normal end (no "didn't end normally" next time); held input is released before the
+        // connection goes away.
+        if (streamSafety != null) {
+            streamSafety.onStreamEnded();
+        }
+
         if (connecting || connected) {
             connecting = connected = false;
             updatePipAutoEnter();
@@ -2290,6 +2725,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
+        // PocketPC: the stream dropped; the PC (Sunshine) releases what the phone held when its session ends.
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (streamSafety != null) {
+                    streamSafety.onStreamEnded();
+                }
+            }
+        });
+
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
@@ -2415,6 +2860,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connecting = false;
                 updatePipAutoEnter();
 
+                // PocketPC: what the stream is (HDR10 or SDR, codec, bit depth), then the clean-SDR choice for the
+                // link before it starts: watchdog, link to PocketPC on the PC, "keep the on-screen controller?"
+                updateStreamColor(true);
+                if (streamSafety != null) {
+                    streamSafety.onStreamStarted();
+                }
+
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone
                 // when the spinner gets displayed. On Android Q, even now
@@ -2490,6 +2942,68 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
+        runOnUiThread(() -> {
+            pcHdr = enabled;
+            if (connected) {
+                updateStreamColor(false);
+            }
+        });
+    }
+
+    /**
+     * PocketPC: works out what the stream really is from the HDR request, the video the PC sends (8 or 10-bit) and the
+     * PC's HDR switch; shows it (a short note at the start, then the performance overlay and the exit menu) and tells
+     * the PC link whether to keep Windows HDR off for an SDR stream (clean SDR).
+     */
+    private void updateStreamColor(boolean atStart) {
+        int videoFormat = decoderRenderer.getActiveVideoFormat();
+        boolean tenBit = (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
+        String codec = null;
+        if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
+            codec = "H.264";
+        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
+            codec = "HEVC";
+        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0) {
+            codec = "AV1";
+        }
+        StreamColor.Reason result = StreamColor.result(hdrRequest, tenBit, pcHdr);
+        String line = StreamColor.modeLine(result, codec, tenBit);
+        boolean changed = result != hdrResult || !line.equals(streamModeLine);
+        hdrResult = result;
+        streamModeLine = line;
+        String why = result == StreamColor.Reason.HDR ? null : hdrReasonText(result);
+        if (streamSafety != null) {
+            streamSafety.setStreamMode(line, why);
+            streamSafety.setCleanSdr(StreamColor.cleanSdr(result, prefConfig.cleanSdr));
+        }
+        if (changed) {
+            LimeLog.info("PocketPC: stream is " + line + (why != null ? " (" + why + ")" : ""));
+            if (lastPerfText != null) {
+                performanceOverlayView.setText(lastPerfText + "\n" + line);
+            }
+            if (atStart || result == StreamColor.Reason.HDR) {
+                Toast.makeText(this, why == null ? line : line + "\n" + why, Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /** Why the stream is SDR, as the user reads it. */
+    private String hdrReasonText(StreamColor.Reason reason) {
+        switch (reason) {
+            case OFF_CHOSEN:
+                return getString(R.string.pocketpc_hdr_why_off);
+            case PHONE_SCREEN:
+                return getString(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? R.string.pocketpc_hdr_why_phone_screen : R.string.pocketpc_hdr_why_old_android);
+            case PHONE_DECODER:
+                return getString(R.string.pocketpc_hdr_why_phone_decoder);
+            case PC_ENCODER:
+                return getString(R.string.pocketpc_hdr_why_pc_encoder);
+            case PC_DESKTOP_SDR:
+                return getString(R.string.pocketpc_hdr_why_pc_desktop);
+            default:
+                return "";
+        }
     }
 
     @Override
@@ -2665,7 +3179,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                performanceOverlayView.setText(text);
+                // PocketPC: the stream's mode (HDR10 or SDR, codec, bit depth) under Moonlight's numbers
+                lastPerfText = text;
+                performanceOverlayView.setText(streamModeLine == null ? text : text + "\n" + streamModeLine);
             }
         });
     }

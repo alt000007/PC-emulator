@@ -24,6 +24,9 @@ public sealed class SimulatedSunshine : ISunshineApi
 
     public bool SupportsClientUpdate { get; set; } = true;
 
+    /// <summary>What <see cref="GetVersionAsync"/> answers (null: the version can't be read).</summary>
+    public string? Version { get; set; } = SunshineVersionPolicy.MinimumText;
+
     public int CloseRunningAppCalls { get; private set; }
 
     public List<string> SubmittedPins { get; } = [];
@@ -38,6 +41,18 @@ public sealed class SimulatedSunshine : ISunshineApi
             }
         }
     }
+
+    /// <summary>A client Sunshine already trusts (tests).</summary>
+    public void AddClient(SunshineClient client)
+    {
+        lock (_lock)
+        {
+            _clients.Add(client);
+        }
+    }
+
+    /// <summary>Every enable/disable asked for, in order: "uuid:on" or "uuid:off" (tests).</summary>
+    public List<string> EnableCalls { get; } = [];
 
     public void AddPendingRequest(string address)
     {
@@ -103,6 +118,7 @@ public sealed class SimulatedSunshine : ISunshineApi
 
         lock (_lock)
         {
+            EnableCalls.Add(uuid + (enabled ? ":on" : ":off"));
             var index = _clients.FindIndex(c => c.Uuid == uuid);
             if (index < 0)
             {
@@ -133,4 +149,7 @@ public sealed class SimulatedSunshine : ISunshineApi
         Access = SunshineAccess.Ok;
         return Task.FromResult(true);
     }
+
+    public Task<string?> GetVersionAsync(CancellationToken ct = default) =>
+        Task.FromResult(Access == SunshineAccess.Ok ? Version : null);
 }

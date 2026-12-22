@@ -8,6 +8,7 @@ import android.preference.PreferenceManager;
 import android.view.Display;
 
 import com.limelight.nvstream.jni.MoonBridge;
+import com.pocketpc.core.StreamColor;
 
 public class PreferenceConfiguration {
     public enum FormatOption {
@@ -46,6 +47,7 @@ public class PreferenceConfiguration {
     private static final String ONLY_L3_R3_PREF_STRING = "checkbox_only_show_L3R3";
     private static final String SHOW_GUIDE_BUTTON_PREF_STRING = "checkbox_show_guide_button";
     private static final String LEGACY_DISABLE_FRAME_DROP_PREF_STRING = "checkbox_disable_frame_drop";
+    /** Moonlight's old HDR checkbox: replaced by the HDR Auto/On/Off setting ({@link StreamColor#PREF_MODE}). */
     private static final String ENABLE_HDR_PREF_STRING = "checkbox_enable_hdr";
     private static final String ENABLE_PIP_PREF_STRING = "checkbox_enable_pip";
     private static final String ENABLE_PERF_OVERLAY_STRING = "checkbox_enable_perf_overlay";
@@ -85,7 +87,7 @@ public class PreferenceConfiguration {
     private static final boolean ONSCREEN_CONTROLLER_DEFAULT = false;
     private static final boolean ONLY_L3_R3_DEFAULT = false;
     private static final boolean SHOW_GUIDE_BUTTON_DEFAULT = true;
-    private static final boolean DEFAULT_ENABLE_HDR = false;
+    private static final boolean DEFAULT_CLEAN_SDR = true;
     private static final boolean DEFAULT_ENABLE_PIP = false;
     private static final boolean DEFAULT_ENABLE_PERF_OVERLAY = false;
     private static final boolean DEFAULT_BIND_ALL_USB = false;
@@ -133,7 +135,10 @@ public class PreferenceConfiguration {
     public boolean onscreenController;
     public boolean onlyL3R3;
     public boolean showGuideButton;
-    public boolean enableHdr;
+    /** HDR stream setting: {@link StreamColor#AUTO} (default), {@link StreamColor#ON} or {@link StreamColor#OFF}. */
+    public String hdrMode;
+    /** While the stream is SDR, PocketPC switches Windows HDR off on the PC (no washed-out picture). */
+    public boolean cleanSdr;
     public boolean enablePip;
     public boolean enablePerfOverlay;
     public boolean enableLatencyToast;
@@ -425,6 +430,8 @@ public class PreferenceConfiguration {
                 .remove(FPS_PREF_STRING)
                 .remove(VIDEO_FORMAT_PREF_STRING)
                 .remove(ENABLE_HDR_PREF_STRING)
+                .remove(StreamColor.PREF_MODE)
+                .remove(StreamColor.PREF_CLEAN_SDR)
                 .remove(UNLOCK_FPS_STRING)
                 .remove(FULL_RANGE_PREF_STRING)
                 .apply();
@@ -581,7 +588,13 @@ public class PreferenceConfiguration {
         config.onscreenController = prefs.getBoolean(ONSCREEN_CONTROLLER_PREF_STRING, ONSCREEN_CONTROLLER_DEFAULT);
         config.onlyL3R3 = prefs.getBoolean(ONLY_L3_R3_PREF_STRING, ONLY_L3_R3_DEFAULT);
         config.showGuideButton = prefs.getBoolean(SHOW_GUIDE_BUTTON_PREF_STRING, SHOW_GUIDE_BUTTON_DEFAULT);
-        config.enableHdr = prefs.getBoolean(ENABLE_HDR_PREF_STRING, DEFAULT_ENABLE_HDR) && !isShieldAtvFirmwareWithBrokenHdr();
+        if (prefs.contains(ENABLE_HDR_PREF_STRING)) {
+            // The old checkbox also needed an HDR10 screen, which is what Auto does: everyone starts on Auto.
+            prefs.edit().remove(ENABLE_HDR_PREF_STRING).apply();
+        }
+        config.hdrMode = isShieldAtvFirmwareWithBrokenHdr() ? StreamColor.OFF
+                : StreamColor.normalize(prefs.getString(StreamColor.PREF_MODE, StreamColor.AUTO));
+        config.cleanSdr = prefs.getBoolean(StreamColor.PREF_CLEAN_SDR, DEFAULT_CLEAN_SDR);
         config.enablePip = prefs.getBoolean(ENABLE_PIP_PREF_STRING, DEFAULT_ENABLE_PIP);
         config.enablePerfOverlay = prefs.getBoolean(ENABLE_PERF_OVERLAY_STRING, DEFAULT_ENABLE_PERF_OVERLAY);
         config.bindAllUsb = prefs.getBoolean(BIND_ALL_USB_STRING, DEFAULT_BIND_ALL_USB);

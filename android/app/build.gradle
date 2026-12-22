@@ -3,6 +3,18 @@ apply plugin: 'com.android.application'
 // PocketPC phone app. Based on Moonlight for Android v12.2 (GPL-3.0); see ../UPSTREAM.md
 // for what was changed. New PocketPC code lives in src/main/java/com/pocketpc/app.
 
+// The release signing key comes only from the environment (the protected "release" environment's secrets, decoded to a
+// temporary file by the android-release job in .github/workflows/ci.yml). It is never committed, and a release build without it fails (checkReleaseSigning) instead
+// of falling back to the public debug key. Only the variable NAMES ever appear in output, never their values.
+def releaseSigningEnv = [
+        'POCKETPC_RELEASE_KEYSTORE',
+        'POCKETPC_RELEASE_STORE_PASSWORD',
+        'POCKETPC_RELEASE_KEY_ALIAS',
+        'POCKETPC_RELEASE_KEY_PASSWORD',
+].collectEntries { name -> [(name): providers.environmentVariable(name).orNull] }
+def releaseSigningMissing = releaseSigningEnv.findAll { !it.value }.keySet().toList()
+def sharedKeystore = file('debug-shared.keystore')
+
 android {
     ndkVersion "29.0.14206865"
 
@@ -23,13 +35,26 @@ android {
     }
 
     signingConfigs {
-        // A shared, committed key so every CI build can be installed over the previous one.
-        // It is NOT a secret and must not be used for store releases.
+        // A shared, committed key so every debug CI build can be installed over the previous one.
+        // Its password is public: it signs DEBUG builds only, never a release.
         shared {
-            storeFile file('debug-shared.keystore')
+            storeFile sharedKeystore
             storePassword 'android'
             keyAlias 'pocketpc-debug'
             keyPassword 'android'
+        }
+
+        // The private release key (see README, "Release signing key"). Only defined when every variable is set.
+        if (releaseSigningMissing.isEmpty()) {
+            release {
+                storeFile file(releaseSigningEnv['POCKETPC_RELEASE_KEYSTORE'])
+                storePassword releaseSigningEnv['POCKETPC_RELEASE_STORE_PASSWORD']
+                keyAlias releaseSigningEnv['POCKETPC_RELEASE_KEY_ALIAS']
+                keyPassword releaseSigningEnv['POCKETPC_RELEASE_KEY_PASSWORD']
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
         }
     }
 
@@ -106,7 +131,11 @@ android {
         release {
             // Upstream Moonlight asks forks to use their own application ID, which we do
             // (com.pocketpc.app), so no ".unofficial" suffix is needed here.
-            signingConfig signingConfigs.shared
+            // Never the shared debug key: without the private key there is no signing config, and
+            // checkReleaseSigning below stops the build before anything is packaged.
+            signingConfig releaseSigningMissing.isEmpty() ? signingConfigs.release : null
+            debuggable false
+            jniDebuggable false
             resValue "string", "app_label", "PocketPC"
             resValue "string", "app_label_root", "PocketPC (Root)"
 
@@ -129,6 +158,37 @@ android {
     }
 }
 
+// Fails every release build that has no private key, or that was pointed at the public debug key. Runs before the
+// variant's first task (pre<Variant>Build), so nothing unsigned or wrongly signed is ever packaged.
+def checkReleaseSigning = tasks.register('checkReleaseSigning') {
+    group = 'verification'
+    description = 'Fails unless the private release signing key is configured (never the shared debug key).'
+    def missing = releaseSigningMissing
+    def keystorePath = releaseSigningEnv['POCKETPC_RELEASE_KEYSTORE']
+    def sharedPath = sharedKeystore.canonicalPath
+    doLast {
+        if (!missing.isEmpty()) {
+            throw new GradleException(
+                    "Release builds need the private signing key, but these environment variables are not set: " +
+                            missing.join(', ') + ". In CI they come from the \"release\" environment's secrets " +
+                            "(README, \"Release signing key\"). For a test build, use assembleNonRootDebug.")
+        }
+        def keystore = new File(keystorePath)
+        if (!keystore.isFile()) {
+            throw new GradleException("POCKETPC_RELEASE_KEYSTORE does not point to a file.")
+        }
+        if (keystore.canonicalPath == sharedPath) {
+            throw new GradleException("The release must not be signed with the public debug key (debug-shared.keystore).")
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name ==~ /pre\w*ReleaseBuild/) {
+        task.dependsOn checkReleaseSigning
+    }
+}
+
 dependencies {
     implementation 'org.bouncycastle:bcprov-jdk18on:1.85.2'
     implementation 'org.bouncycastle:bcpkix-jdk18on:1.85'
@@ -140,6 +200,9 @@ dependencies {
     // PocketPC: pairing protocol (../pocketpc-core, composite build) and QR scanning (Apache-2.0).
     implementation 'com.pocketpc:pocketpc-core:1.0'
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    // The scanner's camera screen calls androidx.core (ContextCompat/ActivityCompat), but its published POM leaves
+    // that dependency out, so without this line "Scan QR code" crashed with NoClassDefFoundError.
+    implementation 'androidx.core:core:1.17.0'
 
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 }

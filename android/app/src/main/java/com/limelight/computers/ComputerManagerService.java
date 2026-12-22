@@ -290,6 +290,14 @@ public class ComputerManagerService extends Service {
             return null;
         }
 
+        /**
+         * PocketPC: the PC's Tailscale address, so a stream reaches it away from home (mobile data, another Wi-Fi).
+         * It goes in the "manual" slot, which is tried after the home address: at home the stream stays direct.
+         */
+        public boolean setPrivateNetworkAddress(String uuid, String address, int port) {
+            return ComputerManagerService.this.setPrivateNetworkAddress(uuid, address, port);
+        }
+
         public void invalidateStateForComputer(String uuid) {
             synchronized (pollingTuples) {
                 for (PollingTuple tuple : pollingTuples) {
@@ -497,6 +505,41 @@ public class ComputerManagerService extends Service {
         }
         else {
             return false;
+        }
+    }
+
+    private boolean setPrivateNetworkAddress(String uuid, String address, int port) {
+        if (uuid == null || address == null || !getLocalDatabaseReference()) {
+            return false;
+        }
+        try {
+            ComputerDetails.AddressTuple wanted = new ComputerDetails.AddressTuple(address,
+                    port > 0 ? port : NvHTTP.DEFAULT_HTTP_PORT);
+            synchronized (pollingTuples) {
+                for (PollingTuple tuple : pollingTuples) {
+                    if (!uuid.equals(tuple.computer.uuid)) {
+                        continue;
+                    }
+                    synchronized (tuple.networkLock) {
+                        ComputerDetails computer = tuple.computer;
+                        if (wanted.equals(computer.manualAddress)) {
+                            return true;
+                        }
+                        // The home address the phone paired on stays known as the PC's local address.
+                        if (computer.localAddress == null && computer.manualAddress != null
+                                && !com.pocketpc.core.PairedPc.isTailscaleAddress(computer.manualAddress.address)) {
+                            computer.localAddress = computer.manualAddress;
+                        }
+                        computer.manualAddress = wanted;
+                        dbManager.updateComputer(computer);
+                        LimeLog.info("PocketPC: " + computer.name + " can also be reached through Tailscale at " + wanted);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            releaseLocalDatabaseReference();
         }
     }
 

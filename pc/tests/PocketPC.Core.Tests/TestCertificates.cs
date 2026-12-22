@@ -40,3 +40,51 @@ internal static class TestCertificates
     public static async Task<T> ReadJson<T>(this HttpResponseMessage response) =>
         (await response.Content.ReadFromJsonAsync<T>())!;
 }
+
+/// <summary>A phone's passkey in tests: a software P-256 key (the real one lives in the phone's secure hardware).</summary>
+internal sealed class TestPasskey : IDisposable
+{
+    public ECDsa Key { get; } = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+    public string PublicKey => Convert.ToBase64String(Key.ExportSubjectPublicKeyInfo());
+
+    public string Sign(string purpose, string deviceId, string challenge) =>
+        Convert.ToBase64String(Key.SignData(
+            PocketPC.Core.Security.SessionAuthority.SignedData(purpose, deviceId, challenge),
+            HashAlgorithmName.SHA256,
+            DSASignatureFormat.Rfc3279DerSequence));
+
+    /// <summary>Registers this passkey for the paired phone behind <paramref name="client"/> and sends the session token from then on.</summary>
+    public async Task<string> RegisterAsync(HttpClient client, string deviceId)
+    {
+        var challenge = await Challenge(client);
+        var response = await client.PostAsJsonAsync("v1/auth/register", new { publicKey = PublicKey, challenge, signature = Sign("register", deviceId, challenge) });
+        response.EnsureSuccessStatusCode();
+        return UseToken(client, (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("token").GetString()!);
+    }
+
+    /// <summary>Unlocks again (a fresh unlock) and sends the new token from then on.</summary>
+    public async Task<string> UnlockAsync(HttpClient client, string deviceId)
+    {
+        var challenge = await Challenge(client);
+        var response = await client.PostAsJsonAsync("v1/auth/unlock", new { challenge, signature = Sign("unlock", deviceId, challenge) });
+        response.EnsureSuccessStatusCode();
+        return UseToken(client, (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("token").GetString()!);
+    }
+
+    public static async Task<string> Challenge(HttpClient client)
+    {
+        var response = await client.PostAsync("v1/auth/challenge", null);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("challenge").GetString()!;
+    }
+
+    public static string UseToken(HttpClient client, string token)
+    {
+        client.DefaultRequestHeaders.Remove(PocketPC.Core.Security.SessionAuthority.HeaderName);
+        client.DefaultRequestHeaders.Add(PocketPC.Core.Security.SessionAuthority.HeaderName, token);
+        return token;
+    }
+
+    public void Dispose() => Key.Dispose();
+}

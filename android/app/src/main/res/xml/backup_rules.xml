@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older (Auto Backup and adb backup). Android 12+ uses backup_rules_s.xml. -->
 <full-backup-content>
     <!-- Don't sync preferences because it often contains device-specific data -->
     <exclude domain="sharedpref" path="."/>
+    <!-- Moonlight's streaming identity: the private key Sunshine trusts. It must never leave this phone (a copy could
+         stream from and control every paired PC), so it's not backed up or moved: pair again on a new phone. -->
+    <exclude domain="file" path="client.key"/>
+    <exclude domain="file" path="client.crt"/>
 </full-backup-content>

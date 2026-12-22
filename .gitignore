@@ -18,6 +18,11 @@ captures/
 *.aab
 *.keystore
 !android/app/debug-shared.keystore
+# The release signing key (README, "Release signing key") must never be committed.
+*.jks
+*.p12
+*.pfx
+*.keystore.base64
 
 # OS
 .DS_Store

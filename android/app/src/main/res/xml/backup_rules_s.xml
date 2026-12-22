@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer: cloud backup and device-to-device transfer. Android 11 and older use backup_rules.xml. -->
 <data-extraction-rules>
-  <!-- Don't sync preferences because it often contains device-specific data -->
+  <!-- Don't sync preferences because it often contains device-specific data.
+       client.key / client.crt: Moonlight's streaming identity, the private key Sunshine trusts. It must never leave
+       this phone (a copy could stream from and control every paired PC): pair again on a new phone. -->
   <cloud-backup disableIfNoEncryptionCapabilities="true">
     <exclude domain="sharedpref" path="."/>
+    <exclude domain="file" path="client.key"/>
+    <exclude domain="file" path="client.crt"/>
   </cloud-backup>
   <device-transfer>
     <exclude domain="sharedpref" path="."/>
+    <exclude domain="file" path="client.key"/>
+    <exclude domain="file" path="client.crt"/>
   </device-transfer>
 </data-extraction-rules>

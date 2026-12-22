@@ -73,6 +73,7 @@ class PairingProtocolTest {
         assertEquals(pc.serverFingerprint, back.serverFingerprint);
         assertNull(back.moonlightUuid);
         assertEquals("uuid", back.withMoonlightUuid("uuid").moonlightUuid);
-        assertEquals(Arrays.asList("100.64.0.9", "10.0.0.2"), back.withPreferredHost("100.64.0.9").hosts);
+        // Home addresses stay ahead of Tailscale (see RemoteProtocolTest); within a kind, the one that worked leads.
+        assertEquals(Arrays.asList("10.0.0.2", "100.64.0.9"), back.withPreferredHost("100.64.0.9").hosts);
     }
 }

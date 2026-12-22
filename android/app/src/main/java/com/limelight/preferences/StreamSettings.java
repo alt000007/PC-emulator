@@ -33,6 +33,7 @@ import com.limelight.R;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.UiHelper;
+import com.pocketpc.core.StreamColor;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -247,6 +248,58 @@ public class StreamSettings extends Activity {
             // Update the preference with the new list
             pref.setEntries(entries);
             pref.setEntryValues(entryValues);
+        }
+
+        /**
+         * PocketPC: the HDR setting. Auto streams HDR only when this phone's screen shows HDR10 (and its decoder plays
+         * 10-bit video, checked when the stream starts) and the PC sends HDR; the summary says what this phone can do.
+         */
+        private void setUpHdrSetting(Display display) {
+            final ListPreference hdrPref = (ListPreference) findPreference(StreamColor.PREF_MODE);
+            if (hdrPref == null) {
+                return;
+            }
+            boolean screenHdr10 = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
+                if (hdrCaps != null) {
+                    // getHdrCapabilities() returns null on Lenovo Lenovo Mirage Solo (vega), Android 8.0
+                    for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
+                        if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
+                            screenHdr10 = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                LimeLog.info("HDR setting off: needs Android 7.0");
+                hdrPref.setValue(StreamColor.OFF);
+                hdrPref.setEnabled(false);
+                hdrPref.setSummary(R.string.pocketpc_hdr_setting_old_android);
+                return;
+            }
+            if (PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr()) {
+                LimeLog.info("Disabling HDR setting on old broken SHIELD TV firmware");
+                hdrPref.setValue(StreamColor.OFF);
+                hdrPref.setEnabled(false);
+                hdrPref.setSummary("Update the firmware on your NVIDIA SHIELD Android TV to enable HDR");
+                return;
+            }
+            final String phoneNote = getString(screenHdr10
+                    ? R.string.pocketpc_hdr_setting_phone_hdr10 : R.string.pocketpc_hdr_setting_phone_sdr);
+            hdrPref.setValue(StreamColor.normalize(hdrPref.getValue()));
+            hdrPref.setSummary(hdrSummary(hdrPref, hdrPref.getValue(), phoneNote));
+            hdrPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                hdrPref.setSummary(hdrSummary(hdrPref, StreamColor.normalize((String) newValue), phoneNote));
+                return true;
+            });
+        }
+
+        private String hdrSummary(ListPreference pref, String value, String phoneNote) {
+            int index = pref.findIndexOfValue(value);
+            CharSequence name = index >= 0 ? pref.getEntries()[index] : value;
+            return getString(R.string.pocketpc_hdr_setting_summary_now, name, phoneNote);
         }
 
         private void resetBitrateToDefault(SharedPreferences prefs, String res, String fps) {
@@ -548,6 +601,19 @@ public class StreamSettings extends Activity {
             }
             addNativeFrameRateEntry(maxSupportedFps);
 
+            // PocketPC: turning the on-screen controller on means it must be confirmed (15-second countdown) in the
+            // next stream, or it switches itself off again.
+            Preference onscreenControls = findPreference(com.pocketpc.app.StreamSafety.PREF_OVERLAY);
+            if (onscreenControls != null) {
+                onscreenControls.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(Preference preference, Object newValue) {
+                        com.pocketpc.app.StreamSafety.onOverlaySettingChanged(getActivity(), Boolean.TRUE.equals(newValue));
+                        return true;
+                    }
+                });
+            }
+
             // Android L introduces the drop duplicate behavior of releaseOutputBuffer()
             // that the unlock FPS option relies on to not massively increase latency.
             findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
@@ -572,44 +638,8 @@ public class StreamSettings extends Activity {
                 }
             });
 
-            // Remove HDR preference for devices below Nougat
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-                LimeLog.info("Excluding HDR toggle based on OS");
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_advanced_settings");
-                category.removePreference(findPreference("checkbox_enable_hdr"));
-            }
-            else {
-                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
-
-                // We must now ensure our display is compatible with HDR10
-                boolean foundHdr10 = false;
-                if (hdrCaps != null) {
-                    // getHdrCapabilities() returns null on Lenovo Lenovo Mirage Solo (vega), Android 8.0
-                    for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                        if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                            foundHdr10 = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (!foundHdr10) {
-                    LimeLog.info("Excluding HDR toggle based on display capabilities");
-                    PreferenceCategory category =
-                            (PreferenceCategory) findPreference("category_advanced_settings");
-                    category.removePreference(findPreference("checkbox_enable_hdr"));
-                }
-                else if (PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr()) {
-                    LimeLog.info("Disabling HDR toggle on old broken SHIELD TV firmware");
-                    PreferenceCategory category =
-                            (PreferenceCategory) findPreference("category_advanced_settings");
-                    CheckBoxPreference hdrPref = (CheckBoxPreference) category.findPreference("checkbox_enable_hdr");
-                    hdrPref.setEnabled(false);
-                    hdrPref.setChecked(false);
-                    hdrPref.setSummary("Update the firmware on your NVIDIA SHIELD Android TV to enable HDR");
-                }
-            }
+            // PocketPC: the HDR setting (Auto / On / Off) always shows, with what this phone can do in its summary
+            setUpHdrSetting(display);
 
             // Add a listener to the FPS and resolution preference
             // so the bitrate can be auto-adjusted

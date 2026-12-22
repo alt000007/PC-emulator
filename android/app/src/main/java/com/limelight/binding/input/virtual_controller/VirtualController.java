@@ -37,6 +37,11 @@ public class VirtualController {
         ResizeButtons
     }
 
+    /** PocketPC: told when layout editing starts or ends (the stream ignores touches while editing). */
+    public interface OnModeChangedListener {
+        void onModeChanged(ControllerMode mode);
+    }
+
     private static final boolean _PRINT_DEBUG_INFORMATION = false;
 
     private final ControllerHandler controllerHandler;
@@ -59,6 +64,8 @@ public class VirtualController {
 
     private List<VirtualControllerElement> elements = new ArrayList<>();
 
+    private OnModeChangedListener modeChangedListener;
+
     public VirtualController(final ControllerHandler controllerHandler, FrameLayout layout, final Context context) {
         this.controllerHandler = controllerHandler;
         this.frame_layout = layout;
@@ -69,33 +76,78 @@ public class VirtualController {
         buttonConfigure.setAlpha(0.25f);
         buttonConfigure.setFocusable(false);
         buttonConfigure.setBackgroundResource(R.drawable.ic_settings);
+        // PocketPC: a single tap on this faint corner button used to switch the stream into layout editing, where
+        // every touch on the stream is ignored, including a finger-lift ending a held click. That accidental tap was
+        // the controller-UI lockout. Editing now starts only with a long press; a tap just says how.
         buttonConfigure.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String message;
-
-                if (currentMode == ControllerMode.Active){
-                    currentMode = ControllerMode.MoveButtons;
-                    message = "Entering configuration mode (Move buttons)";
-                } else if (currentMode == ControllerMode.MoveButtons) {
-                    currentMode = ControllerMode.ResizeButtons;
-                    message = "Entering configuration mode (Resize buttons)";
-                } else {
-                    currentMode = ControllerMode.Active;
-                    VirtualControllerConfigurationLoader.saveProfile(VirtualController.this, context);
-                    message = "Exiting configuration mode";
+                if (currentMode == ControllerMode.Active) {
+                    Toast.makeText(context, R.string.pocketpc_osc_hold_to_edit, Toast.LENGTH_SHORT).show();
+                    return;
                 }
-
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
-
-                buttonConfigure.invalidate();
-
-                for (VirtualControllerElement element : elements) {
-                    element.invalidate();
+                advanceMode();
+            }
+        });
+        buttonConfigure.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (currentMode != ControllerMode.Active) {
+                    return false;
                 }
+                advanceMode();
+                return true;
             }
         });
 
+    }
+
+    private void advanceMode() {
+        String message;
+
+        if (currentMode == ControllerMode.Active){
+            currentMode = ControllerMode.MoveButtons;
+            message = context.getString(R.string.pocketpc_osc_editing_move);
+        } else if (currentMode == ControllerMode.MoveButtons) {
+            currentMode = ControllerMode.ResizeButtons;
+            message = context.getString(R.string.pocketpc_osc_editing_resize);
+        } else {
+            currentMode = ControllerMode.Active;
+            VirtualControllerConfigurationLoader.saveProfile(VirtualController.this, context);
+            message = context.getString(R.string.pocketpc_osc_editing_done);
+        }
+
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
+
+        buttonConfigure.invalidate();
+
+        for (VirtualControllerElement element : elements) {
+            element.invalidate();
+        }
+
+        if (modeChangedListener != null) {
+            modeChangedListener.onModeChanged(currentMode);
+        }
+    }
+
+    /** PocketPC: starts moving the buttons (from the 🎮 button's "Edit layout"); the corner button goes on to resizing. */
+    public void startConfiguration() {
+        if (currentMode == ControllerMode.Active) {
+            advanceMode();
+        }
+    }
+
+    /** PocketPC: leaves layout editing (saving the layout), e.g. from the stream's exit menu. */
+    public void exitConfigurationMode() {
+        if (currentMode == ControllerMode.Active) {
+            return;
+        }
+        currentMode = ControllerMode.ResizeButtons;
+        advanceMode();
+    }
+
+    public void setOnModeChangedListener(OnModeChangedListener listener) {
+        this.modeChangedListener = listener;
     }
 
     Handler getHandler() {
@@ -152,15 +204,33 @@ public class VirtualController {
         }
     }
 
+    /**
+     * PocketPC: lets go of every button and centres both sticks on the PC. The buttons are rebuilt when the screen
+     * turns, and a finger on a removed button never lifts there, so whatever it held would stay held.
+     */
+    public void releaseAll() {
+        inputContext = new ControllerInputContext();
+        sendControllerInputContext();
+    }
+
     public void refreshLayout() {
+        if (!elements.isEmpty()) {
+            releaseAll();
+        }
         removeElements();
 
         DisplayMetrics screen = context.getResources().getDisplayMetrics();
 
-        int buttonSize = (int)(screen.heightPixels*0.06f);
+        // PocketPC: sized from the short side, and upright just above the controller (the top is the picture and
+        // the quick buttons).
+        int buttonSize = (int)(Math.min(screen.heightPixels, screen.widthPixels)*0.06f);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(buttonSize, buttonSize);
         params.leftMargin = 15;
         params.topMargin = 15;
+        if (VirtualControllerConfigurationLoader.isPortrait(context)) {
+            params.topMargin = screen.heightPixels - VirtualControllerConfigurationLoader.portraitBoxHeight(context)
+                    - buttonSize - 15;
+        }
         frame_layout.addView(buttonConfigure, params);
 
         // Start with the default layout

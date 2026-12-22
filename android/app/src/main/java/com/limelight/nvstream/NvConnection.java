@@ -39,6 +39,7 @@ import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.pocketpc.core.InputGuard;
 
 public class NvConnection {
     // Context parameters
@@ -48,6 +49,33 @@ public class NvConnection {
     private static Semaphore connectionAllowed = new Semaphore(1);
     private final boolean isMonkey;
     private final Context appContext;
+
+    // PocketPC: every input packet passes through this gate. It remembers what is held down on the PC because of
+    // the phone, lets go of it when the stream pauses, idles or ends, and drops input while someone uses the PC's
+    // own mouse or keyboard. Releases bypass it (they go straight to MoonBridge).
+    private final InputGuard inputGuard = new InputGuard(new InputGuard.Sink() {
+        @Override
+        public void mouseButtonUp(byte button) {
+            MoonBridge.sendMouseButton(MouseButtonPacket.RELEASE_EVENT, button);
+        }
+
+        @Override
+        public void keyUp(short keyCode, byte modifiers, byte flags) {
+            MoonBridge.sendKeyboardInput(keyCode, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, modifiers, flags);
+        }
+
+        @Override
+        public void controllerNeutral(short controllerNumber, short activeGamepadMask) {
+            MoonBridge.sendMultiControllerInput(controllerNumber, activeGamepadMask, 0,
+                    (byte) 0, (byte) 0, (short) 0, (short) 0, (short) 0, (short) 0);
+        }
+
+        @Override
+        public void touchCancelAll() {
+            MoonBridge.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0,
+                    MoonBridge.LI_ROT_UNKNOWN);
+        }
+    }, android.os.SystemClock::uptimeMillis);
 
     public NvConnection(Context appContext, ComputerDetails.AddressTuple host, int httpsPort, String uniqueId, StreamConfiguration config, LimelightCryptoProvider cryptoProvider, X509Certificate serverCert)
     {
@@ -86,7 +114,16 @@ public class NvConnection {
         return new SecureRandom().nextInt();
     }
 
+    /** PocketPC's input gate for this stream (pause, idle release, release everything). */
+    public InputGuard getInputGuard() {
+        return inputGuard;
+    }
+
     public void stop() {
+        // PocketPC: let go of everything the phone holds on the PC while the connection can still carry it.
+        // (Sunshine also releases held buttons and keys when a stream ends; this makes it immediate.)
+        inputGuard.releaseAll("stream ended");
+
         // Interrupt any pending connection. This is thread-safe.
         MoonBridge.interruptConnection();
 
@@ -452,34 +489,35 @@ public class NvConnection {
     
     public void sendMouseMove(final short deltaX, final short deltaY)
     {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMouseMove(deltaX, deltaY);
         }
     }
 
     public void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight)
     {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMousePosition(x, y, referenceWidth, referenceHeight);
         }
     }
 
     public void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight)
     {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMouseMoveAsMousePosition(deltaX, deltaY, referenceWidth, referenceHeight);
         }
     }
 
     public void sendMouseButtonDown(final byte mouseButton)
     {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.mouseButtonDown(mouseButton)) {
             MoonBridge.sendMouseButton(MouseButtonPacket.PRESS_EVENT, mouseButton);
         }
     }
     
     public void sendMouseButtonUp(final byte mouseButton)
     {
+        inputGuard.mouseButtonUp(mouseButton); // letting go is always sent
         if (!isMonkey) {
             MoonBridge.sendMouseButton(MouseButtonPacket.RELEASE_EVENT, mouseButton);
         }
@@ -491,45 +529,54 @@ public class NvConnection {
             final short leftStickX, final short leftStickY,
             final short rightStickX, final short rightStickY)
     {
-        if (!isMonkey) {
+        boolean neutral = buttonFlags == 0 && leftTrigger == 0 && rightTrigger == 0 &&
+                leftStickX == 0 && leftStickY == 0 && rightStickX == 0 && rightStickY == 0;
+        if (!isMonkey && inputGuard.controller(controllerNumber, activeGamepadMask, neutral)) {
             MoonBridge.sendMultiControllerInput(controllerNumber, activeGamepadMask, buttonFlags,
                     leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
         }
     }
 
     public void sendKeyboardInput(final short keyMap, final byte keyDirection, final byte modifier, final byte flags) {
-        if (!isMonkey) {
+        boolean allowed;
+        if (keyDirection == com.limelight.nvstream.input.KeyboardPacket.KEY_DOWN) {
+            allowed = inputGuard.keyDown(keyMap, modifier, flags);
+        } else {
+            inputGuard.keyUp(keyMap); // letting go is always sent
+            allowed = true;
+        }
+        if (!isMonkey && allowed) {
             MoonBridge.sendKeyboardInput(keyMap, keyDirection, modifier, flags);
         }
     }
     
     public void sendMouseScroll(final byte scrollClicks) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMouseHighResScroll((short)(scrollClicks * 120)); // WHEEL_DELTA
         }
     }
 
     public void sendMouseHScroll(final byte scrollClicks) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMouseHighResHScroll((short)(scrollClicks * 120)); // WHEEL_DELTA
         }
     }
 
     public void sendMouseHighResScroll(final short scrollAmount) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMouseHighResScroll(scrollAmount);
         }
     }
 
     public void sendMouseHighResHScroll(final short scrollAmount) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendMouseHighResHScroll(scrollAmount);
         }
     }
 
     public int sendTouchEvent(byte eventType, int pointerId, float x, float y, float pressureOrDistance,
                               float contactAreaMajor, float contactAreaMinor, short rotation) {
-        if (!isMonkey) {
+        if (!isMonkey && guardContact(eventType, pointerId)) {
             return MoonBridge.sendTouchEvent(eventType, pointerId, x, y, pressureOrDistance,
                     contactAreaMajor, contactAreaMinor, rotation);
         }
@@ -541,7 +588,7 @@ public class NvConnection {
     public int sendPenEvent(byte eventType, byte toolType, byte penButtons, float x, float y,
                             float pressureOrDistance, float contactAreaMajor, float contactAreaMinor,
                             short rotation, byte tilt) {
-        if (!isMonkey) {
+        if (!isMonkey && guardContact(eventType, -1)) {
             return MoonBridge.sendPenEvent(eventType, toolType, penButtons, x, y, pressureOrDistance,
                     contactAreaMajor, contactAreaMinor, rotation, tilt);
         }
@@ -557,7 +604,7 @@ public class NvConnection {
 
     public int sendControllerTouchEvent(byte controllerNumber, byte eventType, int pointerId,
                                         float x, float y, float pressure) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             return MoonBridge.sendControllerTouchEvent(controllerNumber, eventType, pointerId, x, y, pressure);
         }
         else {
@@ -567,7 +614,7 @@ public class NvConnection {
 
     public int sendControllerMotionEvent(byte controllerNumber, byte motionType,
                                          float x, float y, float z) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             return MoonBridge.sendControllerMotionEvent(controllerNumber, motionType, x, y, z);
         }
         else {
@@ -580,8 +627,27 @@ public class NvConnection {
     }
 
     public void sendUtf8Text(final String text) {
-        if (!isMonkey) {
+        if (!isMonkey && inputGuard.allowMotion()) {
             MoonBridge.sendUtf8Text(text);
+        }
+    }
+
+    /** Touch and pen contacts: going down or moving is gated; lifting and cancelling always go through. */
+    private boolean guardContact(byte eventType, int pointerId) {
+        switch (eventType) {
+            case MoonBridge.LI_TOUCH_EVENT_DOWN:
+            case MoonBridge.LI_TOUCH_EVENT_MOVE:
+            case MoonBridge.LI_TOUCH_EVENT_BUTTON_ONLY:
+                return inputGuard.touchContact(pointerId, true);
+            case MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL:
+                inputGuard.touchesCleared();
+                return true;
+            case MoonBridge.LI_TOUCH_EVENT_UP:
+            case MoonBridge.LI_TOUCH_EVENT_CANCEL:
+                return inputGuard.touchContact(pointerId, false);
+            default:
+                // Hovering doesn't press anything.
+                return inputGuard.allowMotion();
         }
     }
 

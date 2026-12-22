@@ -73,6 +73,21 @@
         android:preferKeepClear="true"
         style="?android:attr/borderlessButtonStyle"/>
     
+    <!-- PocketPC: opens the Remote tab (screens, sound, power of the paired PC) -->
+    <ImageButton
+        android:id="@+id/pocketpcRemoteButton"
+        android:layout_width="70dp"
+        android:layout_height="65dp"
+        android:cropToPadding="false"
+        android:scaleType="fitXY"
+        android:layout_alignParentTop="true"
+        android:layout_toRightOf="@+id/helpButton"
+        android:layout_toEndOf="@+id/helpButton"
+        android:src="@drawable/ic_pocketpc_remote"
+        android:contentDescription="@string/pocketpc_remote_title"
+        android:preferKeepClear="true"
+        style="?android:attr/borderlessButtonStyle"/>
+
     <ImageButton
         android:id="@+id/manuallyAddPc"
         android:layout_width="70dp"

@@ -17,6 +17,14 @@ Every request uses **mutual TLS** (TLS 1.2/1.3):
 
 The PC drops connections from non-private addresses before the TLS handshake. Allowed addresses are LAN, link-local, Tailscale `100.64/10`, IPv6 ULA, and loopback.
 
+**Connection limits** (so one device can't use up the PC's connections):
+- at most **8** open connections per address, **16** for an address a paired phone used in the last day;
+- at most **32** connections whose phone isn't known yet (TLS not finished, or an unknown certificate), and **128** in all;
+- the TLS handshake must finish within **5 s**, and a connection whose certificate isn't paired is closed after
+  **10 s** (enough to pair, or to be told `403 not_paired`). A paired phone's connections stay open.
+
+Refused connections and requests go to `refused.log` (rate-limited), never to the command log.
+
 ## Pairing (one round trip)
 
 1. **On the PC**, the user clicks **Pair new phone…**. The companion opens a pairing window with a one-time **code**:
@@ -28,6 +36,13 @@ The PC drops connections from non-private addresses before the TLS handshake. Al
 3. **The phone gets the PC's details:**
    - *From the QR:* it knows `serverFp` up front and pins it.
    - *From a typed code:* it connects once to learn the fingerprint, pins that for the next request, and relies on step 5 to prove it.
+   - **A `pocketpc://pair` link can come from any web page or picture**, so before connecting the phone:
+     - shows the link's addresses and port in its confirmation, not only the name the link gives;
+     - uses only addresses the PC itself would accept (the private ranges above); names are looked up and must
+       point to such an address; a link with none is refused (`not_local`);
+     - never replaces a saved PC: when the link's `id`, or the PC that answers, matches a saved PC whose certificate
+       differs, pairing stops (`pc_changed`). The saved PC and its passkey stay; the user removes it first
+       (PC list › **Change** › **Remove**) if the PC really was reinstalled.
 4. **The phone sends** `POST /v1/pair {deviceName, deviceModel, proof}`, where
    `proof = HMAC-SHA256(key=code, "pocketpc-pair-v1|client|" + clientFp + "|" + serverFp)`.
 5. **The PC checks the proof** against the fingerprints it sees on this TLS connection.
@@ -64,8 +79,10 @@ The phone's "forget this PC" calls `POST /v1/unpair`, which does the same thing.
 | GET | `/v1/status` | paired | who am I to this PC |
 | POST | `/v1/sunshine/pair` | paired | enter a Moonlight PIN in Sunshine |
 | POST | `/v1/unpair` | paired | remove this phone |
+| GET/POST | `/v1/remote/*` | paired + "Allow Remote control" | the Remote tab: see [REMOTE-API.md](REMOTE-API.md) |
 
 Error bodies are `{"error": "<code>"}`. The codes are:
 - **Pairing:** `wrong_code` (401), `too_many_attempts` (429), `pairing_expired` (410), `pairing_closed` (409).
 - **Device API:** `not_paired` (403).
+- **Remote tab:** `remote_not_allowed` (403) and the command errors in [REMOTE-API.md](REMOTE-API.md#errors).
 - **Sunshine step:** `invalid_pin`, `no_pairing_request`, `sunshine_login_needed`, `sunshine_unavailable`, `sunshine_rejected`.

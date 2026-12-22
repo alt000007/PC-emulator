@@ -16,6 +16,7 @@ import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.CompanionException;
 import com.pocketpc.core.Hex;
 import com.pocketpc.core.PairedPc;
+import com.pocketpc.core.PairingSafety;
 import com.pocketpc.core.PairingUri;
 
 import java.io.IOException;
@@ -30,9 +31,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Pairs the phone with a PC in two steps, without the user typing a PIN anywhere:
+ * Pairs the phone with a PC in three steps, without the user typing a PIN anywhere:
  * <ol>
  *   <li>PocketPC pairing with the companion (QR or typed code, mutual TLS + proofs).</li>
+ *   <li>The passkey: the phone makes one for this PC (fingerprint, face or screen lock) and gives the PC its public
+ *       half. From now on the PC only takes commands from this phone after a passkey unlock.</li>
  *   <li>Moonlight pairing with Sunshine: we start it with a random PIN and hand that PIN to the
  *       companion over the now-trusted channel, which enters it in Sunshine for us.</li>
  * </ol>
@@ -48,6 +51,14 @@ public final class PairingFlow {
         /** Paired with PocketPC, but streaming setup must be finished later. */
         void onPartialSuccess(String message);
 
+        /**
+         * Paired: set up the passkey for this PC now (opens the unlock screen). Called on the pairing thread, which
+         * waits for the answer.
+         *
+         * @return true once the PC has this phone's passkey (the session is in {@link Sessions})
+         */
+        boolean registerPasskey(PairedPc pc);
+
         void onFailure(String message);
     }
 
@@ -61,31 +72,67 @@ public final class PairingFlow {
         this.listener = listener;
     }
 
-    /** From a scanned QR code: the PC's certificate is pinned from the start. */
+    /** From a scanned QR code, a photo or a link: the PC's certificate is pinned from the start. */
     public void runWithQr(PairingUri uri) {
-        run(uri.hosts, uri.port, uri.serverFingerprint, uri.code);
+        run(uri.hosts, uri.port, uri.serverFingerprint, uri.code, uri.pcId);
     }
 
     /** From a typed address and code: the certificate is learned, then verified by the PC's proof. */
     public void runWithCode(String host, int port, String code) {
-        run(Collections.singletonList(host), port, null, code);
+        run(Collections.singletonList(host), port, null, code, null);
     }
 
-    private void run(List<String> hosts, int port, String pinnedFingerprint, String code) {
+    private void run(List<String> hosts, int port, String pinnedFingerprint, String code, String claimedPcId) {
         try {
             listener.onProgress(context.getString(R.string.pocketpc_progress_connecting));
+
+            // The PC only answers phones on the home network or Tailscale, so a public address (or a name that leads
+            // to one) can only be someone else's server.
+            List<String> local = PairingSafety.localAddresses(hosts, PairingSafety.SYSTEM_RESOLVER);
+            if (local.isEmpty()) {
+                listener.onFailure(context.getString(R.string.pocketpc_error_not_local, String.join(", ", hosts)));
+                return;
+            }
+
+            // A link can claim the id of a PC this phone already knows: never replace it (or its passkey) with a
+            // PC that has another certificate.
+            PairedPc known = PairingSafety.conflictingPc(PairedPcStore.all(context), claimedPcId, pinnedFingerprint);
+            if (known != null) {
+                listener.onFailure(context.getString(R.string.pocketpc_error_pc_changed, known.name));
+                return;
+            }
+
             DeviceIdentity identity = DeviceIdentity.get();
-            CompanionClient client = CompanionClient.connectFirstReachable(identity, hosts, port, pinnedFingerprint);
+            CompanionClient client = CompanionClient.connectFirstReachable(identity, local, port, pinnedFingerprint);
 
             listener.onProgress(context.getString(R.string.pocketpc_progress_pairing));
             CompanionClient.PairResult result = client.pair(code, deviceName(), Build.MANUFACTURER + " " + Build.MODEL);
+            known = PairingSafety.conflictingPc(PairedPcStore.all(context), result.pcId, result.serverFingerprint);
+            if (known != null) {
+                listener.onFailure(context.getString(R.string.pocketpc_error_pc_changed, known.name));
+                return;
+            }
 
-            List<String> knownHosts = new ArrayList<>(hosts);
+            // Kept: names (they follow the PC's address) and local addresses. A public address the link listed is
+            // never saved, so the phone never tries it later.
+            List<String> knownHosts = new ArrayList<>();
+            for (String host : hosts) {
+                if (PairingSafety.classify(host) != PairingSafety.HostKind.PUBLIC) {
+                    knownHosts.add(host);
+                }
+            }
             PairedPc pc = new PairedPc(result.pcId, result.pcName, knownHosts, port, result.serverFingerprint,
                     result.deviceId, result.sunshineHttpPort, null, System.currentTimeMillis())
                     .withPreferredHost(client.host());
             PairedPcStore.save(context, pc);
             LimeLog.info("PocketPC: paired with " + result.pcName + " as device " + result.deviceId);
+
+            listener.onProgress(context.getString(R.string.pocketpc_progress_passkey));
+            if (!listener.registerPasskey(pc)) {
+                listener.onPartialSuccess(context.getString(R.string.pocketpc_partial_no_passkey, result.pcName));
+                return;
+            }
+            Sessions.apply(client, pc.pcId);
 
             if (!result.sunshineInstalled) {
                 listener.onPartialSuccess(context.getString(R.string.pocketpc_partial_no_sunshine, result.pcName));

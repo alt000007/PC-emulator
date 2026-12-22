@@ -1,0 +1,40 @@
+# Dependabot opens pull requests for updates: GitHub Actions (pinned by commit hash in .github/workflows/ci.yml; it
+# updates the hash and the version comment), the Android app's and the phone core's Gradle dependencies, and the
+# PC companion's NuGet packages.
+#
+# Gradle updates: the build checks every dependency against gradle/verification-metadata.xml, so a Dependabot pull
+# request for Gradle fails CI until the new checksums are added. That is on purpose: run
+#   ./gradlew --write-verification-metadata sha256 assembleNonRootDebug assembleNonRootRelease
+# in android/ (and ../gradlew --write-verification-metadata sha256 test in android/pocketpc-core), look at what changed
+# in the metadata file, and commit it to the pull request.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: gradle
+    directory: /android/pocketpc-core
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: nuget
+    directories:
+      - /pc/src/PocketPC.Core
+      - /pc/src/PocketPC.Companion
+      - /pc/tests/PocketPC.Core.Tests
+      - /pc/tools/PocketPC.TestHost
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

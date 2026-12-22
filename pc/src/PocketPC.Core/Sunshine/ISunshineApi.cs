@@ -12,6 +12,12 @@ public enum SunshineAccess
     Unauthorized,
 
     Ok,
+
+    /// <summary>
+    /// Something answered on Sunshine's port with a certificate other than the one PocketPC knows: maybe another
+    /// program pretending to be Sunshine, maybe a reinstalled Sunshine. PocketPC sends it nothing.
+    /// </summary>
+    CertificateChanged,
 }
 
 /// <summary>A Moonlight pairing request waiting for its PIN (Sunshine 2026.9+).</summary>
@@ -54,4 +60,10 @@ public interface ISunshineApi
 
     /// <summary>Creates the very first admin login on a fresh Sunshine install.</summary>
     Task<bool> CreateInitialLoginAsync(SunshineLogin login, CancellationToken ct = default);
+
+    /// <summary>
+    /// The running Sunshine's version from its admin API (<c>api/config</c>), or null when it can't be read (not
+    /// running, no login yet). Checked against <see cref="SunshineVersionPolicy.Minimum"/>.
+    /// </summary>
+    Task<string?> GetVersionAsync(CancellationToken ct = default);
 }

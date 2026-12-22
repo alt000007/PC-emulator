@@ -34,6 +34,20 @@
             android:text="@string/pocketpc_scan_qr"
             android:textSize="18sp" />
 
+        <Button
+            android:id="@+id/pocketpcPhotoButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/pocketpc_scan_photo" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/pocketpc_scan_other_ways"
+            android:textAppearance="?android:attr/textAppearanceSmall" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
