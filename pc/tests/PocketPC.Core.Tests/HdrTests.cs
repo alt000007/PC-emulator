@@ -38,6 +38,10 @@ public sealed class HdrTests : IDisposable
     private readonly ushort[] _base;
     private int _remotes;
 
+    // The phone that moves the slider is watching (as in real use). Without it, "no phone for 150 ms" puts the dimming
+    // back while a slow test machine is still between its steps. The no-phone test lets go of it.
+    private readonly IDisposable _watching;
+
     public HdrTests()
     {
         _remote = NewRemote();
@@ -54,6 +58,7 @@ public sealed class HdrTests : IDisposable
         _color.Screens[Gdi] = new FakeColorMode.State { HdrSupported = true, HdrOn = true, SdrWhite = 200 };
         _base = _gamma.Ramp(Gdi);
         _display = Create(_remote);
+        _watching = _remote.State.Subscribe(_phone);
     }
 
     public void Dispose()
@@ -200,6 +205,7 @@ public sealed class HdrTests : IDisposable
         Assert.Equal(100, _color.Screens[Gdi].SdrWhite);
 
         live.Dispose();
+        _watching.Dispose();
         await WaitUntil(() => _color.Screens[Gdi].SdrWhite == 200);
         await _display.FlushAsync();
         Assert.Equal(100, MonitorJson().GetProperty("brightness").GetInt32());

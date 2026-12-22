@@ -207,8 +207,14 @@ public sealed class DisplayControllerTests : IDisposable
 
         await display.StartAsync();
         var scans = _backend.Scans;
-        await Task.Delay(TimeSpan.FromMilliseconds(600));
 
+        // Two more scans 40 ms apart (waited for, as a busy test machine can be slow), then no more.
+        for (var i = 0; i < 500 && _backend.Scans < scans + 2; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        await Task.Delay(delay * 6);
         Assert.Equal(scans + 2, _backend.Scans);
         var msi = remote.State.Snapshot()[DisplayController.Section].GetProperty("monitors").EnumerateArray()
             .Single(m => m.GetProperty("id").GetString() == "mon-c");

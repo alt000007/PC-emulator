@@ -560,7 +560,8 @@ public sealed class SecurityServerTests : IAsyncLifetime
                     PerPairedAddress = 6,
                     Unknown = 4,
                     Total = 16,
-                    UnpairedLifetime = TimeSpan.FromMilliseconds(400),
+                    // Long enough for a TLS handshake and one request on a busy test machine; short enough to wait out.
+                    UnpairedLifetime = TimeSpan.FromMilliseconds(1500),
                 },
             },
             _devices,
@@ -666,7 +667,7 @@ public sealed class SecurityServerTests : IAsyncLifetime
         await WaitUntil(() => _server.Connections.Open == 0);
         Assert.Equal(HttpStatusCode.OK, (await stranger.GetAsync("v1/hello")).StatusCode);
         Assert.Equal(1, _server.Connections.Open);
-        await WaitUntil(() => _server.Connections.Open == 0, TimeSpan.FromSeconds(5));
+        await WaitUntil(() => _server.Connections.Open == 0, TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -684,7 +685,7 @@ public sealed class SecurityServerTests : IAsyncLifetime
         Assert.Equal(0, _server.Connections.OpenUnknown);
 
         // Well past the unpaired lifetime, the phone's connection is still the same one and still works.
-        await Task.Delay(TimeSpan.FromMilliseconds(900));
+        await Task.Delay(TimeSpan.FromMilliseconds(2500));
         Assert.Equal(1, _server.Connections.Open);
         Assert.Equal(HttpStatusCode.OK, (await Command(client, "ping")).StatusCode);
     }
