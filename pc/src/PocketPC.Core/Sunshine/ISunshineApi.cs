@@ -54,4 +54,10 @@ public interface ISunshineApi
 
     /// <summary>Creates the very first admin login on a fresh Sunshine install.</summary>
     Task<bool> CreateInitialLoginAsync(SunshineLogin login, CancellationToken ct = default);
+
+    /// <summary>
+    /// The running Sunshine's version from its admin API (<c>api/config</c>), or null when it can't be read (not
+    /// running, no login yet). Checked against <see cref="SunshineVersionPolicy.Minimum"/>.
+    /// </summary>
+    Task<string?> GetVersionAsync(CancellationToken ct = default);
 }

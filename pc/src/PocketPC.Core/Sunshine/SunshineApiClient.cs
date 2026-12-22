@@ -149,6 +149,30 @@ public sealed class SunshineApiClient : ISunshineApi, IDisposable
         return (await response.Content.ReadFromJsonAsync<StatusResponse>(ct))?.Status == true;
     }
 
+    public async Task<string?> GetVersionAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Get, "api/config", null, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            await using var body = await response.Content.ReadAsStreamAsync(ct);
+            using var json = await JsonDocument.ParseAsync(body, cancellationToken: ct);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("version", out var version)
+                && version.ValueKind == JsonValueKind.String
+                    ? version.GetString()
+                    : null;
+        }
+        catch (Exception e) when (IsConnectionFailure(e) || e is HttpRequestException or JsonException)
+        {
+            return null;
+        }
+    }
+
     public void Dispose() => _http.Dispose();
 
     private async Task<HttpResponseMessage> SendAsync(

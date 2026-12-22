@@ -5,6 +5,7 @@ using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Privacy;
 using PocketPC.Core.Remote.Sound;
 using PocketPC.Core.Remote.Status;
+using PocketPC.Core.Sunshine;
 
 namespace PocketPC.Companion;
 
@@ -74,7 +75,56 @@ internal sealed class SelfCheck
         await Task.Run(() => Safe("Monitors", () => Monitors(Add), Add), cancellation).ConfigureAwait(false);
         Safe("Memory", () => Memory(Add), Add);
         Safe("Safety", () => Safety(Add), Add);
+        try
+        {
+            Add(await SunshineVersionAsync(cancellation).ConfigureAwait(false));
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Add(new CheckResult("Sunshine", "Version", CheckOutcome.Fail, "The check itself failed: " + e.Message));
+        }
+
         return results;
+    }
+
+    // ---- Sunshine ----
+
+    /// <summary>
+    /// Sunshine must be <see cref="SunshineVersionPolicy.MinimumText"/> or newer: older versions let an unpaired device
+    /// start a stream and send input, and let a disabled phone back in.
+    /// </summary>
+    private async Task<CheckResult> SunshineVersionAsync(CancellationToken cancellation)
+    {
+        SunshineVersionCheck check;
+        if (_host is not null)
+        {
+            if (_host.Sunshine.Installation is null)
+            {
+                return new CheckResult("Sunshine", "Version", CheckOutcome.NeedsSetup, "Sunshine isn't installed.",
+                    "Run install-pc.ps1, or install Sunshine " + SunshineVersionPolicy.MinimumText + " or newer from " + SunshineVersionPolicy.DownloadPage + ".");
+            }
+
+            check = await _host.Sunshine.CheckVersionAsync(cancellation).ConfigureAwait(false);
+        }
+        else
+        {
+            var installation = SunshineInstallation.Detect(SunshineInstallation.DefaultWindowsCandidates());
+            if (installation is null)
+            {
+                return new CheckResult("Sunshine", "Version", CheckOutcome.NeedsSetup, "Sunshine isn't installed.",
+                    "Run install-pc.ps1, or install Sunshine " + SunshineVersionPolicy.MinimumText + " or newer from " + SunshineVersionPolicy.DownloadPage + ".");
+            }
+
+            check = SunshineVersionPolicy.Check(SunshineInstalledVersion.Read(installation));
+        }
+
+        return check.State switch
+        {
+            SunshineVersionState.Ok => new CheckResult("Sunshine", "Version", CheckOutcome.Pass, check.Message),
+            SunshineVersionState.TooOld => new CheckResult("Sunshine", "Version", CheckOutcome.Fail, check.Message,
+                "Run install-pc.ps1 again (it updates Sunshine with winget), or download Sunshine from " + SunshineVersionPolicy.DownloadPage + "."),
+            _ => new CheckResult("Sunshine", "Version", CheckOutcome.Info, check.Message),
+        };
     }
 
     // ---- Safety ----

@@ -14,6 +14,10 @@ internal sealed class MainForm : Form
     private readonly Label _connectionStatus = new() { AutoSize = true };
     private readonly Label _sunshineStatus = new() { AutoSize = true };
     private readonly Button _sunshineAction = new() { AutoSize = true, Visible = false };
+
+    // Shown when Sunshine is older than SunshineVersionPolicy.Minimum, or its version can't be read.
+    private readonly Label _sunshineVersion = new() { AutoSize = true, Visible = false, MaximumSize = new Size(700, 0) };
+    private readonly LinkLabel _sunshineDownload = new() { AutoSize = true, Visible = false, Text = "Download Sunshine" };
     private readonly ListView _devices = new()
     {
         View = View.Details,
@@ -72,6 +76,10 @@ internal sealed class MainForm : Form
         sunshineRow.Controls.AddRange([_sunshineStatus, _sunshineAction]);
         _sunshineStatus.Margin = new Padding(3, 8, 3, 3);
 
+        var versionRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        versionRow.Controls.AddRange([_sunshineVersion, _sunshineDownload]);
+        _sunshineDownload.LinkClicked += (_, _) => TrayContext.OpenUrl(SunshineVersionPolicy.DownloadPage);
+
         _devices.Columns.Add("Phone", 180);
         _devices.Columns.Add("Model", 140);
         _devices.Columns.Add("Paired", 110);
@@ -98,11 +106,13 @@ internal sealed class MainForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.Controls.Add(header);
         layout.Controls.Add(_connectionStatus);
         layout.Controls.Add(sunshineRow);
+        layout.Controls.Add(versionRow);
         layout.Controls.Add(actions);
         layout.Controls.Add(devicesLabel);
         layout.Controls.Add(_devices);
@@ -300,14 +310,22 @@ internal sealed class MainForm : Form
         if (_host.Sunshine.Installation is null)
         {
             ShowSunshine(null, "Sunshine: ✖ not installed. Run scripts\\install-pc.ps1 (or install Sunshine from lizardbyte.dev).", "Check again");
+            _sunshineVersion.Visible = false;
+            _sunshineDownload.Visible = false;
             return;
         }
 
         var access = await _host.Sunshine.CheckAccessAsync();
+        var version = await _host.Sunshine.CheckVersionAsync();
+        ShowSunshineVersion(version);
         switch (access)
         {
+            case SunshineAccess.Ok when version.TooOld:
+                ShowSunshine(access, $"Sunshine: ⚠ {version.Version} streams, but needs a security update", null);
+                _sunshineStatus.ForeColor = Color.Firebrick;
+                break;
             case SunshineAccess.Ok:
-                ShowSunshine(access, "Sunshine: ✔ ready for streaming", null);
+                ShowSunshine(access, "Sunshine: ✔ ready for streaming" + (version.Version is { } v ? $" ({v})" : ""), null);
                 break;
             case SunshineAccess.NotRunning:
                 ShowSunshine(access, "Sunshine: ✖ installed but not running (start the \"SunshineService\" service or reboot).", "Check again");
@@ -319,6 +337,17 @@ internal sealed class MainForm : Form
                 ShowSunshine(access, "Sunshine: PocketPC needs your Sunshine login to approve phones.", "Enter Sunshine login…");
                 break;
         }
+    }
+
+    /// <summary>A red warning while Sunshine is too old; an orange note when its version can't be read.</summary>
+    private void ShowSunshineVersion(SunshineVersionCheck version)
+    {
+        var show = version.State != SunshineVersionState.Ok;
+        _sunshineVersion.Visible = show;
+        _sunshineDownload.Visible = version.TooOld;
+        _sunshineVersion.Text = version.TooOld ? "⚠ " + version.Message : version.Message;
+        _sunshineVersion.ForeColor = version.TooOld ? Color.Firebrick : Color.DarkOrange;
+        _sunshineVersion.Font = new Font(Font, version.TooOld ? FontStyle.Bold : FontStyle.Regular);
     }
 
     private void ShowSunshine(SunshineAccess? access, string text, string? action)

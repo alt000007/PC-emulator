@@ -24,6 +24,9 @@ public sealed class SimulatedSunshine : ISunshineApi
 
     public bool SupportsClientUpdate { get; set; } = true;
 
+    /// <summary>What <see cref="GetVersionAsync"/> answers (null: the version can't be read).</summary>
+    public string? Version { get; set; } = SunshineVersionPolicy.MinimumText;
+
     public int CloseRunningAppCalls { get; private set; }
 
     public List<string> SubmittedPins { get; } = [];
@@ -146,4 +149,7 @@ public sealed class SimulatedSunshine : ISunshineApi
         Access = SunshineAccess.Ok;
         return Task.FromResult(true);
     }
+
+    public Task<string?> GetVersionAsync(CancellationToken ct = default) =>
+        Task.FromResult(Access == SunshineAccess.Ok ? Version : null);
 }

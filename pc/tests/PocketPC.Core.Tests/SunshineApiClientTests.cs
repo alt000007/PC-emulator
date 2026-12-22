@@ -81,6 +81,8 @@ public sealed class SunshineApiClientTests : IAsyncLifetime
                      body.RootElement.GetProperty("name").GetString() == "PocketPC A (abc123)";
             return Results.Text(ok ? """{"status":true}""" : """{"status":false}""", "application/json");
         });
+        _app.MapGet("/api/config", () => Results.Text(
+            """{"platform":"windows","status":true,"version":"2026.906.222525","port":47989}""", "application/json"));
         _app.MapPost("/api/clients/update", () => Results.Text("""{"status":true}""", "application/json"));
         _app.MapPost("/api/clients/unpair", () => Results.Text("""{"status":"true"}""", "application/json"));
         _app.MapPost("/api/apps/close", () => Results.Text("""{"status":true}""", "application/json"));
@@ -113,6 +115,20 @@ public sealed class SunshineApiClientTests : IAsyncLifetime
 
         _serverLogin = null;
         Assert.Equal(SunshineAccess.NeedsInitialSetup, await client.CheckAccessAsync());
+    }
+
+    [Fact]
+    public async Task Reads_the_version_from_the_config_page_and_null_without_a_login()
+    {
+        using var client = Client();
+        Assert.Equal("2026.906.222525", await client.GetVersionAsync());
+        Assert.Contains("GET /api/config", _requests);
+
+        _clientLogin = new("admin", "wrong");
+        Assert.Null(await client.GetVersionAsync());
+
+        using var nothing = new SunshineApiClient(new Uri("https://127.0.0.1:1/"), () => null, null);
+        Assert.Null(await nothing.GetVersionAsync());
     }
 
     [Fact]

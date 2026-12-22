@@ -65,5 +65,17 @@ internal sealed class SunshineConnection : ISunshineApi, IDisposable
     public Task<bool> CreateInitialLoginAsync(SunshineLogin login, CancellationToken ct = default) =>
         _client!.CreateInitialLoginAsync(login, ct);
 
+    public Task<string?> GetVersionAsync(CancellationToken ct = default) => _client!.GetVersionAsync(ct);
+
+    /// <summary>
+    /// Is Sunshine new enough? Asks the running Sunshine first (needs the login), then reads the installed version
+    /// (Windows' uninstall entry, sunshine.exe's version resource) so a stopped or not-yet-set-up Sunshine is checked too.
+    /// </summary>
+    public async Task<SunshineVersionCheck> CheckVersionAsync(CancellationToken ct = default)
+    {
+        var running = await GetVersionAsync(ct);
+        return SunshineVersionPolicy.CheckFirst(running, SunshineInstalledVersion.Read(Installation));
+    }
+
     public void Dispose() => _client?.Dispose();
 }
