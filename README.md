@@ -5,6 +5,9 @@ Use your Windows PC and play PC games on your Android phone:
 1. **Stream from your PC** (main mode), built on Sunshine + Moonlight.
 2. **Run Windows programs locally on the phone**, built on Wine + Box64/FEX (Winlator-based). *(Coming in a later step.)*
 
+**New here? Follow the [setup guide](docs/SETUP.md):** every step on the PC and the phone, and what to do when something
+goes wrong.
+
 ## Status
 
 | Step | State |
@@ -1193,10 +1196,15 @@ fixed and covered by an automated test; 🖐 = checked by hand or in CI on Windo
 | Phone: PC unreachable | Can't reset the phone's own settings | Reset works without the PC (phone only) | Remote tab › Reset settings | 🖐 |
 
 ## Quick start
+The short version. The [setup guide](docs/SETUP.md) explains every step.
 
 ### On the PC (once)
-1. Open this repository's **Actions** tab, open the latest green run, and download **PocketPC-Windows** (or take it from **Releases**). Unzip it.
-2. Right-click `install-pc.ps1` → **Run with PowerShell** and approve the admin prompt. It:
+1. From **Releases**, download `PocketPC.exe`, `install-pc.ps1` and `SHA256SUMS.txt` into your **Downloads** folder.
+2. Open **Windows PowerShell** from the Start menu, run this line and approve the admin prompt:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\install-pc.ps1"
+   ```
+   (Right-click → **Run with PowerShell** doesn't work: Windows blocks downloaded scripts started that way.) It:
    - installs **Sunshine** (with `winget`), or updates it when it's older than **2026.906.222525** (older versions
      have known security holes; if it can't update, it says so in red and the PocketPC window warns too)
    - offers the virtual gamepad driver **ViGEmBus** (needed for the on-screen controller in games; answer **Y**)
