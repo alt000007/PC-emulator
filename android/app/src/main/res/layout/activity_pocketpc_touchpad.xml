@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- PocketPC touchpad: the phone as the PC's mouse and keyboard, through PocketPC on the PC. -->
+<!-- PocketPC touchpad: the phone as the PC's mouse and keyboard, through PocketPC on the PC.
+     Upright as written here: the pad, then the buttons under it. Sideways TouchpadActivity.applyShape() turns the body
+     into a row: the pad on the left, the buttons on the right (the screen isn't recreated, so the connection stays). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -61,108 +63,127 @@
         android:layout_height="wrap_content"
         android:visibility="gone" />
 
-    <com.pocketpc.app.TouchpadView
-        android:id="@+id/pocketpcTouchpadPad"
+    <!-- The pad and its buttons: a column upright, a row sideways (see applyShape) -->
+    <LinearLayout
+        android:id="@+id/pocketpcTouchpadBody"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:orientation="vertical">
 
-    <!-- Mouse buttons: press and hold like real ones (hold Left and move a finger on the pad to drag) -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="64dp"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
+        <com.pocketpc.app.TouchpadView
+            android:id="@+id/pocketpcTouchpadPad"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="8dp"
+            android:layout_weight="1" />
 
-        <Button
-            android:id="@+id/pocketpcTouchpadLeft"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="2"
-            android:text="@string/pocketpc_touchpad_left" />
-
-        <Button
-            android:id="@+id/pocketpcTouchpadMiddle"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:text="@string/pocketpc_touchpad_middle" />
-
-        <Button
-            android:id="@+id/pocketpcTouchpadRight"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="2"
-            android:text="@string/pocketpc_touchpad_right" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <ToggleButton
-            android:id="@+id/pocketpcTouchpadHold"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:textOff="@string/pocketpc_touchpad_hold"
-            android:textOn="@string/pocketpc_touchpad_holding" />
-
-        <!-- Right-click button: tap, and the next tap on the pad is a right click (or every tap: sticky); hold for
-             middle click. Shows a bold R on amber while on. -->
-        <Button
-            android:id="@+id/pocketpcTouchpadRightClick"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="0dp"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:contentDescription="@string/pocketpc_quick_right_click_description"
-            android:text="@string/pocketpc_quick_right_click_icon" />
-
-        <Button
-            android:id="@+id/pocketpcTouchpadKeyboard"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/pocketpc_touchpad_keyboard" />
-
-        <!-- Beside the keyboard: lock the PC in one tap, and the PC screens' brightness (QuickControls) -->
-        <Button
-            android:id="@+id/pocketpcTouchpadLock"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="0dp"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:contentDescription="@string/pocketpc_quick_lock_description"
-            android:text="@string/pocketpc_quick_lock_label" />
-
-        <Button
-            android:id="@+id/pocketpcTouchpadBrightness"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="0dp"
-            android:paddingLeft="16dp"
-            android:paddingRight="16dp"
-            android:contentDescription="@string/pocketpc_quick_brightness_description"
-            android:text="@string/pocketpc_quick_brightness_icon" />
-    </LinearLayout>
-
-    <!-- Shortcuts, filled in from code -->
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:scrollbars="none">
-
+        <!-- Everything you press: mouse buttons, Hold, R, keyboard, lock, brightness, shortcuts -->
         <LinearLayout
-            android:id="@+id/pocketpcTouchpadShortcuts"
-            android:layout_width="wrap_content"
+            android:id="@+id/pocketpcTouchpadPanel"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
+            android:orientation="vertical">
+
+            <!-- Mouse buttons: press and hold like real ones (hold Left and move a finger on the pad to drag).
+                 Sideways they grow to fill the panel's free height. -->
+            <LinearLayout
+                android:id="@+id/pocketpcTouchpadMouseRow"
+                android:layout_width="match_parent"
+                android:layout_height="64dp"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/pocketpcTouchpadLeft"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="2"
+                    android:text="@string/pocketpc_touchpad_left" />
+
+                <Button
+                    android:id="@+id/pocketpcTouchpadMiddle"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:text="@string/pocketpc_touchpad_middle" />
+
+                <Button
+                    android:id="@+id/pocketpcTouchpadRight"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="2"
+                    android:text="@string/pocketpc_touchpad_right" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <ToggleButton
+                    android:id="@+id/pocketpcTouchpadHold"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textOff="@string/pocketpc_touchpad_hold"
+                    android:textOn="@string/pocketpc_touchpad_holding" />
+
+                <!-- Right-click button: tap, and the next tap on the pad is a right click (or every tap: sticky);
+                     hold for middle click. Shows a bold R on amber while on. -->
+                <Button
+                    android:id="@+id/pocketpcTouchpadRightClick"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:contentDescription="@string/pocketpc_quick_right_click_description"
+                    android:text="@string/pocketpc_quick_right_click_icon" />
+
+                <Button
+                    android:id="@+id/pocketpcTouchpadKeyboard"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/pocketpc_touchpad_keyboard" />
+
+                <!-- Beside the keyboard: lock the PC in one tap, and the PC screens' brightness (QuickControls) -->
+                <Button
+                    android:id="@+id/pocketpcTouchpadLock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:contentDescription="@string/pocketpc_quick_lock_description"
+                    android:text="@string/pocketpc_quick_lock_label" />
+
+                <Button
+                    android:id="@+id/pocketpcTouchpadBrightness"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minWidth="0dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:contentDescription="@string/pocketpc_quick_brightness_description"
+                    android:text="@string/pocketpc_quick_brightness_icon" />
+            </LinearLayout>
+
+            <!-- Shortcuts, filled in from code -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/pocketpcTouchpadShortcuts"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Debug trace (Settings → Debug trace): phone touch → sent → PC received → done → result -->
     <TextView

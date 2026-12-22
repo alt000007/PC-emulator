@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -87,6 +88,8 @@ public class TouchpadActivity extends Activity {
     private final ArrayDeque<String> traceLines = new ArrayDeque<>();
     private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT);
     private TouchpadGestures gestures;
+    /** Whether the screen is laid out sideways (the pad on the left, the buttons on the right); null before the first. */
+    private Boolean wideShape;
     /** The R button: the next tap on the pad (or every tap, sticky) is a right click. */
     private ClickMode clickMode;
     private boolean debug;
@@ -263,6 +266,72 @@ public class TouchpadActivity extends Activity {
         findViewById(R.id.pocketpcTouchpadSettings).setOnClickListener(v -> showSettings());
         buildShortcuts();
         trace.setVisibility(debug ? View.VISIBLE : View.GONE);
+        applyShape(getResources().getConfiguration());
+    }
+
+    /** The phone turned, or the window changed size (split screen): the screen isn't recreated, so the connection stays. */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyShape(newConfig);
+    }
+
+    /**
+     * Upright: the pad on top, the buttons under it (as in the layout file). Sideways: the pad on the left and the
+     * buttons on the right (about 45 % of the width, as wide as the upright screen on a phone), with the Left / Middle /
+     * Right buttons growing to fill the height, so the pad keeps nearly the whole height instead of a thin strip.
+     * Changing shape lets go of anything held first (a drag, Hold), like the stream does when the phone turns.
+     */
+    private void applyShape(Configuration config) {
+        boolean wide = config.screenWidthDp > config.screenHeightDp;
+        if (wideShape != null && wideShape == wide) {
+            return;
+        }
+        if (wideShape != null && gestures != null) {
+            gestures.reset(); // nothing stays held across a turn
+        }
+        wideShape = wide;
+        float density = getResources().getDisplayMetrics().density;
+        int gap = (int) (8 * density);
+        LinearLayout body = findViewById(R.id.pocketpcTouchpadBody);
+        View panel = findViewById(R.id.pocketpcTouchpadPanel);
+        View mouseRow = findViewById(R.id.pocketpcTouchpadMouseRow);
+        body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+
+        LinearLayout.LayoutParams padParams = (LinearLayout.LayoutParams) pad.getLayoutParams();
+        LinearLayout.LayoutParams panelParams = (LinearLayout.LayoutParams) panel.getLayoutParams();
+        LinearLayout.LayoutParams rowParams = (LinearLayout.LayoutParams) mouseRow.getLayoutParams();
+        if (wide) {
+            padParams.width = 0;
+            padParams.height = LinearLayout.LayoutParams.MATCH_PARENT;
+            padParams.weight = 55;
+            panelParams.width = 0;
+            panelParams.height = LinearLayout.LayoutParams.MATCH_PARENT;
+            panelParams.weight = 45;
+            panelParams.leftMargin = gap;
+            panelParams.topMargin = gap;
+            rowParams.height = 0;
+            rowParams.weight = 1; // the mouse buttons take the panel's free height
+            rowParams.topMargin = 0;
+        } else {
+            padParams.width = LinearLayout.LayoutParams.MATCH_PARENT;
+            padParams.height = 0;
+            padParams.weight = 1;
+            panelParams.width = LinearLayout.LayoutParams.MATCH_PARENT;
+            panelParams.height = LinearLayout.LayoutParams.WRAP_CONTENT;
+            panelParams.weight = 0;
+            panelParams.leftMargin = 0;
+            panelParams.topMargin = 0;
+            rowParams.height = (int) (64 * density);
+            rowParams.weight = 0;
+            rowParams.topMargin = gap;
+        }
+        padParams.topMargin = gap;
+        // At least as tall as upright, so the buttons stay easy to hit on a short window.
+        mouseRow.setMinimumHeight((int) (64 * density));
+        pad.setLayoutParams(padParams);
+        panel.setLayoutParams(panelParams);
+        mouseRow.setLayoutParams(rowParams);
     }
 
     @Override
