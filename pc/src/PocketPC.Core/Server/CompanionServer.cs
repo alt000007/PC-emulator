@@ -392,7 +392,8 @@ public sealed class CompanionServer : IAsyncDisposable
         remote.MapPost("/command", async (RemoteCommandRequest request, HttpContext http) =>
         {
             var d = (PairedDevice)http.Items[DeviceItemKey]!;
-            if (RequireFreshUnlock(http, d, RiskyActions.Describe(request.Action, request.Args)) is { } refused)
+            var covered = RiskyActions.CoveredByTouchpad(request.Action) && _remote.Touchpad?.IsOpenFor(d.Id) == true;
+            if (!covered && RequireFreshUnlock(http, d, RiskyActions.Describe(request.Action, request.Args)) is { } refused)
             {
                 return refused;
             }

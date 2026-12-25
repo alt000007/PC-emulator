@@ -11,6 +11,9 @@ namespace PocketPC.Core.Remote.Input;
 /// input on the PC and tells the phone, at once, when its input can't reach the PC and why.
 /// <list type="bullet">
 /// <item>Only mouse buttons can stay held (dragging). Keys and shortcuts are pressed and let go of in one go.</item>
+/// <item>The phone's sticky modifiers (Ctrl, Shift, Alt, Win) come with each message (<c>m</c>) and are held only around
+/// that key, click, drag or scroll, never while nothing happens. A locked one (<c>keep</c>) stays down a moment longer
+/// (<see cref="ModifierLinger"/>), so Alt locked and Tab, Tab, Tab walks through the windows.</item>
 /// <item>Everything this connection holds is let go of when it ends, when the phone goes quiet
 /// (<see cref="QuietRelease"/>), when someone uses the PC's own mouse or keyboard, and on the emergency stop.</item>
 /// <item>Every click, button, key and shortcut goes to the command log with its result; pointer movement and scrolling
@@ -31,6 +34,13 @@ public sealed class TouchpadSession
     public const int MaxMove = 4000;
     public const int MaxWheel = 2400;
     public const int MaxText = 500;
+    public const int MaxNudge = 50;
+
+    /// <summary>What this PC can do beyond the first version; the phone hides what's missing.</summary>
+    public static readonly IReadOnlyList<string> Features = ["modifiers", "char", "nudge", "app"];
+
+    /// <summary>A locked modifier is let go of this long after the last key, click or scroll with it.</summary>
+    public static readonly TimeSpan ModifierLinger = TimeSpan.FromMilliseconds(1200);
 
     /// <summary>Events a second before pointer movement is dropped (phones send 60–120 a second at most).</summary>
     public const int MaxEventsPerSecond = 400;
@@ -40,7 +50,13 @@ public sealed class TouchpadSession
     private readonly Action<string, string> _log;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
+    private readonly PendingReleases _releases;
     private readonly HashSet<PointerButton> _held = [];
+
+    /// <summary>Modifiers held for the phone now, in the order they were pressed.</summary>
+    private readonly List<ushort> _modifiers = [];
+    private long _modifiersUsed;
+    private bool _keyPressedWithModifiers;
     private readonly Counts _counts = new();
     private InputProbe _probe = InputProbe.Clear;
     private long _probedAt = long.MinValue;
@@ -53,19 +69,25 @@ public sealed class TouchpadSession
 
     /// <param name="gate">The PC's own reasons to refuse phone input now (<c>phone_input_off</c>, <c>safe_mode</c>, <c>local_input</c>), or null.</param>
     /// <param name="log">Writes one command log line: what, result.</param>
-    public TouchpadSession(IInputInjector injector, Func<string?> gate, Action<string, string> log, ILogger? logger = null, TimeProvider? time = null)
+    /// <param name="releases">Shared by the PC's connections, so a release Windows dropped is retried after this one ended.</param>
+    public TouchpadSession(IInputInjector injector, Func<string?> gate, Action<string, string> log, ILogger? logger = null,
+        TimeProvider? time = null, PendingReleases? releases = null)
     {
         _injector = injector;
         _gate = gate;
         _log = log;
         _logger = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
+        _releases = releases ?? new PendingReleases(injector, _time);
         _lastMessage = _time.GetTimestamp();
         _windowStart = _lastMessage;
     }
 
     /// <summary>Mouse buttons held by this connection now.</summary>
     public IReadOnlyCollection<PointerButton> Held => _held.ToList();
+
+    /// <summary>Modifier keys held by this connection now.</summary>
+    public IReadOnlyCollection<ushort> HeldModifiers => _modifiers.ToList();
 
     public long Injected => _injected;
 
@@ -75,7 +97,7 @@ public sealed class TouchpadSession
         var screen = _injector.Screen;
         return
         [
-            new { t = "hello", v = ProtocolVersion, screen = new { w = screen.Width, h = screen.Height }, elevated = _injector.Elevated },
+            new { t = "hello", v = ProtocolVersion, screen = new { w = screen.Width, h = screen.Height }, elevated = _injector.Elevated, features = Features },
             StatusMessage(Evaluate(force: true)),
         ];
     }
@@ -165,7 +187,8 @@ public sealed class TouchpadSession
     public IReadOnlyList<object> Poll()
     {
         var replies = new List<object>();
-        if (_held.Count > 0 && _time.GetElapsedTime(_lastMessage) >= QuietRelease)
+        LetGoOfIdleModifiers();
+        if (_held.Count + _modifiers.Count > 0 && _time.GetElapsedTime(_lastMessage) >= QuietRelease)
         {
             var released = ReleaseAll("phone went quiet");
             replies.Add(new { t = "released", what = released, why = "quiet" });
@@ -175,10 +198,10 @@ public sealed class TouchpadSession
         return replies;
     }
 
-    /// <summary>Lets go of every button this connection holds. Returns what was let go of.</summary>
+    /// <summary>Lets go of every button and modifier key this connection holds. Returns what was let go of.</summary>
     public IReadOnlyList<string> ReleaseAll(string why)
     {
-        if (_held.Count == 0)
+        if (_held.Count + _modifiers.Count == 0)
         {
             return [];
         }
@@ -186,11 +209,13 @@ public sealed class TouchpadSession
         var released = new List<string>();
         foreach (var button in _held.ToList())
         {
-            _injector.Button(button, down: false);
+            _releases.Release(button);
             released.Add(Name(button) + " button");
         }
 
         _held.Clear();
+        released.AddRange(_modifiers.Select(m => KeyCombos.ModifierName(m) + " key"));
+        ReleaseModifiers();
         _log("input.release", why + ": let go of " + string.Join(", ", released));
         _logger.LogInformation("Touchpad: {Why}; let go of {Released}", why, string.Join(", ", released));
         return released;
@@ -224,7 +249,15 @@ public sealed class TouchpadSession
                 var v = message.TryGetProperty("v", out _) ? Int(message, "v", -MaxWheel, MaxWheel) : 0;
                 var h = message.TryGetProperty("h", out _) ? Int(message, "h", -MaxWheel, MaxWheel) : 0;
                 _counts.Scrolls++;
-                return v == 0 && h == 0 ? "ok" : Inject(() => _injector.Wheel(v, h), null);
+                return v == 0 && h == 0 ? "ok" : Inject(() => _injector.Wheel(v, h), null, Modifiers(message));
+            }
+
+            case "nudge":
+            {
+                var dx = Int(message, "dx", -MaxNudge, MaxNudge);
+                var dy = Int(message, "dy", -MaxNudge, MaxNudge);
+                _counts.Moves++;
+                return Inject(() => _injector.Nudge(dx, dy), null);
             }
 
             case "button":
@@ -239,12 +272,21 @@ public sealed class TouchpadSession
                         return "ok";
                     }
 
-                    var result = Inject(() => _injector.Button(button, true), $"input.button {Name(button)} down");
-                    if (result == "ok")
-                    {
-                        _held.Add(button);
-                    }
+                    // The modifiers stay down for the whole drag (Ctrl+drag copies where it is dropped).
+                    var result = Inject(
+                        () =>
+                        {
+                            _releases.Forget(button);
+                            var pressed = _injector.Button(button, true);
+                            if (pressed)
+                            {
+                                _held.Add(button);
+                            }
 
+                            return pressed;
+                        },
+                        "input.button " + With(message) + Name(button) + " down",
+                        Modifiers(message));
                     return result;
                 }
 
@@ -254,7 +296,12 @@ public sealed class TouchpadSession
                 }
 
                 // Letting go is always sent, blocked or not: never leave a button held.
-                var ok = _injector.Button(button, false);
+                var ok = _releases.Release(button);
+                if (_held.Count == 0 && !Modifiers(message).Keep)
+                {
+                    ReleaseModifiers();
+                }
+
                 _log($"input.button {Name(button)} up", ok ? "ok" : "failed");
                 return ok ? "ok" : "failed";
             }
@@ -276,7 +323,8 @@ public sealed class TouchpadSession
 
                         return ok;
                     },
-                    count == 1 ? $"input.click {Name(button)}" : $"input.click {Name(button)} ×{count}");
+                    "input.click " + With(message) + (count == 1 ? Name(button) : $"{Name(button)} ×{count}"),
+                    Modifiers(message));
             }
 
             case "key":
@@ -291,8 +339,31 @@ public sealed class TouchpadSession
                     return "refused: " + error;
                 }
 
+                var modifiers = Modifiers(message);
+                if (IsCtrlAltDel(keys, modifiers.Keys))
+                {
+                    replies.Add(Error("ctrl_alt_del", "Windows only accepts Ctrl+Alt+Del from a real keyboard. Use ctrl+shift+esc for Task Manager."));
+                    _log("input.key " + With(message) + Clean(name), "refused: ctrl_alt_del");
+                    return "refused: ctrl_alt_del";
+                }
+
                 _counts.Keys++;
-                return Inject(() => PressCombo(keys), "input.key " + name!.ToLowerInvariant());
+                return Inject(() => PressCombo(keys), "input.key " + With(message) + name!.ToLowerInvariant(), modifiers);
+            }
+
+            // A letter typed on the phone's keyboard while a modifier is on: the key for it on this PC's keyboard layout,
+            // so Ctrl+Z is undo wherever Z sits. Logged without the character: with only Shift on it is typed text.
+            case "char":
+            {
+                var raw = message.TryGetProperty("c", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
+                if (raw.Length != 1 || char.IsControl(raw[0]))
+                {
+                    throw new FormatException("c");
+                }
+
+                var modifiers = Modifiers(message);
+                _counts.Keys++;
+                return Inject(() => PressCharacter(raw[0]), "input.key " + With(message) + "(typed)", modifiers);
             }
 
             case "text":
@@ -307,7 +378,7 @@ public sealed class TouchpadSession
                 _counts.Characters += raw.Length;
 
                 // Typed text is never logged, only its length (it may be a password).
-                return Inject(() => TypeText(raw), $"input.text ({raw.Length} characters)");
+                return Inject(() => TypeText(raw), $"input.text ({raw.Length} characters)", NoModifiers);
             }
 
             case "release":
@@ -326,17 +397,143 @@ public sealed class TouchpadSession
     private bool PressCombo(IReadOnlyList<ushort> keys)
     {
         var ok = true;
-        foreach (var key in keys)
+        var press = keys.Where(k => !_modifiers.Contains(k)).ToList(); // a sticky modifier is down already
+        foreach (var key in press)
         {
+            _releases.Forget(key);
             ok &= _injector.Key(key, true);
         }
 
-        for (var k = keys.Count - 1; k >= 0; k--)
+        for (var k = press.Count - 1; k >= 0; k--)
         {
-            ok &= _injector.Key(keys[k], false);
+            ok &= _releases.Release(press[k]);
         }
 
+        _keyPressedWithModifiers = true;
         return ok;
+    }
+
+    private bool PressCharacter(char character)
+    {
+        // The phone's keyboard may send a capital at the start of a sentence: Ctrl+Z must not become Ctrl+Shift+Z.
+        if (_injector.KeyFor(char.ToLowerInvariant(character)) is not { } stroke)
+        {
+            return _injector.Text(character.ToString()); // no key for it here (an emoji): type it as it is
+        }
+
+        var keys = new List<ushort>();
+        if (stroke.AltGr)
+        {
+            keys.Add(KeyCombos.Control);
+            keys.Add(KeyCombos.Alt);
+        }
+
+        if (stroke.Shift)
+        {
+            keys.Add(KeyCombos.Shift);
+        }
+
+        keys.Add(stroke.Key);
+        return PressCombo(keys);
+    }
+
+    // ---- Sticky modifiers ----
+
+    private static readonly (IReadOnlyList<ushort> Keys, bool Keep) NoModifiers = ([], false);
+
+    /// <summary>The message's modifiers (<c>"m": ["ctrl", "shift"]</c>) and whether they are locked on the phone (<c>keep</c>).</summary>
+    private static (IReadOnlyList<ushort> Keys, bool Keep) Modifiers(JsonElement message)
+    {
+        if (!message.TryGetProperty("m", out var list) || list.ValueKind == JsonValueKind.Null)
+        {
+            return NoModifiers;
+        }
+
+        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > 4)
+        {
+            throw new FormatException("m");
+        }
+
+        var keys = new List<ushort>();
+        foreach (var item in list.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String || !KeyCombos.TryParseModifier(item.GetString(), out var key))
+            {
+                throw new FormatException("m");
+            }
+
+            if (!keys.Contains(key))
+            {
+                keys.Add(key);
+            }
+        }
+
+        return (keys, message.TryGetProperty("keep", out var keep) && keep.ValueKind == JsonValueKind.True);
+    }
+
+    /// <summary>"ctrl+shift+", for the log.</summary>
+    private static string With(JsonElement message) =>
+        string.Concat(Modifiers(message).Keys.Select(k => KeyCombos.ModifierName(k) + "+"));
+
+    private static bool IsCtrlAltDel(IReadOnlyList<ushort> keys, IReadOnlyList<ushort> modifiers)
+    {
+        var all = keys.Concat(modifiers).ToHashSet();
+        return all.Contains(KeyCombos.Control) && all.Contains(KeyCombos.Alt) && all.Contains(0x2E);
+    }
+
+    /// <summary>Holds exactly these modifiers: lets go of the others, presses what's missing.</summary>
+    private void HoldModifiers(IReadOnlyList<ushort> wanted)
+    {
+        if (_modifiers.Any(m => !wanted.Contains(m)))
+        {
+            ReleaseModifiers(wanted);
+        }
+
+        foreach (var key in wanted.Where(k => !_modifiers.Contains(k)))
+        {
+            if (_modifiers.Count == 0)
+            {
+                _keyPressedWithModifiers = false;
+            }
+
+            _releases.Forget(key);
+            _modifiers.Add(key); // before pressing: whatever happens next, it is let go of
+            _injector.Key(key, true);
+        }
+    }
+
+    private void ReleaseModifiers(IReadOnlyList<ushort>? except = null)
+    {
+        if (_modifiers.Count == 0)
+        {
+            return;
+        }
+
+        if (!_keyPressedWithModifiers && (_modifiers.Contains(KeyCombos.Alt) || _modifiers.Contains(KeyCombos.Win)))
+        {
+            // Only clicked or scrolled with Alt or Win: without this, letting go would open the menu bar or Start.
+            _injector.Key(KeyCombos.Unassigned, true);
+            _injector.Key(KeyCombos.Unassigned, false);
+            _keyPressedWithModifiers = true;
+        }
+
+        for (var i = _modifiers.Count - 1; i >= 0; i--)
+        {
+            if (except?.Contains(_modifiers[i]) != true)
+            {
+                _releases.Release(_modifiers[i]);
+                _modifiers.RemoveAt(i);
+            }
+        }
+    }
+
+    /// <summary>A locked modifier with nothing done for a moment is let go of; the next key or click presses it again.</summary>
+    private void LetGoOfIdleModifiers()
+    {
+        if (_modifiers.Count > 0 && _held.Count == 0 && _time.GetElapsedTime(_modifiersUsed) >= ModifierLinger)
+        {
+            ReleaseModifiers();
+        }
     }
 
     private bool TypeText(string raw)
@@ -374,8 +571,11 @@ public sealed class TouchpadSession
         return ok;
     }
 
-    /// <summary>Sends input unless the PC refuses it now; logs discrete actions. Returns "ok", "blocked: reason" or "failed".</summary>
-    private string Inject(Func<bool> send, string? logWhat)
+    /// <summary>
+    /// Sends input unless the PC refuses it now; logs discrete actions. Returns "ok", "blocked: reason" or "failed".
+    /// <paramref name="modifiers"/>: held around it (null: pointer movement, which leaves the modifiers as they are).
+    /// </summary>
+    private string Inject(Func<bool> send, string? logWhat, (IReadOnlyList<ushort> Keys, bool Keep)? modifiers = null)
     {
         var status = Evaluate(force: false);
         string result;
@@ -384,15 +584,33 @@ public sealed class TouchpadSession
             _counts.Blocked++;
             result = "blocked: " + reason;
         }
-        else if (send())
-        {
-            _injected++;
-            result = "ok";
-        }
         else
         {
-            _counts.Failed++;
-            result = "failed";
+            // Something else during a drag (a scroll) keeps the drag's modifiers.
+            if (modifiers is { } m && (_held.Count == 0 || m.Keys.Count > 0))
+            {
+                HoldModifiers(m.Keys);
+            }
+
+            if (send())
+            {
+                _injected++;
+                result = "ok";
+            }
+            else
+            {
+                _counts.Failed++;
+                result = "failed";
+            }
+
+            if (modifiers is { } used)
+            {
+                _modifiersUsed = _time.GetTimestamp();
+                if (!used.Keep && _held.Count == 0)
+                {
+                    ReleaseModifiers();
+                }
+            }
         }
 
         if (logWhat is not null)
@@ -408,7 +626,7 @@ public sealed class TouchpadSession
         var own = _gate();
         if (own is not null)
         {
-            if (_held.Count > 0)
+            if (_held.Count + _modifiers.Count > 0)
             {
                 ReleaseAll(own switch
                 {
@@ -434,6 +652,11 @@ public sealed class TouchpadSession
             }
 
             _probedAt = now;
+        }
+
+        if (_probe.BlockedReason is not null)
+        {
+            ReleaseModifiers(); // Windows may drop this now: it is sent again once the window in front takes input
         }
 
         return (_probe.BlockedReason, _probe.Window);

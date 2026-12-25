@@ -12,6 +12,12 @@ public static class KeyCombos
     public const ushort Alt = 0x12;
     public const ushort Win = 0x5B;
 
+    /// <summary>
+    /// A key code no program uses. Pressed before Alt or Windows is let go of on its own, so Windows doesn't take
+    /// "Alt, nothing, let go" for "open the menu bar" (or the Start menu).
+    /// </summary>
+    public const ushort Unassigned = 0xE8;
+
     public const int MaxNameLength = 40;
 
     private static readonly Dictionary<string, ushort> Modifiers = new(StringComparer.Ordinal)
@@ -26,6 +32,12 @@ public static class KeyCombos
 
     /// <summary>Keys Windows needs flagged as "extended" (the arrows and the block above them, the Windows and menu keys).</summary>
     public static bool IsExtended(ushort vk) => vk is >= 0x21 and <= 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90;
+
+    /// <summary>The code of a modifier by name (<c>ctrl</c>, <c>alt</c>, <c>shift</c>, <c>win</c>).</summary>
+    public static bool TryParseModifier(string? name, out ushort key) => Modifiers.TryGetValue(name ?? "", out key);
+
+    /// <summary>A modifier's name, for messages and the log.</summary>
+    public static string ModifierName(ushort key) => Modifiers.FirstOrDefault(m => m.Value == key).Key ?? key.ToString("X2");
 
     /// <summary>
     /// Parses a key or shortcut name. Returns the modifiers (in press order) and the key, or an error: <c>ctrl_alt_del</c>
@@ -112,9 +124,16 @@ public static class KeyCombos
             ["pagedown"] = 0x22,
             ["printscreen"] = 0x2C,
             ["menu"] = 0x5D,
+
+            // Named, because '+' separates keys. The same key on every keyboard layout.
+            ["plus"] = 0xBB,
+            ["minus"] = 0xBD,
+            ["comma"] = 0xBC,
+            ["period"] = 0xBE,
         };
 
-        for (var i = 1; i <= 12; i++)
+        // F13 to F24 exist on no normal keyboard: handy as hotkeys in programs like OBS that clash with nothing.
+        for (var i = 1; i <= 24; i++)
         {
             keys["f" + i] = (ushort)(0x70 + i - 1);
         }

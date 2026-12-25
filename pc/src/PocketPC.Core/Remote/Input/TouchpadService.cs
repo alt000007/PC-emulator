@@ -64,6 +64,8 @@ public sealed class TouchpadService
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
+    private readonly PendingReleases _releases;
+    private readonly Dictionary<string, int> _openByDevice = new(StringComparer.Ordinal);
     private int _open;
 
     public TouchpadService(RemoteControl remote, IInputInjector injector, ITouchpadGate? gate, ILoggerFactory? loggerFactory = null, TimeProvider? time = null)
@@ -74,6 +76,25 @@ public sealed class TouchpadService
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger<TouchpadService>();
         _time = time ?? TimeProvider.System;
+        _releases = new PendingReleases(injector, _time);
+    }
+
+    /// <summary>Raised (on any thread) when a phone opened or closed the touchpad.</summary>
+    public event EventHandler? OpenChanged;
+
+    /// <summary>
+    /// Says which program is in front, for the phone's per-program shortcuts. Only while a touchpad is open, and only the
+    /// program's name, like during a stream.
+    /// </summary>
+    public ForegroundAppWatcher? ForegroundApp { get; set; }
+
+    /// <summary>Whether this phone has the touchpad open: it confirmed the passkey for full control of the PC.</summary>
+    public bool IsOpenFor(string deviceId)
+    {
+        lock (_openByDevice)
+        {
+            return _openByDevice.ContainsKey(deviceId);
+        }
     }
 
     public int OpenSessions => Volatile.Read(ref _open);
@@ -93,13 +114,17 @@ public sealed class TouchpadService
 
         using var socket = await http.WebSockets.AcceptWebSocketAsync();
         using var watching = _gate?.BeginTouchpad();
+        using var foreground = ForegroundApp?.BeginWatch();
         Interlocked.Increment(ref _open);
+        CountOpen(device.Id, 1);
         var session = new TouchpadSession(
             _injector,
             () => _gate?.TouchpadBlocked(),
             (what, result) => _commands.LogEvent(device, address, what, result),
             _loggerFactory.CreateLogger<TouchpadSession>(),
-            _time);
+            _time,
+            _releases);
+        ForegroundApp? sentApp = null;
         var sessionLock = new object();
         var sendLock = new SemaphoreSlim(1, 1);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
@@ -183,6 +208,11 @@ public sealed class TouchpadService
                 }
 
                 await Send(Locked(session.Poll));
+                if (ForegroundApp?.Current is { } app && app != sentApp)
+                {
+                    sentApp = app;
+                    await Send([new { t = "app", app = app.App, name = app.Name }]);
+                }
             }
         });
 
@@ -252,6 +282,7 @@ public sealed class TouchpadService
             }
 
             Interlocked.Decrement(ref _open);
+            CountOpen(device.Id, -1);
             _commands.LogEvent(device, address, "input.touchpad", "closed (" + why + "): " + session.Summary());
             _logger.LogInformation("Touchpad closed for {Device}: {Why}", device.LogLabel, why);
             if (socket.State == WebSocketState.Open)
@@ -265,6 +296,31 @@ public sealed class TouchpadService
                 {
                 }
             }
+        }
+    }
+
+    private void CountOpen(string deviceId, int change)
+    {
+        lock (_openByDevice)
+        {
+            var count = _openByDevice.GetValueOrDefault(deviceId) + change;
+            if (count > 0)
+            {
+                _openByDevice[deviceId] = count;
+            }
+            else
+            {
+                _openByDevice.Remove(deviceId);
+            }
+        }
+
+        try
+        {
+            OpenChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Touchpad open/close handler failed");
         }
     }
 }

@@ -335,6 +335,42 @@ public sealed class SessionServerTests : IAsyncLifetime
         await WaitUntil(() => _pc.HeldButtons.Count == 0);
     }
 
+    [Fact]
+    public async Task An_open_touchpad_covers_the_clipboard_and_window_list_and_nothing_else()
+    {
+        using var desktop = new PocketPC.Core.Remote.Desktop.DesktopController(
+            _remote, new SimulatedDesktop(), () => null, _dir.Paths.Launcher, _dir.Paths.PointerSize);
+        var (client, cert, deviceId) = await PairNewPhone();
+        using var _ = client;
+        using var passkey = new TestPasskey();
+        var token = await passkey.RegisterAsync(client, deviceId);
+        using (var socket = await OpenTouchpad(cert, token))
+        {
+            await Receive(socket, "status");
+            for (var i = 0; i < 2; i++)
+            {
+                _time.Advance(TimeSpan.FromMinutes(4)); // the unlock is no longer fresh, the session still good
+                Assert.Equal(HttpStatusCode.OK, (await Command(client, "ping")).StatusCode);
+            }
+
+            Assert.Equal(HttpStatusCode.OK, (await Command(client, "windows.list")).StatusCode);
+            Assert.Equal("fresh_unlock_required", await ErrorOf(await Command(client, "power.action", new { action = "shutdown" })));
+
+            // Another phone's open touchpad doesn't count for this one.
+            var (other, _, otherId) = await PairNewPhone("Other");
+            using var __ = other;
+            using var otherPasskey = new TestPasskey();
+            await otherPasskey.RegisterAsync(other, otherId);
+            _time.Advance(TimeSpan.FromMinutes(4));
+            Assert.Equal("fresh_unlock_required", await ErrorOf(await Command(other, "windows.list")));
+            socket.Abort();
+        }
+
+        await WaitUntil(() => _remote.Touchpad!.OpenSessions == 0);
+        Assert.Equal("fresh_unlock_required", await ErrorOf(await Command(client, "windows.list")));
+        Assert.Equal(HttpStatusCode.OK, (await Command(client, "clipboard.set", new { text = "x" })).StatusCode);
+    }
+
     // ---- Helpers ----
 
     private sealed class FakeGate : ITouchpadGate

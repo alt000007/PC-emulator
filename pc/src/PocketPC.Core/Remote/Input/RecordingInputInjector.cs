@@ -28,6 +28,12 @@ public sealed class RecordingInputInjector : IInputInjector
     /// <summary>Set to <c>admin_window</c> or <c>secure_desktop</c> to refuse like Windows would.</summary>
     public InputProbe Block { get; set; } = InputProbe.Clear;
 
+    /// <summary>
+    /// Like Windows with an administrator window or a UAC prompt in front (<see cref="Block"/>): input is accepted but
+    /// does nothing, releases included.
+    /// </summary>
+    public bool DropWhileBlocked { get; set; }
+
     public (int X, int Y) Position
     {
         get
@@ -113,8 +119,36 @@ public sealed class RecordingInputInjector : IInputInjector
         }
     }
 
+    public bool Nudge(int dx, int dy)
+    {
+        lock (_lock)
+        {
+            _x = Math.Clamp(_x + dx, 0, Screen.Width - 1);
+            _y = Math.Clamp(_y + dy, 0, Screen.Height - 1);
+            _events.Add($"nudge {dx} {dy}");
+            return true;
+        }
+    }
+
+    /// <summary>A US keyboard's letters, digits and space, plus an Italian keyboard's è and @ (AltGr).</summary>
+    public KeyStroke? KeyFor(char character) => character switch
+    {
+        >= 'a' and <= 'z' => new KeyStroke(char.ToUpperInvariant(character), false, false),
+        >= '0' and <= '9' => new KeyStroke(character, false, false),
+        ' ' => new KeyStroke(0x20, false, false),
+        '!' => new KeyStroke('1', true, false),
+        'è' => new KeyStroke(0xBA, false, false),
+        '@' => new KeyStroke(0xC0, false, true),
+        _ => null,
+    };
+
     public bool Button(PointerButton button, bool down)
     {
+        if (Dropped())
+        {
+            return true;
+        }
+
         lock (_lock)
         {
             if (down)
@@ -144,6 +178,11 @@ public sealed class RecordingInputInjector : IInputInjector
 
     public bool Key(ushort virtualKey, bool down)
     {
+        if (Dropped())
+        {
+            return true;
+        }
+
         lock (_lock)
         {
             if (down)
@@ -169,4 +208,6 @@ public sealed class RecordingInputInjector : IInputInjector
             return true;
         }
     }
+
+    private bool Dropped() => DropWhileBlocked && Block.BlockedReason is not null;
 }

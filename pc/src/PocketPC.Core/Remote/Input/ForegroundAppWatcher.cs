@@ -94,6 +94,8 @@ public sealed class ForegroundAppWatcher : IDisposable
     private ForegroundApp? _reported;
     private ForegroundApp? _candidate;
     private int _candidateChecks;
+    private int _watchers;
+    private bool _streaming;
 
     public ForegroundAppWatcher(RemoteStateHub state, IForegroundAppProbe probe, ILogger? logger = null, TimeProvider? time = null)
     {
@@ -106,7 +108,34 @@ public sealed class ForegroundAppWatcher : IDisposable
         OnListenersChanged(this, EventArgs.Empty);
     }
 
-    /// <summary>Whether the program in front is being watched now (a phone streams).</summary>
+    /// <summary>The program in front as last settled, or null while nothing is watched.</summary>
+    public ForegroundApp? Current
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _reported;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Watches until disposed (a phone opened the touchpad, which gets <see cref="Current"/> over its own connection).
+    /// The live section still only exists while a phone streams.
+    /// </summary>
+    public IDisposable BeginWatch()
+    {
+        lock (_lock)
+        {
+            _watchers++;
+        }
+
+        OnListenersChanged(this, EventArgs.Empty);
+        return new Watch(this);
+    }
+
+    /// <summary>Whether the program in front is being watched now (a phone streams or has the touchpad open).</summary>
     public bool Watching
     {
         get
@@ -179,7 +208,7 @@ public sealed class ForegroundAppWatcher : IDisposable
                     _reported = now;
                     _candidate = null;
                     _candidateChecks = 0;
-                    publish = now;
+                    publish = _streaming ? now : null;
                 }
             }
 
@@ -217,6 +246,7 @@ public sealed class ForegroundAppWatcher : IDisposable
     {
         var streaming = _state.StreamingCount > 0;
         bool stopped;
+        ForegroundApp? known = null;
         lock (_lock)
         {
             if (_disposed)
@@ -224,26 +254,59 @@ public sealed class ForegroundAppWatcher : IDisposable
                 return;
             }
 
-            stopped = false;
-            if (streaming && _timer is null)
+            stopped = _streaming && !streaming;
+            if (streaming && !_streaming)
+            {
+                known = _reported; // already watching for a touchpad: the stream is told at once
+            }
+
+            _streaming = streaming;
+            var wanted = streaming || _watchers > 0;
+            if (wanted && _timer is null)
             {
                 _reported = null;
                 _candidate = null;
                 _candidateChecks = 0;
                 _timer = _time.CreateTimer(_ => Check(), null, TimeSpan.Zero, Interval);
             }
-            else if (!streaming && _timer is not null)
+            else if (!wanted && _timer is not null)
             {
                 _timer.Dispose();
                 _timer = null;
                 _reported = null;
-                stopped = true;
             }
         }
 
         if (stopped)
         {
             _state.Publish(Section, null); // nothing about programs leaves the PC without a stream
+        }
+        else if (known is not null)
+        {
+            _state.Publish(Section, new { app = known.App, name = known.Name });
+        }
+    }
+
+    private void EndWatch()
+    {
+        lock (_lock)
+        {
+            _watchers = Math.Max(0, _watchers - 1);
+        }
+
+        OnListenersChanged(this, EventArgs.Empty);
+    }
+
+    private sealed class Watch(ForegroundAppWatcher owner) : IDisposable
+    {
+        private int _ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0)
+            {
+                owner.EndWatch();
+            }
         }
     }
 }

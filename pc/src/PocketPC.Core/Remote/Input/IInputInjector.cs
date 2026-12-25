@@ -25,6 +25,9 @@ public sealed record InputProbe(string? BlockedReason, string? Window)
     public static readonly InputProbe Clear = new(null, null);
 }
 
+/// <summary>The key that types a character on the PC's keyboard layout, and the modifiers it needs (AltGr = Ctrl+Alt).</summary>
+public readonly record struct KeyStroke(ushort Key, bool Shift, bool AltGr);
+
 /// <summary>
 /// Sends mouse and keyboard input on the PC as if it came from a mouse and keyboard (SendInput on Windows; a recorder
 /// in tests and on the test host). Every method returns whether Windows accepted the input; acceptance doesn't mean a
@@ -52,6 +55,15 @@ public interface IInputInjector
 
     /// <summary>A Windows virtual-key press or release.</summary>
     bool Key(ushort virtualKey, bool down);
+
+    /// <summary>
+    /// The key for a character on the PC's current keyboard layout (for shortcuts typed on the phone's keyboard), or null
+    /// when no single key types it.
+    /// </summary>
+    KeyStroke? KeyFor(char character) => null;
+
+    /// <summary>Moves the pointer by exactly this many pixels (mouse speed and acceleration don't apply).</summary>
+    bool Nudge(int dx, int dy) => Move(dx, dy);
 
     /// <summary>Types text as Unicode characters (whatever the PC's keyboard layout).</summary>
     bool Text(string text);

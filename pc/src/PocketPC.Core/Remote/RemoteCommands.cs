@@ -113,6 +113,7 @@ public sealed partial class RemoteCommandRouter
     private static readonly JsonSerializerOptions LocalJson = new(JsonSerializerDefaults.Web);
 
     private readonly Dictionary<string, RemoteHandler> _handlers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Func<RemoteCall, string>> _logArgs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
     private readonly object _lock = new();
     private readonly CommandLog _log;
@@ -144,7 +145,10 @@ public sealed partial class RemoteCommandRouter
     /// <summary>Action names look like <c>display.setBrightness</c>: dotted lowerCamel words.</summary>
     public static bool IsValidActionName(string? action) => action is { Length: > 0 and <= 64 } && ActionName().IsMatch(action);
 
-    public void Register(string action, RemoteHandler handler)
+    /// <param name="logArgs">
+    /// What the command log shows instead of the arguments, for commands that carry something private (clipboard text).
+    /// </param>
+    public void Register(string action, RemoteHandler handler, Func<RemoteCall, string>? logArgs = null)
     {
         if (!IsValidActionName(action))
         {
@@ -157,13 +161,18 @@ public sealed partial class RemoteCommandRouter
             {
                 throw new InvalidOperationException($"Action '{action}' is already registered");
             }
+
+            if (logArgs is not null)
+            {
+                _logArgs[action] = logArgs;
+            }
         }
     }
 
     public async Task<RemoteReply> ExecuteAsync(PairedDevice device, string? address, string? action, JsonElement? args, CancellationToken ct)
     {
         var started = _time.GetTimestamp();
-        var argsText = args is { ValueKind: not JsonValueKind.Undefined } a ? a.GetRawText() : null;
+        var argsText = DescribeArgs(device, address, action, args, ct);
         var logAction = IsValidActionName(action) ? action! : $"(invalid action name: {action ?? "none"})";
 
         RemoteReply reply;
@@ -256,6 +265,30 @@ public sealed partial class RemoteCommandRouter
     /// <summary>Logs an action taken on the PC itself (tray menu, hotkey, automatic), e.g. source "tray".</summary>
     public void LogLocal(string source, string what, string result) =>
         _log.Write(new CommandLogEntry(_time.GetLocalNow(), $"PC ({source})", null, what, null, result));
+
+    /// <summary>The arguments for the log; a private command's own short description instead (never its arguments, even if they are wrong).</summary>
+    private string? DescribeArgs(PairedDevice device, string? address, string? action, JsonElement? args, CancellationToken ct)
+    {
+        Func<RemoteCall, string>? describe;
+        lock (_lock)
+        {
+            _logArgs.TryGetValue(action ?? "", out describe);
+        }
+
+        if (describe is null)
+        {
+            return args is { ValueKind: not JsonValueKind.Undefined } a ? a.GetRawText() : null;
+        }
+
+        try
+        {
+            return describe(new RemoteCall(device, address, action!, args is { ValueKind: JsonValueKind.Object } o ? o : EmptyObject(), ct));
+        }
+        catch (Exception)
+        {
+            return "(not shown)";
+        }
+    }
 
     private static JsonElement EmptyObject()
     {

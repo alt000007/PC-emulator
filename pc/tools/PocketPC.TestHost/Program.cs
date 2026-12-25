@@ -4,6 +4,7 @@ using PocketPC.Core.Devices;
 using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
+using PocketPC.Core.Remote.Desktop;
 using PocketPC.Core.Remote.Input;
 using PocketPC.Core.Remote.Safety;
 using PocketPC.Core.Security;
@@ -21,6 +22,8 @@ using PocketPC.TestHost;
 // recorder. Test-only actions: "test.input" (what the recorder holds, and {"block": "admin_window" | "secure_desktop" |
 // "none"} to answer like a PC with that in front), "test.realInput" (the person at the PC moves the mouse) and
 // "test.emergency" (Ctrl+Alt+Shift+P).
+// The desktop commands (clipboard, windows, quick launcher, pointer size) work on a desktop in memory; "test.desktop" shows
+// it and sets its clipboard and the program in front.
 
 var port = IntArg("--port") ?? CompanionSettings.DefaultPort;
 var uriFile = StringArg("--uri-file");
@@ -94,6 +97,25 @@ remote.Commands.Register("test.input", call =>
 });
 remote.Commands.Register("test.realInput", _ => Task.FromResult(RemoteReply.Ok(new { reported = localInput.UseRealMouse() })));
 remote.Commands.Register("test.emergency", async _ => RemoteReply.Ok(new { summary = await safety.EmergencyStopAsync("hotkey") }));
+var desktop = new SimulatedDesktop();
+using var desktopController = new DesktopController(remote, desktop, safety.TouchpadBlocked, paths.Launcher, paths.PointerSize,
+    loggerFactory.CreateLogger<DesktopController>());
+var foreground = new SimulatedForegroundApp();
+remote.Touchpad.ForegroundApp = new ForegroundAppWatcher(remote.State, foreground, loggerFactory.CreateLogger<ForegroundAppWatcher>());
+remote.Commands.Register("test.desktop", call =>
+{
+    if (call.Has("clipboard"))
+    {
+        desktop.Clipboard = call.GetString("clipboard") is "(private)" ? new ClipboardContent("private") : new ClipboardContent("text", call.GetString("clipboard"));
+    }
+
+    if (call.Has("app"))
+    {
+        foreground.App = ForegroundApp.From(call.GetString("app"), call.GetString("name"));
+    }
+
+    return Task.FromResult(RemoteReply.Ok(new { clipboard = desktop.Clipboard.Text, opened = desktop.Opened.ToList(), pointer = desktop.PointerSize }));
+});
 var pairing = new PairingWindow();
 var server = new CompanionServer(
     new CompanionServerOptions
@@ -154,3 +176,11 @@ string? StringArg(string name)
 }
 
 int? IntArg(string name) => StringArg(name) is { } s && int.TryParse(s, out var v) ? v : null;
+
+/// <summary>The program in front, as the tests say.</summary>
+internal sealed class SimulatedForegroundApp : IForegroundAppProbe
+{
+    public ForegroundApp? App { get; set; } = ForegroundApp.From("chrome", "Google Chrome");
+
+    public ForegroundApp? Current() => App;
+}

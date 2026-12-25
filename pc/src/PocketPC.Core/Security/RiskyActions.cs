@@ -8,11 +8,17 @@ namespace PocketPC.Core.Security;
 /// (a screenshot), taking over the mouse and keyboard (the touchpad, phone input on), running as administrator,
 /// switching this protection off, restoring a settings backup (a backup can hold weaker settings than the current
 /// ones) and a reset that forgets every paired phone. The ways out (emergency stop, normal resets, privacy off) never
-/// ask. A phone's restore also never weakens the protections in <see cref="Remote.Safety.SettingsBackups.Protections"/>.
+/// ask. Reading the PC's clipboard, its window titles and pinning something to the quick launcher ask too, unless the
+/// phone has the touchpad open (which asked already: <see cref="CoveredByTouchpad"/>). A phone's restore also never weakens the protections in <see cref="Remote.Safety.SettingsBackups.Protections"/>.
 /// </summary>
 public static class RiskyActions
 {
     public const string Touchpad = "the touchpad (mouse and keyboard)";
+
+    /// <summary>
+    /// Commands that show or do no more than the open touchpad can: a phone that confirmed the passkey for it isn't asked again.
+    /// </summary>
+    public static bool CoveredByTouchpad(string? action) => action is "clipboard.get" or "windows.list" or "launcher.add";
 
     /// <summary>What makes the command risky (shown on the phone), or null.</summary>
     public static string? Describe(string? action, JsonElement? args)
@@ -51,6 +57,12 @@ public static class RiskyActions
                 }
 
                 return null;
+            case "clipboard.get":
+                return "reading the PC's clipboard";
+            case "windows.list":
+                return "the PC's open windows";
+            case "launcher.add":
+                return "pinning something to the quick launcher";
             case "input.adminMode":
                 return Bool(args, "enabled") == true ? "running PocketPC as administrator" : null;
             case "settings.restore":

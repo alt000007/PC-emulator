@@ -59,6 +59,12 @@ public sealed class CompanionPaths(string root)
     /// <summary>Status panel settings: whether Peek is allowed (off by default).</summary>
     public string Status => Path.Combine(Root, "status.json");
 
+    /// <summary>The phone's quick launcher: the apps, files and websites pinned to it.</summary>
+    public string Launcher => Path.Combine(Root, "launcher.json");
+
+    /// <summary>The person's own mouse pointer size, while a phone uses a bigger one (put back at the next start after a crash).</summary>
+    public string PointerSize => Path.Combine(Root, "pointer-size.txt");
+
     /// <summary>Phone input and safety: whether phones may control the mouse and keyboard, the on-screen controller, and the auto-restore.</summary>
     public string Safety => Path.Combine(Root, "safety.json");
 
@@ -78,5 +84,5 @@ public sealed class CompanionPaths(string root)
     /// The settings files: backed up, restored and reset. Never the pairing keys (devices.json, server-identity.bin),
     /// the Sunshine login or the logs.
     /// </summary>
-    public IReadOnlyList<string> SettingsFiles => [Settings, Safety, Privacy, Display, Sound, Power, Presets, Status];
+    public IReadOnlyList<string> SettingsFiles => [Settings, Safety, Privacy, Display, Sound, Power, Presets, Status, Launcher];
 }
