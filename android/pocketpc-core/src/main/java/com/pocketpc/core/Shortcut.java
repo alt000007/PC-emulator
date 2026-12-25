@@ -34,10 +34,15 @@ public final class Shortcut {
 
     /** What it sends, for people: "Ctrl+Shift+T", "Ctrl+K, Ctrl+C". */
     public String keys() {
+        return keys(StickyModifiers.Active.NONE);
+    }
+
+    /** The same with the panel's active modifiers, which go with the first step. */
+    public String keys(StickyModifiers.Active with) {
         StringBuilder text = new StringBuilder();
         for (String step : steps) {
-            PcKeys.Combo combo = PcKeys.parse(step);
-            text.append(text.length() > 0 ? ", " : "").append(combo != null ? combo.label : step);
+            boolean first = text.length() == 0;
+            text.append(first ? "" : ", ").append(PcKeys.labelWith(step, first ? with : StickyModifiers.Active.NONE));
         }
         return text.toString();
     }

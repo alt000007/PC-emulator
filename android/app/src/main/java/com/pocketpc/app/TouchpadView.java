@@ -20,11 +20,12 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
-import com.pocketpc.core.TouchpadGestures;
+import com.pocketpc.core.PadInput;
+import com.pocketpc.core.ScrollEngine;
 
 /**
- * The touchpad surface: fingers go to {@link TouchpadGestures} (which turns them into clicks, drags, scrolling and
- * pointer movement), and the phone's keyboard, when open, types into {@link Keys}.
+ * The touchpad surface: fingers go to {@link PadInput} (which turns them into clicks, drags, scrolling and pointer
+ * movement; its scroll strips are drawn along the edges), and the phone's keyboard, when open, types into {@link Keys}.
  * <p>
  * Touch event times are {@link SystemClock#uptimeMillis()}, so the delayed single click and the long press are
  * scheduled on the same clock.
@@ -42,10 +43,11 @@ public class TouchpadView extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint hintPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stripPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
     private final Runnable tick = this::tick;
 
-    private TouchpadGestures gestures;
+    private PadInput input;
     private Keys keys;
     private CharSequence hint = "";
     private StaticLayout hintLayout;
@@ -77,8 +79,8 @@ public class TouchpadView extends View {
         setHapticFeedbackEnabled(true);
     }
 
-    public void setGestures(TouchpadGestures gestures) {
-        this.gestures = gestures;
+    public void setInput(PadInput input) {
+        this.input = input;
     }
 
     public void setKeys(Keys keys) {
@@ -102,8 +104,8 @@ public class TouchpadView extends View {
             return;
         }
         active = value;
-        if (!value && gestures != null) {
-            gestures.reset();
+        if (!value && input != null) {
+            input.reset();
             handler.removeCallbacks(tick);
         }
         invalidate();
@@ -112,8 +114,8 @@ public class TouchpadView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        if (gestures != null) {
-            gestures.setSize(w, h);
+        if (input != null) {
+            input.setSize(w, h);
         }
         hintLayout = null;
     }
@@ -127,10 +129,12 @@ public class TouchpadView extends View {
         fill.setAlpha(active ? 36 : 14);
         canvas.drawRoundRect(bounds, radius, radius, fill);
         canvas.drawRoundRect(bounds, radius, radius, stroke);
+        drawStrips(canvas, inset);
         if (hint.length() == 0 || getWidth() <= 0) {
             return;
         }
-        int textWidth = (int) Math.max(1, getWidth() - 48 * getResources().getDisplayMetrics().density);
+        float strips = input != null ? 2 * input.stripSize() : 0; // on both sides, so the text stays in the middle
+        int textWidth = (int) Math.max(1, getWidth() - strips - 48 * getResources().getDisplayMetrics().density);
         if (hintLayout == null || hintLayout.getWidth() != textWidth) {
             hintLayout = StaticLayout.Builder.obtain(hint, 0, hint.length(), hintPaint, textWidth)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
@@ -142,9 +146,23 @@ public class TouchpadView extends View {
         canvas.restore();
     }
 
+    private void drawStrips(Canvas canvas, float inset) {
+        float size = input != null && active ? input.stripSize() : 0;
+        if (size == 0) {
+            return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        boolean left = input.stripAt(0, 0) == ScrollEngine.Axis.VERTICAL;
+        float w = getWidth();
+        float h = getHeight();
+        ScrollStrip.draw(canvas, stripPaint, left ? inset : w - size, inset, left ? size : w - inset, h - inset, true, density);
+        ScrollStrip.draw(canvas, stripPaint, left ? size + inset : inset, h - size, left ? w - inset : w - size - inset,
+                h - inset, false, density);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (gestures == null) {
+        if (input == null) {
             return super.onTouchEvent(event);
         }
         if (!active) {
@@ -157,7 +175,7 @@ public class TouchpadView extends View {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int index = event.getActionIndex();
                 trace("down #" + event.getPointerId(index), time);
-                gestures.down(time, event.getPointerId(index), event.getX(index), event.getY(index));
+                input.down(time, event.getPointerId(index), event.getX(index), event.getY(index));
                 break;
             }
             case MotionEvent.ACTION_MOVE:
@@ -165,18 +183,18 @@ public class TouchpadView extends View {
                 for (int h = 0; h < event.getHistorySize(); h++) {
                     long historical = event.getHistoricalEventTime(h);
                     for (int i = 0; i < event.getPointerCount(); i++) {
-                        gestures.move(historical, event.getPointerId(i), event.getHistoricalX(i, h), event.getHistoricalY(i, h));
+                        input.move(historical, event.getPointerId(i), event.getHistoricalX(i, h), event.getHistoricalY(i, h));
                     }
                 }
                 for (int i = 0; i < event.getPointerCount(); i++) {
-                    gestures.move(time, event.getPointerId(i), event.getX(i), event.getY(i));
+                    input.move(time, event.getPointerId(i), event.getX(i), event.getY(i));
                 }
                 break;
             case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_UP: {
                 int index = event.getActionIndex();
                 trace("up #" + event.getPointerId(index), time);
-                gestures.up(time, event.getPointerId(index));
+                input.up(time, event.getPointerId(index));
                 if (action == MotionEvent.ACTION_UP) {
                     performClick(); // accessibility: the pad is "clicked"; the gesture engine decides what that means
                 }
@@ -184,7 +202,7 @@ public class TouchpadView extends View {
             }
             case MotionEvent.ACTION_CANCEL:
                 trace("cancel", time);
-                gestures.cancel();
+                input.cancel();
                 break;
             default:
                 break;
@@ -214,15 +232,15 @@ public class TouchpadView extends View {
     /** Calls the gesture engine back when its delayed click or long press is due. */
     void scheduleTick() {
         handler.removeCallbacks(tick);
-        long next = gestures != null ? gestures.nextDeadline() : -1;
+        long next = input != null ? input.nextDeadline() : -1;
         if (next >= 0) {
             handler.postAtTime(tick, Math.max(next, SystemClock.uptimeMillis()));
         }
     }
 
     private void tick() {
-        if (gestures != null) {
-            gestures.tick(SystemClock.uptimeMillis());
+        if (input != null) {
+            input.tick(SystemClock.uptimeMillis());
             scheduleTick();
         }
     }

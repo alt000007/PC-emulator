@@ -630,6 +630,7 @@
     <string name="pocketpc_touchpad_keyboard">⌨ Keyboard</string>
     <string name="pocketpc_touchpad_hint_connecting">Connecting…</string>
     <string name="pocketpc_touchpad_hint">Move: one finger · Click: tap · Double click: tap twice\nRight click: two-finger tap or long press · Middle: three-finger tap\nScroll: two fingers · Drag: tap, then touch again and move</string>
+    <string name="pocketpc_touchpad_hint_strips">Move: one finger · Click: tap · Double click: tap twice\nRight click: two-finger tap or long press · Middle: three-finger tap\nScroll: the strips at the edges, or two fingers · Drag: tap, then touch again and move</string>
     <string name="pocketpc_touchpad_hint_absolute">Absolute mode: this pad is the PC\'s main screen. Touch where the pointer should go; tap to click there.</string>
     <string name="pocketpc_touchpad_reconnecting">Connection to %1$s lost: reconnecting… (every button was let go)</string>
     <string name="pocketpc_touchpad_update_pc">%1$s runs an older PocketPC without the touchpad. Update PocketPC on the PC.</string>
@@ -663,7 +664,7 @@
     <string name="pocketpc_touchpad_long_press">Long press = right click</string>
     <string name="pocketpc_touchpad_reverse_scroll">Reverse scrolling (like a mouse wheel)</string>
     <string name="pocketpc_touchpad_debug">Debug trace (each step: touch → sent → PC received → done → result)</string>
-    <string name="pocketpc_touchpad_gestures_help">Tap = left click (sent after a short moment, in case a second tap follows: use the Left button for an instant click). Tap twice = double click. Tap, then touch again and move = drag. Two-finger tap = right click. Three-finger tap = middle click. Two fingers moving = scroll, up/down and sideways. Hold keeps the left button down until you tap it off or tap the pad.</string>
+    <string name="pocketpc_touchpad_gestures_help">Tap = left click (sent after a short moment, in case a second tap follows: use the Left button for an instant click). Tap twice = double click. Tap, then touch again and move = drag. Two-finger tap = right click. Three-finger tap = middle click. Slide along the edge strips = scroll. Two fingers moving = scroll too, up/down and sideways. Hold keeps the left button down until you tap it off or tap the pad.</string>
 
     <!-- Safety section: passkey for risky actions, run as administrator, gamepad driver -->
     <string name="pocketpc_safety_risky_passkey">Ask for the passkey again for risky actions (shut down, restart, sleep, Peek, the touchpad, phone input, the on-screen controller, run as administrator, switching a protection off)</string>
@@ -937,4 +938,124 @@
         <item>one_shot</item>
         <item>sticky</item>
     </string-array>
+
+    <!-- Shortcuts, scrolling and typing (touchpad and stream) -->
+    <string name="pocketpc_close">Close</string>
+    <string name="pocketpc_save">Save</string>
+    <string name="pocketpc_shortcuts">Shortcuts</string>
+    <string name="pocketpc_shortcuts_icon">Ctrl</string>
+    <string name="pocketpc_shortcuts_description">Shortcuts, clipboard, windows and more</string>
+    <string name="pocketpc_scroll_mode">Scroll</string>
+    <string name="pocketpc_scroll_mode_icon">⇅</string>
+    <string name="pocketpc_scroll_mode_description">Scroll mode: one finger scrolls</string>
+    <string name="pocketpc_scroll_mode_on">Scroll mode on: one finger scrolls</string>
+    <string name="pocketpc_scroll_mode_off">Scroll mode off</string>
+    <string name="pocketpc_precision">Precise</string>
+    <string name="pocketpc_touchpad_hint_scroll">Scroll mode: slide one finger to scroll. Taps still click.</string>
+    <string name="pocketpc_scroll_up">Scroll up. Hold to keep scrolling.</string>
+    <string name="pocketpc_scroll_down">Scroll down. Hold to keep scrolling.</string>
+    <string name="pocketpc_scroll_strip_description">Scroll strip: slide a finger up or down</string>
+    <string name="pocketpc_sent_click">Click</string>
+
+    <string name="pocketpc_modifier_off">off. Tap for the next key only, tap twice to lock.</string>
+    <string name="pocketpc_modifier_once">on for the next key or click</string>
+    <string name="pocketpc_modifier_locked">locked. Tap to switch off.</string>
+
+    <string name="pocketpc_tool_keyboard">⌨ Keyboard</string>
+    <string name="pocketpc_tool_text">✎ Text</string>
+    <string name="pocketpc_tool_to_pc">📋 Phone → PC</string>
+    <string name="pocketpc_tool_from_pc">📋 PC → phone</string>
+    <string name="pocketpc_tool_windows">Windows</string>
+    <string name="pocketpc_tool_launcher">Launcher</string>
+    <string name="pocketpc_tool_nudge">Nudge</string>
+    <string name="pocketpc_tool_settings">⚙ Settings</string>
+    <string name="pocketpc_nudge_up">One pixel up</string>
+    <string name="pocketpc_nudge_down">One pixel down</string>
+    <string name="pocketpc_nudge_left">One pixel left</string>
+    <string name="pocketpc_nudge_right">One pixel right</string>
+
+    <string name="pocketpc_shortcuts_common">Common</string>
+    <string name="pocketpc_shortcuts_mine">Yours (hold any button to pin, edit or delete)</string>
+    <string name="pocketpc_shortcut_new">+ New</string>
+    <string name="pocketpc_shortcut_new_title">New shortcut</string>
+    <string name="pocketpc_shortcut_edit">Edit</string>
+    <string name="pocketpc_shortcut_delete">Delete</string>
+    <string name="pocketpc_shortcut_pin">Pin to the toolbar</string>
+    <string name="pocketpc_shortcut_unpin">Unpin from the toolbar</string>
+    <string name="pocketpc_shortcut_name">Name (optional)</string>
+    <string name="pocketpc_shortcut_add_step">Add to sequence</string>
+    <string name="pocketpc_shortcut_remove_step">Remove last</string>
+    <string name="pocketpc_shortcut_sequence_none">One key: just save. Several keys in a row: add each one.</string>
+    <string name="pocketpc_shortcut_sequence">Sends: %1$s</string>
+    <string name="pocketpc_shortcut_only_app">Only for %1$s</string>
+    <string name="pocketpc_shortcut_ask">Ask before sending</string>
+    <string name="pocketpc_shortcut_invalid">This shortcut can\'t be saved. Check its name and keys.</string>
+    <string name="pocketpc_shortcut_too_many">No room for more shortcuts. Delete one first.</string>
+    <string name="pocketpc_shortcut_confirm">Send %1$s?</string>
+    <string name="pocketpc_shortcut_confirm_close">This closes the window in front on the PC.</string>
+
+    <string name="pocketpc_text_hint">Write or dictate here</string>
+    <string name="pocketpc_text_live">Type along live</string>
+    <string name="pocketpc_text_send">Send</string>
+    <string name="pocketpc_text_sent">Text sent</string>
+
+    <string name="pocketpc_tools_update_pc">Update PocketPC on %1$s to use this.</string>
+    <string name="pocketpc_clipboard_phone_empty">Nothing to paste is copied on the phone.</string>
+    <string name="pocketpc_clipboard_too_long">Too long: up to %1$d characters.</string>
+    <string name="pocketpc_clipboard_sent">Copied to the PC. Paste it there.</string>
+    <string name="pocketpc_clipboard_received">Copied to the phone.</string>
+    <string name="pocketpc_clipboard_received_cut">Copied to the phone, but only the first part: it was too long.</string>
+    <string name="pocketpc_clipboard_pc_empty">Nothing is copied on the PC.</string>
+    <string name="pocketpc_clipboard_not_text">What is copied on the PC isn\'t text.</string>
+    <string name="pocketpc_clipboard_private">The program that copied this marked it as private, so it stays on the PC.</string>
+    <string name="pocketpc_clipboard_busy">Another program is using the PC\'s clipboard. Try again.</string>
+    <string name="pocketpc_windows_title">Open windows</string>
+    <string name="pocketpc_windows_none">No windows are open.</string>
+    <string name="pocketpc_windows_minimized">minimized</string>
+    <string name="pocketpc_windows_gone">That window was closed.</string>
+    <string name="pocketpc_windows_refused">Windows didn\'t bring it to the front.</string>
+    <string name="pocketpc_launcher_title">Quick launcher</string>
+    <string name="pocketpc_launcher_empty">Nothing here yet. Add an app, a website or a file.</string>
+    <string name="pocketpc_launcher_add">Add</string>
+    <string name="pocketpc_launcher_add_app">An app</string>
+    <string name="pocketpc_launcher_add_website">A website</string>
+    <string name="pocketpc_launcher_add_file">A file or folder</string>
+    <string name="pocketpc_launcher_file_help">On the PC, right-click the PocketPC icon near the clock and choose \"Pin a file to the phone\'s quick launcher\".</string>
+    <string name="pocketpc_launcher_search">Search</string>
+    <string name="pocketpc_launcher_opened">Opening %1$s</string>
+    <string name="pocketpc_launcher_remove">Remove</string>
+    <string name="pocketpc_launcher_remove_question">Remove it from the quick launcher? It stays on the PC.</string>
+    <string name="pocketpc_launcher_not_website">That isn\'t a web address.</string>
+    <string name="pocketpc_launcher_not_found">It isn\'t on the PC any more.</string>
+    <string name="pocketpc_launcher_full">The quick launcher is full. Remove something first.</string>
+    <string name="pocketpc_launcher_not_opened">Windows couldn\'t open it. %1$s</string>
+    <string name="pocketpc_stream_fresh_why">To show what is on the PC</string>
+
+    <string name="pocketpc_controls_settings">Control settings</string>
+    <string name="pocketpc_controls_scrolling">Scrolling</string>
+    <string name="pocketpc_controls_buttons">Buttons</string>
+    <string name="pocketpc_controls_feedback">Feedback</string>
+    <string name="pocketpc_scroll_speed">Scroll speed: %1$.2f×</string>
+    <string name="pocketpc_scroll_steps">Step by step, like a mouse wheel</string>
+    <string name="pocketpc_scroll_momentum">Keep rolling after a flick</string>
+    <string name="pocketpc_scroll_two_fingers">Two fingers scroll too</string>
+    <string name="pocketpc_scroll_strips">Scroll strips on the edges of the touchpad</string>
+    <string name="pocketpc_scroll_strip_stream">Scroll strip over the picture</string>
+    <string name="pocketpc_scroll_buttons">▲ and ▼ scroll buttons</string>
+    <string name="pocketpc_pinch_zoom">Pinch with two fingers to zoom the picture</string>
+    <string name="pocketpc_button_size">Button size</string>
+    <string-array name="pocketpc_button_sizes">
+        <item>Normal</item>
+        <item>Large</item>
+        <item>Largest</item>
+    </string-array>
+    <string name="pocketpc_left_handed">Left-handed</string>
+    <string name="pocketpc_toolbar_bottom">Buttons at the bottom of the screen</string>
+    <string name="pocketpc_buttons_above">Buttons above the touchpad (phone upright)</string>
+    <string name="pocketpc_toolbar_opacity">Button visibility: %1$d%%</string>
+    <string name="pocketpc_stream_pins">Show pinned shortcuts over the picture</string>
+    <string name="pocketpc_haptic">Vibrate on clicks and shortcuts</string>
+    <string name="pocketpc_show_sent">Show what was sent (\"Ctrl+Z\")</string>
+    <string name="pocketpc_pointer_normal">Mouse pointer on the PC: normal</string>
+    <string name="pocketpc_pointer_size">Mouse pointer on the PC while controlling: size %1$d</string>
 </resources>

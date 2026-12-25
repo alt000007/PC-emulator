@@ -147,4 +147,21 @@ class ShortcutLibraryTest {
         assertEquals("🙃", emoji.insert);
         assertTrue(LiveText.change("x", "x").isEmpty());
     }
+
+    @Test
+    public void namesAWindowsKeyCode() {
+        assertEquals("Z", PcKeys.labelOf(0x5A));
+        assertEquals("Enter", PcKeys.labelOf(0x0D));
+        assertEquals("", PcKeys.labelOf(0xE8));
+    }
+
+    @Test
+    public void namesWhatGoesToThePcInTheUsualOrder() {
+        StickyModifiers.Active shift = new StickyModifiers.Active(java.util.Arrays.asList(StickyModifiers.Modifier.SHIFT), false);
+        assertEquals("Ctrl+Shift+C", Shortcut.of("copy", "Copy", "ctrl+c").keys(shift));
+        assertEquals("Ctrl+Shift+K, Ctrl+C", Shortcut.of("x", "X", "ctrl+k", "ctrl+c").keys(shift), "only the first step");
+        assertEquals("Ctrl+C", Shortcut.of("copy", "Copy", "ctrl+c").keys());
+        assertEquals("Shift+Win", PcKeys.labelWith("win", shift));
+        assertEquals("Shift+Enter", PcKeys.labelWith("enter", shift));
+    }
 }

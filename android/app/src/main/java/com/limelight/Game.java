@@ -92,6 +92,7 @@ import com.pocketpc.app.StreamSafety;
 import com.pocketpc.core.ClickMode;
 import com.pocketpc.core.OverlaySafety;
 import com.pocketpc.core.StreamColor;
+import com.pocketpc.core.PinchZoom;
 import com.pocketpc.core.StreamFit;
 import com.pocketpc.core.StreamOrientation;
 import com.pocketpc.core.StreamTouch;
@@ -109,6 +110,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * right-clicks whichever finger lifts first, and long press = right click in both modes.
      */
     private StreamTouch streamTouch;
+    /** PocketPC: two fingers zoom the picture. */
+    private PinchZoom pinchZoom;
     private final Handler touchTimer = new Handler(Looper.getMainLooper());
     private final Runnable touchTick = new Runnable() {
         @Override
@@ -640,6 +643,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
                 touchTimer.removeCallbacks(touchTick);
                 panPointerId = -1;
+                if (pinchZoom != null) {
+                    pinchZoom.cancel();
+                }
             }
 
             @Override
@@ -711,6 +717,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // PocketPC: touches on the picture, with the Right-click button's state.
         streamTouch = new StreamTouch(new StreamTouchOutput(), streamSafety.clickMode(), prefConfig.touchscreenTrackpad);
+        streamSafety.setTouch(streamTouch);
+        pinchZoom = new PinchZoom(new PinchOutput(), getResources().getDisplayMetrics().density);
 
         // PocketPC: the picture is sized again whenever the screen's shape changes (turning, split screen).
         ((View) streamView.getParent()).addOnLayoutChangeListener(
@@ -823,7 +831,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         boolean tall = height > width;
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) streamView.getLayoutParams();
-        if (!tall && streamFit.zoom() == StreamFit.Zoom.FIT) {
+        if (!tall && streamFit.isFit()) {
             if (fitLayoutActive) {
                 fitLayoutActive = false;
                 params.width = FrameLayout.LayoutParams.MATCH_PARENT;
@@ -887,10 +895,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     break;
             }
             if (down) {
+                streamSafety.beforeButton(id);
                 conn.sendMouseButtonDown(id);
             }
             else {
                 conn.sendMouseButtonUp(id);
+                streamSafety.afterButton(id);
             }
         }
 
@@ -901,8 +911,73 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         @Override
         public void feedback() {
-            streamView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (streamSafety.isHapticOn()) {
+                streamView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
         }
+    }
+
+    /** PocketPC: two fingers zoom the picture; nothing of it reaches the PC. */
+    private final class PinchOutput implements PinchZoom.Output {
+        @Override
+        public void pinchStarted() {
+            streamTouch.reset();
+            touchTimer.removeCallbacks(touchTick);
+            panPointerId = -1;
+        }
+
+        @Override
+        public void pinch(double factor, double x, double y, double dx, double dy) {
+            View parent = (View) streamView.getParent();
+            double aspect = (double) prefConfig.width / prefConfig.height;
+            int inset = streamSafety.toolbarBottom();
+            if (!fitLayoutActive) {
+                streamFit.place(parent.getWidth(), parent.getHeight(), aspect, inset); // from the picture as it is
+            }
+            if (streamFit.zoomBy(factor, x, y, dx, dy, aspect, inset)) {
+                applyStreamLayout();
+            }
+        }
+    }
+
+    /**
+     * PocketPC: follows the fingers for a pinch, in the screen's coordinates (the picture moves under them). Returns
+     * whether this touch is a pinch's, and so nothing else's.
+     */
+    private boolean handlePinch(View view, MotionEvent event) {
+        float left = view == null ? 0 : view.getX();
+        float top = view == null ? 0 : view.getY();
+        int index = event.getActionIndex();
+        boolean was = pinchZoom.isActive();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                pinchZoom.cancel();
+                // fall through
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (streamSafety.isPinchZoomOn()) {
+                    pinchZoom.down(event.getPointerId(index), event.getX(index) + left, event.getY(index) + top);
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                for (int p = 0; p < event.getPointerCount(); p++) {
+                    pinchZoom.move(event.getPointerId(p), event.getX(p) + left, event.getY(p) + top);
+                }
+                pinchZoom.moved();
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_UP:
+                pinchZoom.up(event.getPointerId(index));
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                pinchZoom.cancel();
+                break;
+            default:
+                break;
+        }
+        if (was && !pinchZoom.isActive() && streamFit.settle()) {
+            applyStreamLayout(); // a hair above Fit is Fit
+        }
+        return was || pinchZoom.isActive();
     }
 
     /** PocketPC: wakes the touch engine when its next timer is due (a click's button-up, a long press). */
@@ -1789,7 +1864,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // UTF-8 events don't auto-repeat on the host side.
                 int unicodeChar = event.getUnicodeChar();
                 if ((unicodeChar & KeyCharacterMap.COMBINING_ACCENT) == 0 && (unicodeChar & KeyCharacterMap.COMBINING_ACCENT_MASK) != 0) {
-                    conn.sendUtf8Text(""+(char)unicodeChar);
+                    if (streamSafety == null || !streamSafety.typedAsShortcut(""+(char)unicodeChar)) {
+                        conn.sendUtf8Text(""+(char)unicodeChar);
+                    }
                     return true;
                 }
 
@@ -1801,7 +1878,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return true;
             }
 
-            conn.sendKeyboardInput(translated, KeyboardPacket.KEY_DOWN, getModifierState(event),
+            // PocketPC: Ctrl, Shift, Alt or Win from the shortcuts panel go around the key.
+            byte sticky = streamSafety != null ? streamSafety.beforeKey(translated) : 0;
+            conn.sendKeyboardInput(translated, KeyboardPacket.KEY_DOWN, (byte) (getModifierState(event) | sticky),
                     keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
@@ -1867,6 +1946,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_UP, getModifierState(event),
                     keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+            if (streamSafety != null) {
+                streamSafety.afterKey(translated);
+            }
         }
 
         return true;
@@ -1890,7 +1972,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return false;
         }
 
-        conn.sendUtf8Text(event.getCharacters());
+        if (streamSafety == null || !streamSafety.typedAsShortcut(event.getCharacters())) {
+            conn.sendUtf8Text(event.getCharacters());
+        }
         return true;
     }
 
@@ -2466,6 +2550,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (streamTouch == null) {
+                    return true;
+                }
+
+                if (handlePinch(view, event)) {
                     return true;
                 }
 

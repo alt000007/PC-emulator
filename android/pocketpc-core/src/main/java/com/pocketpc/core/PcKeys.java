@@ -88,6 +88,24 @@ public final class PcKeys {
     private PcKeys() {
     }
 
+    /** A combo with more modifiers added, for people and in the usual order: "shift" on and "ctrl+c" is "Ctrl+Shift+C". */
+    public static String labelWith(String combo, StickyModifiers.Active with) {
+        Combo parsed = parse(combo);
+        if (parsed == null) {
+            return with.prefix() + combo;
+        }
+        StringBuilder text = new StringBuilder();
+        for (StickyModifiers.Modifier m : StickyModifiers.Modifier.values()) {
+            if (parsed.modifiers.contains(m) || with.has(m)) {
+                text.append(text.length() > 0 ? "+" : "").append(m.label);
+            }
+        }
+        if (parsed.vk != 0) {
+            text.append(text.length() > 0 ? "+" : "").append(parsed.label.substring(parsed.label.lastIndexOf('+') + 1));
+        }
+        return text.toString();
+    }
+
     /** Every key a custom shortcut can use, in picker order (names as the PC takes them). */
     public static List<String> names() {
         return new ArrayList<>(KEYS.keySet());
@@ -97,6 +115,16 @@ public final class PcKeys {
     public static String label(String key) {
         Key k = KEYS.get(key);
         return k == null ? key : k.label;
+    }
+
+    /** The name of a Windows key code, for telling what was sent; empty when it has none here. */
+    public static String labelOf(int vk) {
+        for (Key key : KEYS.values()) {
+            if (key.vk == vk) {
+                return key.label;
+            }
+        }
+        return "";
     }
 
     /** The key or shortcut, or null when the PC wouldn't take it. */

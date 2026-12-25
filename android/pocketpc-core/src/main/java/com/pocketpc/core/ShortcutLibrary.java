@@ -56,7 +56,7 @@ public final class ShortcutLibrary {
             Shortcut.of("switch-window", "Alt+Tab", "alt+tab"),
             new Shortcut("close-window", "Alt+F4", Collections.singletonList("alt+f4"), true),
             Shortcut.of("desktop", "Desktop", "win+d"),
-            Shortcut.of("screenshot", "Screenshot", "win+shift+s"),
+            Shortcut.of("screenshot", "Snip screen", "win+shift+s"),
             Shortcut.of("task-manager", "Task Manager", "ctrl+shift+esc"),
             Shortcut.of("start", "Start", "win"),
             Shortcut.of("esc", "Esc", "esc"),

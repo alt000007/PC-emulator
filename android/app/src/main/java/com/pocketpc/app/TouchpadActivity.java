@@ -7,16 +7,20 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -30,7 +34,12 @@ import com.limelight.utils.UiHelper;
 import com.pocketpc.core.ClickMode;
 import com.pocketpc.core.CompanionClient;
 import com.pocketpc.core.CompanionException;
+import com.pocketpc.core.PadInput;
 import com.pocketpc.core.PairedPc;
+import com.pocketpc.core.PcKeys;
+import com.pocketpc.core.ScrollEngine;
+import com.pocketpc.core.ScrollHold;
+import com.pocketpc.core.StickyModifiers;
 import com.pocketpc.core.TouchpadConnection;
 import com.pocketpc.core.TouchpadGestures;
 
@@ -57,12 +66,11 @@ import java.util.Locale;
  */
 public class TouchpadActivity extends Activity {
     private static final String EXTRA_PC = "pocketpc.touchpad.pc";
-    private static final String PREFS = "pocketpc_touchpad";
+    private static final String PREFS = ControlSettings.PREFS;
     private static final String KEY_SPEED = "speed";
     private static final String KEY_ACCELERATION = "acceleration";
     private static final String KEY_ABSOLUTE = "absolute";
     private static final String KEY_LONG_PRESS = "long_press_right_click";
-    private static final String KEY_REVERSE_SCROLL = "reverse_scroll";
     private static final String KEY_DEBUG = "debug_trace";
     private static final int REQUEST_UNLOCK = 7401;
     private static final int REQUEST_FRESH = 7402;
@@ -71,13 +79,7 @@ public class TouchpadActivity extends Activity {
     private static final int COLOR_ERROR = Color.rgb(200, 60, 50);
     private static final int TRACE_LINES = 8;
 
-    /** Shortcut buttons: label, then the PC's key name ({@code null}: explain Ctrl+Alt+Del instead). */
-    private static final String[][] SHORTCUTS = {
-            {"Esc", "esc"}, {"Enter", "enter"}, {"Tab", "tab"}, {"Alt+Tab", "alt+tab"}, {"Win", "win"},
-            {"Ctrl+C", "ctrl+c"}, {"Ctrl+V", "ctrl+v"}, {"Ctrl+X", "ctrl+x"}, {"Ctrl+Z", "ctrl+z"}, {"Ctrl+A", "ctrl+a"},
-            {"⌫", "backspace"}, {"Del", "delete"}, {"←", "left"}, {"→", "right"}, {"↑", "up"}, {"↓", "down"},
-            {"Win+D", "win+d"}, {"Alt+F4", "alt+f4"}, {"Ctrl+Shift+Esc", "ctrl+shift+esc"}, {"Ctrl+Alt+Del", null},
-    };
+    private static final long SENT_MS = 1100;
 
     public static Intent intent(Context context, String pcId) {
         return new Intent(context, TouchpadActivity.class).putExtra(EXTRA_PC, pcId);
@@ -88,6 +90,14 @@ public class TouchpadActivity extends Activity {
     private final ArrayDeque<String> traceLines = new ArrayDeque<>();
     private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT);
     private TouchpadGestures gestures;
+    private PadInput input;
+    private final PadInput.Settings padSettings = new PadInput.Settings();
+    /** Scrolling, shortcuts, left-handed use and the rest shared with the stream. */
+    private ControlSettings control;
+    /** The shortcuts panel, with the sticky Ctrl, Shift, Alt and Win. */
+    private ControlPanel panel;
+    private RemoteTools tools;
+    private TextBar textBar;
     /** Whether the screen is laid out sideways (the pad on the left, the buttons on the right); null before the first. */
     private Boolean wideShape;
     /** The R button: the next tap on the pad (or every tap, sticky) is a right click. */
@@ -124,6 +134,8 @@ public class TouchpadActivity extends Activity {
     private TouchpadView pad;
     private ToggleButton hold;
     private TextView trace;
+    private TextView sent;
+    private final Runnable hideSent = () -> sent.setVisibility(View.GONE);
 
     private final Runnable networkRefresh = new Runnable() {
         @Override
@@ -155,8 +167,11 @@ public class TouchpadActivity extends Activity {
         public void click(TouchpadConnection.Button button, int count) {
             TouchpadConnection t = touchpad;
             if (t != null) {
-                t.click(button, count);
+                StickyModifiers.Active with = panel.sticky().take();
+                t.click(button, count, with);
+                showClick(with);
             }
+            control.tick(pad);
             traceLocal("click " + button.name().toLowerCase(Locale.ROOT) + (count > 1 ? " ×" + count : ""));
         }
 
@@ -164,22 +179,21 @@ public class TouchpadActivity extends Activity {
         public void button(TouchpadConnection.Button button, boolean down) {
             TouchpadConnection t = touchpad;
             if (t != null) {
-                t.button(button, down);
+                sendButton(t, button, down);
             }
             traceLocal(button.name().toLowerCase(Locale.ROOT) + (down ? " down" : " up"));
         }
 
         @Override
         public void scroll(int vertical, int horizontal) {
-            TouchpadConnection t = touchpad;
-            if (t != null) {
-                t.scroll(vertical, horizontal);
-            }
+            sendScroll(vertical, horizontal);
         }
 
         @Override
         public void feedback() {
-            pad.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (control.haptic) {
+                pad.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
         }
 
         @Override
@@ -203,19 +217,22 @@ public class TouchpadActivity extends Activity {
         hold = findViewById(R.id.pocketpcTouchpadHold);
         trace = findViewById(R.id.pocketpcTouchpadTrace);
 
+        sent = findViewById(R.id.pocketpcTouchpadSent);
+
+        control = new ControlSettings(this);
         loadSettings();
         gestures = new TouchpadGestures(output, settings, getResources().getDisplayMetrics().density);
         clickMode = new ClickMode(StreamSafety.rightClickStyle(this));
         gestures.setClickMode(clickMode);
         new RightClickButton(this, findViewById(R.id.pocketpcTouchpadRightClick), clickMode, false);
-        pad.setGestures(gestures);
+        gestures.setScroller(new ScrollEngine(this::sendScroll, control.scroll));
+        input = new PadInput(gestures, new ScrollEngine(this::sendScroll, control.scroll), padSettings,
+                getResources().getDisplayMetrics().density);
+        pad.setInput(input);
         pad.setKeys(new TouchpadView.Keys() {
             @Override
             public void text(String text) {
-                TouchpadConnection t = touchpad;
-                if (t != null) {
-                    t.text(text);
-                }
+                typeText(text);
                 traceLocal("type " + text.length() + " character(s)");
             }
 
@@ -240,7 +257,7 @@ public class TouchpadActivity extends Activity {
             }
         });
         findViewById(R.id.pocketpcTouchpadKeyboard).setOnClickListener(v -> toggleKeyboard());
-        quick = new QuickControls(this, new QuickControls.Link() {
+        RemoteTools.Link link = new RemoteTools.Link() {
             @Override
             public CompanionClient client() {
                 return client;
@@ -260,13 +277,40 @@ public class TouchpadActivity extends Activity {
             public void needsUnlock() {
                 askToUnlock();
             }
+
+            @Override
+            public void needsFreshUnlock(String risk, Runnable retry) {
+                askFreshUnlock(risk, retry);
+            }
+        };
+        quick = new QuickControls(this, link);
+        tools = new RemoteTools(this, link);
+        buildPanel();
+        buildTextBar();
+        ToggleButton scrollMode = findViewById(R.id.pocketpcTouchpadScrollMode);
+        scrollMode.setOnCheckedChangeListener((button, checked) -> {
+            control.tick(button);
+            gestures.setScrollMode(checked);
+            showHint();
+        });
+        ToggleButton precision = findViewById(R.id.pocketpcTouchpadPrecision);
+        precision.setOnCheckedChangeListener((button, checked) -> {
+            control.tick(button);
+            settings.precision = checked;
+        });
+        findViewById(R.id.pocketpcTouchpadPanelButton).setOnClickListener(v -> {
+            control.tick(v);
+            panel.toggle();
+        });
+        findViewById(R.id.pocketpcTouchpadText).setOnClickListener(v -> {
+            control.tick(v);
+            textBar.open();
         });
         findViewById(R.id.pocketpcTouchpadLock).setOnClickListener(v -> quick.lock(v));
         findViewById(R.id.pocketpcTouchpadBrightness).setOnClickListener(v -> quick.showBrightness());
         findViewById(R.id.pocketpcTouchpadSettings).setOnClickListener(v -> showSettings());
-        buildShortcuts();
         trace.setVisibility(debug ? View.VISIBLE : View.GONE);
-        applyShape(getResources().getConfiguration());
+        applyControlSettings();
     }
 
     /** The phone turned, or the window changed size (split screen): the screen isn't recreated, so the connection stays. */
@@ -280,26 +324,41 @@ public class TouchpadActivity extends Activity {
      * Upright: the pad on top, the buttons under it (as in the layout file). Sideways: the pad on the left and the
      * buttons on the right (about 45 % of the width, as wide as the upright screen on a phone), with the Left / Middle /
      * Right buttons growing to fill the height, so the pad keeps nearly the whole height instead of a thin strip.
-     * Changing shape lets go of anything held first (a drag, Hold), like the stream does when the phone turns.
+     * Left-handed, the buttons are on the left. While the shortcuts panel is open it takes the place of the rows under
+     * the mouse buttons, and upright the lower half. Changing shape lets go of anything held first (a drag, Hold), like the stream does when the phone turns.
      */
     private void applyShape(Configuration config) {
         boolean wide = config.screenWidthDp > config.screenHeightDp;
         if (wideShape != null && wideShape == wide) {
             return;
         }
-        if (wideShape != null && gestures != null) {
-            gestures.reset(); // nothing stays held across a turn
+        if (wideShape != null && input != null) {
+            input.reset(); // nothing stays held across a turn
         }
         wideShape = wide;
+        layOut();
+    }
+
+    private void layOut() {
+        boolean wide = wideShape != null && wideShape;
+        boolean open = panel.isOpen();
         float density = getResources().getDisplayMetrics().density;
         int gap = (int) (8 * density);
         LinearLayout body = findViewById(R.id.pocketpcTouchpadBody);
-        View panel = findViewById(R.id.pocketpcTouchpadPanel);
+        View padFrame = findViewById(R.id.pocketpcTouchpadPadFrame);
+        View buttons = findViewById(R.id.pocketpcTouchpadPanel);
         View mouseRow = findViewById(R.id.pocketpcTouchpadMouseRow);
         body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
 
-        LinearLayout.LayoutParams padParams = (LinearLayout.LayoutParams) pad.getLayoutParams();
-        LinearLayout.LayoutParams panelParams = (LinearLayout.LayoutParams) panel.getLayoutParams();
+        // The buttons first: on the left for the left hand, or above the pad when chosen so.
+        boolean buttonsFirst = wide ? control.leftHanded : control.otherSide;
+        if ((body.getChildAt(0) == buttons) != buttonsFirst) {
+            body.removeView(buttons);
+            body.addView(buttons, buttonsFirst ? 0 : 1);
+        }
+
+        LinearLayout.LayoutParams padParams = (LinearLayout.LayoutParams) padFrame.getLayoutParams();
+        LinearLayout.LayoutParams panelParams = (LinearLayout.LayoutParams) buttons.getLayoutParams();
         LinearLayout.LayoutParams rowParams = (LinearLayout.LayoutParams) mouseRow.getLayoutParams();
         if (wide) {
             padParams.width = 0;
@@ -308,30 +367,33 @@ public class TouchpadActivity extends Activity {
             panelParams.width = 0;
             panelParams.height = LinearLayout.LayoutParams.MATCH_PARENT;
             panelParams.weight = 45;
-            panelParams.leftMargin = gap;
+            panelParams.leftMargin = buttonsFirst ? 0 : gap;
+            panelParams.rightMargin = buttonsFirst ? gap : 0;
             panelParams.topMargin = gap;
-            rowParams.height = 0;
-            rowParams.weight = 1; // the mouse buttons take the panel's free height
+            rowParams.height = open ? (int) (64 * density) : 0;
+            rowParams.weight = open ? 0 : 1; // the mouse buttons take the panel's free height
             rowParams.topMargin = 0;
         } else {
             padParams.width = LinearLayout.LayoutParams.MATCH_PARENT;
             padParams.height = 0;
             padParams.weight = 1;
             panelParams.width = LinearLayout.LayoutParams.MATCH_PARENT;
-            panelParams.height = LinearLayout.LayoutParams.WRAP_CONTENT;
-            panelParams.weight = 0;
+            panelParams.height = open ? 0 : LinearLayout.LayoutParams.WRAP_CONTENT;
+            panelParams.weight = open ? 1.2f : 0;
             panelParams.leftMargin = 0;
+            panelParams.rightMargin = 0;
             panelParams.topMargin = 0;
-            rowParams.height = (int) (64 * density);
+            rowParams.height = (int) (64 * density * (open ? 1 : control.scale()));
             rowParams.weight = 0;
             rowParams.topMargin = gap;
         }
         padParams.topMargin = gap;
         // At least as tall as upright, so the buttons stay easy to hit on a short window.
         mouseRow.setMinimumHeight((int) (64 * density));
-        pad.setLayoutParams(padParams);
-        panel.setLayoutParams(panelParams);
+        padFrame.setLayoutParams(padParams);
+        buttons.setLayoutParams(panelParams);
         mouseRow.setLayoutParams(rowParams);
+        findViewById(R.id.pocketpcTouchpadMore).setVisibility(open ? View.GONE : View.VISIBLE);
     }
 
     @Override
@@ -352,6 +414,14 @@ public class TouchpadActivity extends Activity {
             return; // the app's lock screen opens over this one; this screen connects once it's unlocked
         }
         connect();
+    }
+
+    /** Another app, a dialog over the screen, the screen going off: Ctrl, Shift, Alt and Win go off. */
+    @Override
+    protected void onPause() {
+        super.onPause();
+        panel.letGo();
+        input.reset();
     }
 
     @Override
@@ -396,7 +466,8 @@ public class TouchpadActivity extends Activity {
     private void disconnect() {
         generation++;
         ui.removeCallbacks(networkRefresh);
-        gestures.reset(); // a waiting click is sent and held buttons are let go, before the connection closes
+        input.reset(); // a waiting click is sent and held buttons are let go, before the connection closes
+        panel.letGo();
         clickMode.reset(); // the screen left (or the connection closes): taps are left clicks again
         TouchpadConnection t = touchpad;
         touchpad = null;
@@ -413,6 +484,7 @@ public class TouchpadActivity extends Activity {
         if (quick != null) {
             quick.dismiss();
         }
+        tools.dismiss();
         setControlsEnabled(false);
     }
 
@@ -560,6 +632,11 @@ public class TouchpadActivity extends Activity {
             }
 
             @Override
+            public void onApp(String app, String name) {
+                post(gen, () -> panel.setApp(app, name));
+            }
+
+            @Override
             public void onTrace(JSONObject message) {
                 post(gen, () -> addPcTrace(message));
             }
@@ -596,7 +673,10 @@ public class TouchpadActivity extends Activity {
         freshDeclined = false;
         setControlsEnabled(true);
         showState(COLOR_WAIT, getString(R.string.pocketpc_touchpad_connected_waiting), null, null);
-        pad.setHint(getString(settings.absolute ? R.string.pocketpc_touchpad_hint_absolute : R.string.pocketpc_touchpad_hint));
+        showHint();
+        if (control.pointerSize > 0) {
+            tools.setPointerSize(control.pointerSize);
+        }
         ui.removeCallbacks(networkRefresh);
         ui.post(networkRefresh);
         Runnable confirmed = whenConnected;
@@ -607,7 +687,8 @@ public class TouchpadActivity extends Activity {
     }
 
     private void onConnectionEnded() {
-        gestures.reset(); // the PC let go of everything when the connection ended; nothing is held here either
+        input.reset(); // the PC let go of everything when the connection ended; nothing is held here either
+        panel.letGo();
         clickMode.reset(); // the connection dropped: back to left click
         setControlsEnabled(false);
         ui.removeCallbacks(networkRefresh);
@@ -620,11 +701,11 @@ public class TouchpadActivity extends Activity {
     private void showInputState(boolean reaching, String reason, String window) {
         if (reaching) {
             showState(COLOR_OK, getString(R.string.pocketpc_touchpad_reaching), null, null);
-            pad.setHint(getString(settings.absolute ? R.string.pocketpc_touchpad_hint_absolute : R.string.pocketpc_touchpad_hint));
+            showHint();
             return;
         }
         // The PC let go of whatever it held for this phone: keep this side in step (no button stays "down" here).
-        gestures.reset();
+        input.reset();
         String text;
         int color = COLOR_ERROR;
         String fixLabel = null;
@@ -663,7 +744,10 @@ public class TouchpadActivity extends Activity {
     }
 
     private void onPcReleased(String why) {
-        gestures.reset();
+        if ("asked".equals(why)) {
+            return; // this phone did
+        }
+        input.reset();
         addTrace("PC let go of held buttons: " + why);
         Toast.makeText(this, R.string.pocketpc_touchpad_released, Toast.LENGTH_SHORT).show();
     }
@@ -772,18 +856,18 @@ public class TouchpadActivity extends Activity {
                 case MotionEvent.ACTION_DOWN: {
                     TouchpadConnection t = touchpad;
                     if (t != null) {
-                        t.button(which, true);
+                        sendButton(t, which, true);
                     }
                     traceLocal(which.name().toLowerCase(Locale.ROOT) + " button down");
                     v.setPressed(true);
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    control.tick(v);
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     TouchpadConnection t = touchpad;
                     if (t != null) {
-                        t.button(which, false);
+                        sendButton(t, which, false);
                     }
                     traceLocal(which.name().toLowerCase(Locale.ROOT) + " button up");
                     v.setPressed(false);
@@ -798,30 +882,259 @@ public class TouchpadActivity extends Activity {
         });
     }
 
-    private void buildShortcuts() {
-        LinearLayout row = findViewById(R.id.pocketpcTouchpadShortcuts);
-        row.removeAllViews();
-        for (String[] shortcut : SHORTCUTS) {
-            Button button = new Button(this, null, android.R.attr.buttonStyleSmall);
-            button.setText(shortcut[0]);
-            button.setAllCaps(false);
-            final String key = shortcut[1];
-            button.setOnClickListener(v -> {
-                if (key == null) {
-                    explainCtrlAltDel();
-                } else {
-                    sendKey(key);
-                }
-            });
-            row.addView(button, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT));
+    /** A button with the sticky modifiers around it (Ctrl+click, Shift+drag). */
+    private void sendButton(TouchpadConnection t, TouchpadConnection.Button which, boolean down) {
+        if (down) {
+            StickyModifiers.Active with = panel.sticky().take();
+            t.button(which, true, with);
+            showClick(with);
+        } else {
+            t.button(which, false);
         }
+    }
+
+    /** A modifier for one time stays on while scrolling (it is many small events); the next click or key uses it. */
+    private void sendScroll(int vertical, int horizontal) {
+        TouchpadConnection t = touchpad;
+        if (t != null) {
+            t.scroll(vertical, horizontal, panel.sticky().peek());
+        }
+    }
+
+    /** From the phone's keyboard: with a modifier on, a letter is a shortcut (Ctrl locked, "z"). */
+    private void typeText(String text) {
+        TouchpadConnection t = touchpad;
+        if (t == null) {
+            return;
+        }
+        if (panel.sticky().anyActive() && text.codePointCount(0, text.length()) == 1) {
+            StickyModifiers.Active with = panel.sticky().take();
+            t.character(text, with);
+            showSent(with.prefix() + text.toUpperCase(Locale.ROOT));
+        } else {
+            t.text(text);
+        }
+    }
+
+    private void showClick(StickyModifiers.Active with) {
+        if (!with.isEmpty()) {
+            showSent(with.prefix() + getString(R.string.pocketpc_sent_click));
+        }
+    }
+
+    private void showSent(String label) {
+        if (!control.showSent) {
+            return;
+        }
+        sent.setText(label);
+        sent.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideSent);
+        ui.postDelayed(hideSent, SENT_MS);
+    }
+
+    private void showHint() {
+        if (touchpad == null) {
+            return; // it says why there is no connection
+        }
+        pad.setHint(getString(gestures.isScrollMode() ? R.string.pocketpc_touchpad_hint_scroll
+                : settings.absolute ? R.string.pocketpc_touchpad_hint_absolute
+                : control.strips ? R.string.pocketpc_touchpad_hint_strips : R.string.pocketpc_touchpad_hint));
+    }
+
+    private void buildPanel() {
+        panel = new ControlPanel(this, control, tools, new ControlPanel.Host() {
+            @Override
+            public boolean canSend() {
+                return touchpad != null;
+            }
+
+            @Override
+            public void whenReady(Runnable action) {
+                action.run();
+            }
+
+            @Override
+            public void key(String name, StickyModifiers.Active with) {
+                TouchpadConnection t = touchpad;
+                if (t != null) {
+                    t.key(name, with);
+                }
+                traceLocal("key " + with.prefix() + name);
+            }
+
+            @Override
+            public void nudge(int dx, int dy) {
+                TouchpadConnection t = touchpad;
+                if (t != null) {
+                    t.nudge(dx, dy);
+                }
+            }
+
+            @Override
+            public void releaseModifiers() {
+                TouchpadConnection t = touchpad;
+                if (t != null) {
+                    t.releaseAll();
+                }
+            }
+
+            @Override
+            public void sent(String label) {
+                showSent(label);
+            }
+
+            @Override
+            public boolean isPrecise() {
+                return settings.precision;
+            }
+
+            @Override
+            public void setPrecise(boolean on) {
+                ((ToggleButton) findViewById(R.id.pocketpcTouchpadPrecision)).setChecked(on);
+            }
+
+            @Override
+            public void openTextBar() {
+                textBar.open();
+            }
+
+            @Override
+            public void toggleKeyboard() {
+                TouchpadActivity.this.toggleKeyboard();
+            }
+
+            @Override
+            public void showSettings() {
+                TouchpadActivity.this.showSettings();
+            }
+
+            @Override
+            public void onPanelChanged(boolean open) {
+                layOut();
+                TouchpadConnection t = touchpad;
+                if (open && t != null && !t.supports("modifiers")) {
+                    Toast.makeText(TouchpadActivity.this, getString(R.string.pocketpc_tools_update_pc, pc.name), Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override
+            public void onPinsChanged() {
+                fillPins();
+            }
+        });
+        LinearLayout buttons = findViewById(R.id.pocketpcTouchpadPanel);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1);
+        params.topMargin = (int) (6 * getResources().getDisplayMetrics().density);
+        buttons.addView(panel, params);
+    }
+
+    /** The pinned shortcuts, then Ctrl+Alt+Del (which only explains what to do instead). */
+    private void fillPins() {
+        LinearLayout row = findViewById(R.id.pocketpcTouchpadShortcuts);
+        panel.fillPins(row);
+        Button ctrlAltDel = panel.button("Ctrl+Alt+Del");
+        ctrlAltDel.setOnClickListener(v -> explainCtrlAltDel());
+        row.addView(ctrlAltDel);
+        for (int i = 0; i < row.getChildCount(); i++) {
+            row.getChildAt(i).setEnabled(touchpad != null);
+        }
+    }
+
+    private void buildTextBar() {
+        textBar = new TextBar(this, control, new TextBar.Output() {
+            @Override
+            public boolean canSend() {
+                return touchpad != null;
+            }
+
+            @Override
+            public void text(String text) {
+                TouchpadConnection t = touchpad;
+                if (t != null) {
+                    t.text(text);
+                }
+                traceLocal("type " + text.length() + " character(s)");
+            }
+
+            @Override
+            public void key(String name) {
+                TouchpadConnection t = touchpad;
+                if (t != null) {
+                    t.key(name);
+                }
+            }
+
+            @Override
+            public void sent(String label) {
+                showSent(label);
+            }
+
+            @Override
+            public void closed() {
+                keyboardOpen = false;
+            }
+        });
+        textBar.setVisibility(View.GONE);
+        ((FrameLayout) findViewById(R.id.pocketpcTouchpadTextBar)).addView(textBar);
+    }
+
+    /** Puts {@link #control} into effect: strips, scroll buttons, sizes, left-handed. */
+    private void applyControlSettings() {
+        settings.twoFingerScroll = control.twoFingerScroll;
+        padSettings.strips = control.strips;
+        padSettings.leftHanded = control.leftHanded;
+        input.reset();
+        pad.invalidate();
+
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout scrollButtons = findViewById(R.id.pocketpcTouchpadScrollButtons);
+        scrollButtons.removeAllViews();
+        for (int direction = 1; direction >= -1; direction -= 2) {
+            Button button = panel.button(direction > 0 ? "▲" : "▼");
+            button.setContentDescription(getString(direction > 0 ? R.string.pocketpc_scroll_up : R.string.pocketpc_scroll_down));
+            button.setEnabled(touchpad != null);
+            RepeatTouch.scroll(button, new ScrollHold(this::sendScroll, control.scroll), direction, 0, control);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams((int) (48 * density * control.scale()),
+                    (int) (56 * density * control.scale()));
+            p.topMargin = (int) (6 * density);
+            scrollButtons.addView(button, p);
+        }
+        FrameLayout.LayoutParams place = (FrameLayout.LayoutParams) scrollButtons.getLayoutParams();
+        place.gravity = Gravity.CENTER_VERTICAL | (control.leftHanded ? Gravity.LEFT : Gravity.RIGHT);
+        int beside = (int) (((control.strips ? PadInput.STRIP_DP : 0) + 8) * density);
+        place.leftMargin = beside;
+        place.rightMargin = beside;
+        scrollButtons.setLayoutParams(place);
+        scrollButtons.setVisibility(control.scrollButtons ? View.VISIBLE : View.GONE);
+
+        int[] sized = {R.id.pocketpcTouchpadLeft, R.id.pocketpcTouchpadMiddle, R.id.pocketpcTouchpadRight,
+                R.id.pocketpcTouchpadPanelButton, R.id.pocketpcTouchpadScrollMode, R.id.pocketpcTouchpadPrecision,
+                R.id.pocketpcTouchpadText, R.id.pocketpcTouchpadHold, R.id.pocketpcTouchpadRightClick,
+                R.id.pocketpcTouchpadKeyboard, R.id.pocketpcTouchpadLock, R.id.pocketpcTouchpadBrightness};
+        for (int id : sized) {
+            TextView button = findViewById(id);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * control.scale());
+            button.setMinHeight((int) (48 * density * control.scale()));
+            button.setPadding((int) (6 * density), button.getPaddingTop(), (int) (6 * density), button.getPaddingBottom());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Large buttons on a narrow phone: the text gets as big as fits on one line.
+                button.setMaxLines(1);
+                button.setAutoSizeTextTypeUniformWithConfiguration(9, Math.round(13 * control.scale()), 1, TypedValue.COMPLEX_UNIT_SP);
+            }
+        }
+        fillPins();
+        wideShape = getResources().getConfiguration().screenWidthDp > getResources().getConfiguration().screenHeightDp;
+        layOut();
     }
 
     private void sendKey(String name) {
         TouchpadConnection t = touchpad;
         if (t != null) {
-            t.key(name);
+            StickyModifiers.Active with = panel.sticky().take();
+            t.key(name, with);
+            if (!with.isEmpty()) {
+                showSent(PcKeys.labelWith(name, with));
+            }
         }
         traceLocal("key " + name);
     }
@@ -830,7 +1143,10 @@ public class TouchpadActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Ctrl+Alt+Del")
                 .setMessage(R.string.pocketpc_touchpad_ctrl_alt_del)
-                .setPositiveButton(R.string.pocketpc_touchpad_task_manager, (d, which) -> sendKey("ctrl+shift+esc"))
+                .setPositiveButton(R.string.pocketpc_touchpad_task_manager, (d, which) -> {
+                    sendKey("ctrl+shift+esc");
+                    showSent("Ctrl+Shift+Esc");
+                })
                 .setNegativeButton(android.R.string.ok, null)
                 .show();
     }
@@ -876,6 +1192,12 @@ public class TouchpadActivity extends Activity {
         findViewById(R.id.pocketpcTouchpadKeyboard).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadLock).setEnabled(on);
         findViewById(R.id.pocketpcTouchpadBrightness).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadPanelButton).setEnabled(on);
+        findViewById(R.id.pocketpcTouchpadText).setEnabled(on);
+        LinearLayout scrollButtons = findViewById(R.id.pocketpcTouchpadScrollButtons);
+        for (int i = 0; i < scrollButtons.getChildCount(); i++) {
+            scrollButtons.getChildAt(i).setEnabled(on);
+        }
         LinearLayout row = findViewById(R.id.pocketpcTouchpadShortcuts);
         for (int i = 0; i < row.getChildCount(); i++) {
             row.getChildAt(i).setEnabled(on);
@@ -926,7 +1248,6 @@ public class TouchpadActivity extends Activity {
         settings.acceleration = prefs.getFloat(KEY_ACCELERATION, 1.0f);
         settings.absolute = prefs.getBoolean(KEY_ABSOLUTE, false);
         settings.longPressRightClick = prefs.getBoolean(KEY_LONG_PRESS, true);
-        settings.reverseScroll = prefs.getBoolean(KEY_REVERSE_SCROLL, false);
         debug = prefs.getBoolean(KEY_DEBUG, false);
     }
 
@@ -969,7 +1290,6 @@ public class TouchpadActivity extends Activity {
 
         final CheckBox absolute = checkBox(R.string.pocketpc_touchpad_absolute, settings.absolute);
         final CheckBox longPress = checkBox(R.string.pocketpc_touchpad_long_press, settings.longPressRightClick);
-        final CheckBox reverse = checkBox(R.string.pocketpc_touchpad_reverse_scroll, settings.reverseScroll);
         final CheckBox debugBox = checkBox(R.string.pocketpc_touchpad_debug, debug);
 
         box.addView(speedLabel);
@@ -978,7 +1298,8 @@ public class TouchpadActivity extends Activity {
         box.addView(acceleration);
         box.addView(absolute);
         box.addView(longPress);
-        box.addView(reverse);
+        int pointerBefore = control.pointerSize;
+        ControlSettingsForm form = new ControlSettingsForm(this, control, false, box);
         box.addView(debugBox);
         TextView gestureHelp = new TextView(this);
         gestureHelp.setText(R.string.pocketpc_touchpad_gestures_help);
@@ -996,19 +1317,23 @@ public class TouchpadActivity extends Activity {
                     settings.acceleration = acceleration.getProgress() / 10.0;
                     settings.absolute = absolute.isChecked();
                     settings.longPressRightClick = longPress.isChecked();
-                    settings.reverseScroll = reverse.isChecked();
+                    form.save();
+                    panel.rebuild();
+                    applyControlSettings();
+                    if (control.pointerSize != pointerBefore) {
+                        tools.setPointerSize(control.pointerSize);
+                    }
                     debug = debugBox.isChecked();
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                             .putFloat(KEY_SPEED, (float) settings.speed)
                             .putFloat(KEY_ACCELERATION, (float) settings.acceleration)
                             .putBoolean(KEY_ABSOLUTE, settings.absolute)
                             .putBoolean(KEY_LONG_PRESS, settings.longPressRightClick)
-                            .putBoolean(KEY_REVERSE_SCROLL, settings.reverseScroll)
                             .putBoolean(KEY_DEBUG, debug)
                             .apply();
                     trace.setVisibility(debug ? View.VISIBLE : View.GONE);
                     if (touchpad != null) {
-                        pad.setHint(getString(settings.absolute ? R.string.pocketpc_touchpad_hint_absolute : R.string.pocketpc_touchpad_hint));
+                        showHint();
                     }
                     if (debugChanged && touchpad != null) {
                         // The PC starts tracing when the connection opens: connect again.

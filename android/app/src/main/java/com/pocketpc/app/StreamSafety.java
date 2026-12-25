@@ -39,11 +39,13 @@ import com.pocketpc.core.OverlaySafety;
 import com.pocketpc.core.PairedPc;
 import com.pocketpc.core.StreamFit;
 import com.pocketpc.core.StreamOrientation;
+import com.pocketpc.core.StreamTouch;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -63,6 +65,7 @@ import java.util.List;
  * tap, or every tap, is a right click; hold for middle click and the style), see README, "Orientation button" and
  * "Right-click button". The right click goes back to left whenever the controls close, the app leaves the screen or
  * the stream ends.</li>
+ * <li>the Shortcuts and Scroll mode buttons, and what they open ({@link StreamControls}).</li>
  * </ul>
  * Game calls the {@code on…} hooks; everything runs on the main thread except the PC link.
  */
@@ -194,6 +197,7 @@ public final class StreamSafety {
         public void run() {
             guard.tick();
             updateCountdown();
+            streamControls.checkKeyboard();
             main.postDelayed(this, TICK_MS);
         }
     };
@@ -211,6 +215,10 @@ public final class StreamSafety {
     private OrientationIcon orientationIcon;
     private Button rightClickButton;
     private Button panButton;
+    private Button shortcutsButton;
+    private Button scrollModeButton;
+    /** Shortcuts, sticky modifiers, scrolling and typing over the picture. */
+    private StreamControls streamControls;
     /** What a tap on the picture presses (the Right-click button); Game's touch engine reads it. */
     private final ClickMode clickMode;
     private StreamOrientation.Mode orientationMode = StreamOrientation.Mode.AUTO;
@@ -383,6 +391,7 @@ public final class StreamSafety {
         context.getSharedPreferences(VirtualControllerConfigurationLoader.OSC_PREFERENCE_PORTRAIT, Context.MODE_PRIVATE)
                 .edit().clear().commit();
         ControlsStore.resetAll(context);
+        ControlSettings.reset(context);
         LimeLog.info("PocketPC: input and game controls settings reset");
     }
 
@@ -480,7 +489,7 @@ public final class StreamSafety {
         // Beside the keyboard: the game controls (always: their keys go over the stream), then lock the PC in one tap
         // and the PC screens' brightness. Those two need PocketPC on the PC, so they appear once the stream's PC turns
         // out to be paired with it (startLink).
-        quick = new QuickControls(activity, new QuickControls.Link() {
+        RemoteTools.Link link = new RemoteTools.Link() {
             @Override
             public CompanionClient client() {
                 return linkClient;
@@ -501,6 +510,34 @@ public final class StreamSafety {
             @Override
             public void needsUnlock() {
                 unlockInPlace();
+            }
+
+            @Override
+            public void needsFreshUnlock(String risk, Runnable retry) {
+                unlockFresh(retry);
+            }
+        };
+        quick = new QuickControls(activity, link);
+        streamControls = new StreamControls(activity, root, conn, link, new StreamControls.Host() {
+            @Override
+            public void toggleKeyboard() {
+                host.toggleKeyboard();
+            }
+
+            @Override
+            public void onLookChanged() {
+                styleToolbar(toolbarTall);
+                root.post(StreamSafety.this::placeQuickRow);
+            }
+
+            @Override
+            public int topInset() {
+                return streamControls.settings.otherSide ? 0 : toolbarBottom();
+            }
+
+            @Override
+            public int bottomInset() {
+                return streamControls.settings.otherSide ? (int) (root.getHeight() - toolbarTop()) : 0;
             }
         });
         quickRow = new LinearLayout(activity);
@@ -553,6 +590,25 @@ public final class StreamSafety {
         panButton = quickPill(R.string.pocketpc_quick_pan_icon, R.string.pocketpc_quick_pan_description);
         panButton.setOnClickListener(v -> setPanMode(!panMode));
         panButton.setVisibility(View.GONE);
+        shortcutsButton = quickPill(R.string.pocketpc_shortcuts_icon, R.string.pocketpc_shortcuts_description);
+        shortcutsButton.setOnClickListener(v -> {
+            streamControls.settings.tick(v);
+            streamControls.togglePanel();
+        });
+        scrollModeButton = quickPill(R.string.pocketpc_scroll_mode_icon, R.string.pocketpc_scroll_mode_description);
+        scrollModeButton.setOnClickListener(v -> {
+            streamControls.settings.tick(v);
+            host.cancelStreamTouches();
+            streamControls.setScrollMode(!streamControls.isScrollMode());
+            styleToolbar(toolbarTall);
+            quickToast(activity.getString(streamControls.isScrollMode() ? R.string.pocketpc_scroll_mode_on : R.string.pocketpc_scroll_mode_off));
+        });
+        for (Button button : new Button[] {shortcutsButton, scrollModeButton}) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            p.rightMargin = (int) (6 * density);
+            modeRow.addView(button, p);
+        }
         modeRow.addView(orientationButton, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams rightClickParams = new LinearLayout.LayoutParams(
@@ -586,6 +642,7 @@ public final class StreamSafety {
                         controls.onScreenShapeChanged();
                     }
                     updatePanButton();
+                    streamControls.place();
                 });
             }
         });
@@ -642,6 +699,7 @@ public final class StreamSafety {
             }
         }
         updateControlsButton();
+        styleToolbar(false);
     }
 
     /** A small round button like the exit and keyboard ones, for the quick controls. */
@@ -701,10 +759,23 @@ public final class StreamSafety {
             return;
         }
         float gap = 6 * density;
+        exitButton.setTranslationY(0);
+        keyboardButton.setTranslationY(0);
         if (tall) {
             placeTallToolbar(width, gap);
         } else {
             placeWideToolbar(width, height, gap);
+        }
+        float down = 0;
+        if (streamControls.settings.otherSide) {
+            float bottomOfRows = 0;
+            for (View view : new View[] {exitButton, keyboardButton, modeRow, quickRow}) {
+                bottomOfRows = Math.max(bottomOfRows, view.getY() + view.getHeight());
+            }
+            down = Math.max(0, height - 6 * density - bottomOfRows);
+        }
+        for (View view : new View[] {exitButton, keyboardButton, modeRow, quickRow}) {
+            view.setTranslationY(view.getTranslationY() + down);
         }
         if (banner != null) {
             banner.setTranslationY(Math.max(0, toolbarBottom() - 44 * density));
@@ -713,17 +784,20 @@ public final class StreamSafety {
         if (bottom != lastToolbarBottom) {
             lastToolbarBottom = bottom;
             host.onToolbarChanged();
+            streamControls.place();
         }
     }
 
     private void placeWideToolbar(int width, int height, float gap) {
         exitButton.setTranslationX(0);
-        keyboardButton.setTranslationX(112 * density); // just right of the exit button
+        // Just right of the exit button.
+        float keyboardShift = Math.max(112 * density, (exitButton.getWidth() + keyboardButton.getWidth()) / 2f + gap);
+        keyboardButton.setTranslationX(keyboardShift);
         quickRow.setTranslationY(0);
         modeRow.setTranslationY(0);
         float exitLeft = exitButton.getLeft();
         float rowWidth = quickRow.getVisibility() == View.VISIBLE ? quickRow.getWidth() : 0;
-        float right = keyboardButton.getLeft() + 112 * density + keyboardButton.getWidth() + gap;
+        float right = keyboardButton.getLeft() + keyboardShift + keyboardButton.getWidth() + gap;
         float limit = width;
         if (host.isGamepadShown()) {
             limit = Math.min(limit, controllerTopRightLeft(width, height));
@@ -778,24 +852,41 @@ public final class StreamSafety {
     /** Upright the buttons are smaller and the keyboard button shows only ⌨, so they fit in one row. */
     private void styleToolbar(boolean tall) {
         keyboardButton.setText(tall ? R.string.pocketpc_stream_keyboard_icon : R.string.pocketpc_stream_keyboard_button);
-        int side = (int) ((tall ? 8 : 12) * density);
-        int vertical = (int) (4 * density);
+        float scale = streamControls.settings.scale();
+        int side = (int) ((tall ? 8 : 12) * density * scale);
+        int vertical = (int) (4 * density * scale);
+        float alpha = streamControls.settings.opacity / 100f; // never less than ControlSettings.MIN_OPACITY
+        for (View view : new View[] {exitButton, keyboardButton, quickRow, modeRow}) {
+            view.setAlpha(alpha);
+        }
+        exitButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * scale);
+        keyboardButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * scale);
         exitButton.setPadding(side, vertical, side, vertical);
         keyboardButton.setPadding(side, vertical, side, vertical);
         for (LinearLayout row : new LinearLayout[] {quickRow, modeRow}) {
             for (int i = 0; i < row.getChildCount(); i++) {
-                row.getChildAt(i).setPadding(side, vertical, side, vertical);
+                Button button = (Button) row.getChildAt(i);
+                button.setPadding(side, vertical, side, vertical);
+                button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * scale);
             }
         }
+        boolean open = streamControls.isPanelOpen();
+        shortcutsButton.setBackground(pill(open ? 0xCC1E5A78 : 0x99000000, open ? 0xFF4FC3F7 : 0x66FFFFFF, 1));
+        boolean scrolling = streamControls.isScrollMode();
+        scrollModeButton.setBackground(pill(scrolling ? 0xFFFFB300 : 0x99000000, scrolling ? Color.WHITE : 0x66FFFFFF, 1));
         if (!tall) {
             exitButton.setTranslationX(0);
         }
     }
 
     /**
-     * Where the quick buttons end (pixels from the top of the stream screen); upright, the picture starts there.
+     * Where the quick buttons end (pixels from the top of the stream screen); upright, the picture starts there. 0 when
+     * they are at the bottom.
      */
     public int toolbarBottom() {
+        if (streamControls != null && streamControls.settings.otherSide) {
+            return 0;
+        }
         if (exitButton == null || exitButton.getHeight() == 0) {
             return (int) (44 * density);
         }
@@ -807,6 +898,56 @@ public final class StreamSafety {
             bottom = Math.max(bottom, quickRow.getY() + quickRow.getHeight());
         }
         return (int) (bottom + 4 * density);
+    }
+
+    /** Where the quick buttons start when they are at the bottom. */
+    private float toolbarTop() {
+        float top = exitButton == null || exitButton.getHeight() == 0 ? root.getHeight() - 44 * density : exitButton.getY();
+        if (modeRow != null && modeRow.getHeight() > 0) {
+            top = Math.min(top, modeRow.getY());
+        }
+        return top - 4 * density;
+    }
+
+    // ---- Shortcuts, scrolling and typing over the picture ----
+
+    /** The touches on the picture, once Game made them. */
+    public void setTouch(StreamTouch touch) {
+        streamControls.setTouch(touch);
+    }
+
+    /** A mouse button goes down: Ctrl, Shift, Alt or Win first, if one is on. */
+    public void beforeButton(byte button) {
+        streamControls.tick();
+        streamControls.down(0x10000 + button, false);
+    }
+
+    public void afterButton(byte button) {
+        streamControls.up(0x10000 + button);
+    }
+
+    /** A key goes down: the same. Returns the modifier bits to send with it. */
+    public byte beforeKey(short code) {
+        return (byte) streamControls.down(code & 0xFFFF, true);
+    }
+
+    public void afterKey(short code) {
+        streamControls.up(code & 0xFFFF);
+    }
+
+    /** Text from the phone's keyboard: with a modifier on, it is a shortcut (true: sent as one). */
+    public boolean typedAsShortcut(String text) {
+        return streamControls.typed(text);
+    }
+
+    /** Whether two fingers may zoom the picture. */
+    public boolean isPinchZoomOn() {
+        return streamControls.settings.pinchZoom;
+    }
+
+    /** A vibration, unless switched off. */
+    public boolean isHapticOn() {
+        return streamControls.settings.haptic;
     }
 
     // ---- Orientation, zoom and Right-click buttons ----
@@ -1063,6 +1204,7 @@ public final class StreamSafety {
                     .putBoolean(PREF_OVERLAY_STREAM_ACTIVE, true).commit();
         }
         startLink();
+        streamControls.onStarted();
 
         switch (decision) {
             case SHOW_AND_CONFIRM:
@@ -1093,6 +1235,7 @@ public final class StreamSafety {
         }
         started = false;
         main.removeCallbacks(tick);
+        streamControls.onEnded(); // while keys can still be let go of
         stopLink();
         clickMode.reset(); // the connection is gone: back to left click
         host.cancelStreamTouches();
@@ -1116,7 +1259,13 @@ public final class StreamSafety {
         if (!foreground && controls != null) {
             controls.releaseAll(); // fingers on the controls are forgotten too: nothing comes back when it returns
         }
+        if (!foreground) {
+            streamControls.onForeground(false);
+        }
         guard.setPaused(InputGuard.PAUSE_BACKGROUND, !foreground);
+        if (foreground) {
+            streamControls.onForeground(true);
+        }
         updateBanner();
     }
 
@@ -1127,6 +1276,7 @@ public final class StreamSafety {
      */
     public void onBackground() {
         clickMode.reset();
+        streamControls.onBackground();
         host.cancelStreamTouches();
         if (panMode) {
             panMode = false;
@@ -1139,6 +1289,7 @@ public final class StreamSafety {
         if (controls != null) {
             controls.setHiddenForPip(inPip);
         }
+        streamControls.onPictureInPicture(inPip);
     }
 
     /** Entering or leaving the game controls' (or the Xbox-style controller's) layout editing. */
@@ -1147,6 +1298,7 @@ public final class StreamSafety {
             // The stream ignores touches while the layout is edited: cancel the ones in progress first, so a held
             // drag can't lose its finger-lift (the cause of the controller-UI lockout).
             host.cancelStreamTouches();
+            streamControls.closePanel();
         }
         guard.setPaused(InputGuard.PAUSE_LAYOUT, editing);
         updateBanner();
@@ -1824,6 +1976,7 @@ public final class StreamSafety {
                 setNeedsUnlock(false);
                 liveStream = stream;
                 linkClient = client;
+                main.post(streamControls::onLinked);
                 wait = RECONNECT_MIN_MS;
                 try {
                     LiveEvent event;
@@ -1872,8 +2025,10 @@ public final class StreamSafety {
                         }
                         if (foreground != null) {
                             final String process = foreground.optString("app", "");
+                            final String name = foreground.optString("name", "");
                             main.post(() -> {
                                 if (linkWanted) {
+                                    streamControls.onApp(process, name);
                                     onForegroundApp(process);
                                 }
                             });
@@ -1939,6 +2094,52 @@ public final class StreamSafety {
                         } else if (error != null && !activity.isFinishing()) {
                             android.widget.Toast.makeText(activity, error, android.widget.Toast.LENGTH_LONG).show();
                         }
+                    }
+
+                    @Override
+                    public void useScreenLock() {
+                        if (!activity.isFinishing()) {
+                            tell(R.string.pocketpc_stream_unlock, activity.getString(R.string.pocketpc_stream_unlock_in_remote));
+                        }
+                    }
+                });
+    }
+
+    /** The PC wants a fresh passkey first (its clipboard, its window titles): asked over the stream, then tried again. */
+    private void unlockFresh(Runnable retry) {
+        final CompanionClient client = linkClient;
+        final PairedPc pc = linkPc;
+        if (client == null || pc == null) {
+            return;
+        }
+        UserCheck.prompt(activity, activity.getString(R.string.pocketpc_unlock_app_title),
+                activity.getString(R.string.pocketpc_stream_fresh_why), new UserCheck.Callback() {
+                    @Override
+                    public void done(boolean ok, CharSequence error) {
+                        if (!ok) {
+                            if (error != null && !activity.isFinishing()) {
+                                quickToast(error.toString());
+                            }
+                            return;
+                        }
+                        AppLock.unlocked();
+                        new Thread(() -> {
+                            try {
+                                Sessions.unlockSilently(client, pc);
+                                main.post(() -> {
+                                    if (started) {
+                                        retry.run();
+                                    }
+                                });
+                            } catch (IOException | CompanionException | GeneralSecurityException e) {
+                                LimeLog.info("PocketPC: fresh unlock over the stream: " + e.getMessage());
+                                main.post(() -> {
+                                    if (started) {
+                                        quickToast(activity.getString(R.string.pocketpc_quick_unreachable, pc.name));
+                                    }
+                                });
+                            }
+                        }, "PocketPC-stream-unlock").start();
                     }
 
                     @Override
