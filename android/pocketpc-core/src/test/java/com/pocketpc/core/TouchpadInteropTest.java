@@ -154,6 +154,113 @@ class TouchpadInteropTest {
         awaitPc(s -> s.getInt("touchpadOpen") == 0);
     }
 
+    private static StickyModifiers.Active with(boolean locked, StickyModifiers.Modifier... modifiers) {
+        return new StickyModifiers.Active(List.of(modifiers), locked);
+    }
+
+    @Test
+    void stickyModifiersApplyToKeysClicksAndScrollingAndNeverStay() throws Exception {
+        Recorder events = new Recorder();
+        TouchpadConnection pad = client.openTouchpad(events, false);
+        try {
+            events.awaitStatus(s -> s.reaching);
+            assertTrue(pad.supports("modifiers") && pad.supports("char") && pad.supports("nudge"));
+
+            pad.character("z", with(false, StickyModifiers.Modifier.CTRL)); // Ctrl on, "z" on the phone's keyboard
+            awaitPc(s -> inOrder(s, "key 11 down", "key 5A down", "key 5A up", "key 11 up") && s.getInt("heldKeys") == 0);
+            assertEquals("", pc(new JSONObject()).getString("typed"), "a shortcut, not the letter");
+
+            pc(new JSONObject().put("clear", true));
+            pad.click(TouchpadConnection.Button.LEFT, 1, with(false, StickyModifiers.Modifier.CTRL, StickyModifiers.Modifier.SHIFT));
+            awaitPc(s -> inOrder(s, "key 11 down", "left down", "left up", "key 11 up") && s.getInt("heldKeys") == 0);
+
+            // Locked: held between two scrolls, and let go of by itself soon after.
+            pc(new JSONObject().put("clear", true));
+            pad.scroll(120, 0, with(true, StickyModifiers.Modifier.CTRL));
+            pad.scroll(120, 0, with(true, StickyModifiers.Modifier.CTRL));
+            awaitPc(s -> s.getInt("wheelVertical") == 240 && count(s, "key 11 down") == 1);
+            awaitPc(s -> s.getInt("heldKeys") == 0 && count(s, "key 11 up") == 1);
+
+            // Shift+drag, then the phone's network is gone.
+            pad.button(TouchpadConnection.Button.LEFT, true, with(true, StickyModifiers.Modifier.SHIFT));
+            awaitPc(s -> held(s, "left") && s.getInt("heldKeys") == 1);
+        } finally {
+            pad.abort();
+        }
+        JSONObject after = awaitPc(s -> s.getInt("touchpadOpen") == 0, 15_000);
+        assertEquals(0, after.getInt("heldKeys"));
+        assertEquals(0, after.getJSONArray("heldButtons").length());
+    }
+
+    @Test
+    void closingThePanelLetsGoOfALockedModifierAtOnce() throws Exception {
+        Recorder events = new Recorder();
+        try (TouchpadConnection pad = client.openTouchpad(events, false)) {
+            events.awaitStatus(s -> s.reaching);
+            pad.key("tab", with(true, StickyModifiers.Modifier.ALT));
+            awaitPc(s -> s.getInt("heldKeys") == 1);
+            pad.releaseAll();
+            awaitPc(s -> s.getInt("heldKeys") == 0, 1_000);
+        }
+    }
+
+    @Test
+    void nudgesAreExactAndAccentsArrive() throws Exception {
+        Recorder events = new Recorder();
+        try (TouchpadConnection pad = client.openTouchpad(events, false)) {
+            events.awaitStatus(s -> s.reaching);
+            pad.moveTo(0.5, 0.5);
+            JSONObject at = awaitPc(s -> s.getInt("x") > 100);
+            int x = at.getInt("x");
+            int y = at.getInt("y");
+            pad.nudge(1, 0);
+            pad.nudge(0, -1);
+            pad.nudge(1, 0);
+            awaitPc(s -> s.getInt("x") == x + 2 && s.getInt("y") == y - 1);
+            String sentence = LiveText.clean("Perché no? È già lunedì: più tardi andrò in città.");
+            pad.text(sentence);
+            awaitPc(s -> sentence.equals(s.getString("typed")));
+        }
+    }
+
+    @Test
+    void theShortcutSetFollowsTheProgramInFrontAndDesktopHelpersWork() throws Exception {
+        client.remoteCommand("test.desktop", new JSONObject().put("app", "chrome").put("name", "Google Chrome"));
+        Recorder events = new Recorder();
+        ShortcutLibrary library = new ShortcutLibrary();
+        try (TouchpadConnection pad = client.openTouchpad(events, false)) {
+            events.awaitStatus(s -> s.reaching);
+            events.awaitApp("chrome");
+            assertTrue(pad.supports("app"));
+            assertEquals("browser", library.setFor(events.app).id);
+            client.remoteCommand("test.desktop", new JSONObject().put("app", "obs64").put("name", "OBS Studio"));
+            events.awaitApp("obs64");
+            assertEquals("obs", library.setFor(events.app).id);
+
+            // Clipboard, both ways.
+            client.remoteCommand("clipboard.set", new JSONObject().put("text", "così è"));
+            assertEquals("così è", client.remoteCommand("test.desktop", null).getString("clipboard"));
+            client.remoteCommand("test.desktop", new JSONObject().put("clipboard", "from the PC"));
+            assertEquals("from the PC", client.remoteCommand("clipboard.get", null).getString("text"));
+
+            // App switcher.
+            JSONArray windows = client.remoteCommand("windows.list", null).getJSONArray("windows");
+            String notepad = null;
+            for (int i = 0; i < windows.length(); i++) {
+                if ("notepad".equals(windows.getJSONObject(i).getString("app"))) {
+                    notepad = windows.getJSONObject(i).getString("id");
+                }
+            }
+            assertNotNull(notepad);
+            client.remoteCommand("windows.activate", new JSONObject().put("id", notepad));
+            windows = client.remoteCommand("windows.list", null).getJSONArray("windows");
+            for (int i = 0; i < windows.length(); i++) {
+                JSONObject w = windows.getJSONObject(i);
+                assertEquals("notepad".equals(w.getString("app")), w.getBoolean("inFront"));
+            }
+        }
+    }
+
     @Test
     void noStuckButtonWhenThePhoneDropsOffMidDrag() throws Exception {
         Recorder events = new Recorder();
@@ -253,6 +360,18 @@ class TouchpadInteropTest {
         return null;
     }
 
+    /** Whether these events are in the PC's log in this order (others may be between them). */
+    private static boolean inOrder(JSONObject state, String... wanted) {
+        JSONArray log = state.getJSONArray("events");
+        int next = 0;
+        for (int i = 0; i < log.length() && next < wanted.length; i++) {
+            if (wanted[next].equals(log.getString(i))) {
+                next++;
+            }
+        }
+        return next == wanted.length;
+    }
+
     private static int count(JSONObject state, String event) {
         JSONArray events = state.getJSONArray("events");
         int n = 0;
@@ -293,6 +412,21 @@ class TouchpadInteropTest {
 
     /** Records what the PC says, for the test thread to wait on. */
     private static final class Recorder implements TouchpadConnection.Listener {
+        volatile String app;
+
+        @Override
+        public void onApp(String app, String name) {
+            this.app = app;
+        }
+
+        void awaitApp(String wanted) throws InterruptedException {
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!wanted.equals(app) && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertEquals(wanted, app);
+        }
+
         final CountDownLatch hello = new CountDownLatch(1);
         final List<Status> statuses = new CopyOnWriteArrayList<>();
         final List<String> errors = new CopyOnWriteArrayList<>();

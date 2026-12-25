@@ -121,6 +121,9 @@ var server = new CompanionServer(
     new CompanionServerOptions
     {
         Certificate = certificate,
+        // Every test phone comes from 127.0.0.1 and leaves idle connections behind for a few seconds; real phones each have
+        // their own address and the normal limits (tested in SecurityFixesTests).
+        Connections = new ConnectionLimits { PerAddress = 64, PerPairedAddress = 64, Unknown = 64 },
         PcId = settings.PcId,
         PcName = () => "TestHost " + Environment.MachineName,
         Port = port,

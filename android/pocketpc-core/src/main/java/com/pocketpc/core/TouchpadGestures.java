@@ -18,6 +18,11 @@ import java.util.Map;
  * {@link Settings#acceleration}. In {@link Settings#absolute} mode the touchpad is the PC's screen instead: the
  * pointer goes where the finger is.</li>
  * <li><b>Hold</b> ({@link #setHold}) keeps the left button down until switched off or the next tap.</li>
+ * <li><b>Scroll mode</b> ({@link #setScrollMode}): one finger moving scrolls instead of moving the pointer; taps still
+ * click. Both ways to scroll go through a {@link ScrollEngine} once one is set ({@link #setScroller}): smoother, with a
+ * dead zone and momentum.</li>
+ * <li><b>Precision mode</b> ({@link Settings#precision}): a quarter of the speed and no acceleration, for small
+ * targets.</li>
  * <li>The <b>Right-click button</b> ({@link #setClickMode}): while it has a right (or middle) click armed, a tap clicks
  * that button at once (no waiting for a double tap). Any click uses up a one-shot right click.</li>
  * </ul>
@@ -40,6 +45,11 @@ public final class TouchpadGestures {
     public static final double BASE_GAIN = 1.6;
     /** Wheel units (120 = one notch) per dp of two-finger movement. */
     public static final double SCROLL_UNITS_PER_DP = 3.0;
+    /** Precision mode: this much of the normal speed. */
+    public static final double PRECISION = 0.25;
+    /** Two fingers must move this far (dp) before the page does. */
+    static final float SCROLL_DEAD_ZONE_DP = 8;
+
     /** Scrolling is sent in steps of at least this many wheel units (fewer, larger messages). */
     public static final int SCROLL_STEP = 10;
 
@@ -76,6 +86,10 @@ public final class TouchpadGestures {
         public boolean absolute;
         public boolean longPressRightClick = true;
         public boolean reverseScroll;
+        /** Two fingers moving scroll. */
+        public boolean twoFingerScroll = true;
+        /** Slow and steady, for small targets. In absolute mode the pad moves the pointer from where it is meanwhile. */
+        public boolean precision;
     }
 
     private enum Mode { NONE, POINTER, SCROLL, DRAG, IGNORE }
@@ -121,6 +135,10 @@ public final class TouchpadGestures {
     private double scrollRestV;
     private double scrollRestH;
     private ClickMode clickMode;
+    private ScrollEngine scroller;
+    private boolean scrollMode;
+    /** This touch only stopped a rolling page: lifting clicks nothing. */
+    private boolean swallowTap;
 
     /** @param density pixels per dp of the phone's screen (Android: DisplayMetrics.density) */
     public TouchpadGestures(Output output, Settings settings, float density) {
@@ -138,6 +156,41 @@ public final class TouchpadGestures {
     /** The Right-click button's state: which button a tap presses (null: always left). */
     public void setClickMode(ClickMode value) {
         clickMode = value;
+    }
+
+    /** Scrolling goes through this from now on (null: as it always did, without smoothing). */
+    public void setScroller(ScrollEngine value) {
+        scroller = value;
+    }
+
+    /** One finger scrolls instead of moving the pointer. */
+    public void setScrollMode(boolean on) {
+        if (on != scrollMode) {
+            stopScroll();
+            scrollMode = on;
+        }
+    }
+
+    public boolean isScrollMode() {
+        return scrollMode;
+    }
+
+    /** Whether any finger is on the pad. */
+    public boolean isTouching() {
+        return !fingers.isEmpty();
+    }
+
+    /** Stops scrolling at once, a flick's roll included. */
+    public void stopScroll() {
+        if (scroller != null) {
+            scroller.stop();
+        }
+    }
+
+    /** The current touch clicks nothing when it lifts (it stopped a rolling page). */
+    public void ignoreTap() {
+        swallowTap = true;
+        longPressAt = 0;
     }
 
     public boolean isHolding() {
@@ -163,7 +216,8 @@ public final class TouchpadGestures {
             flushPendingClick();
             secondTouch = false;
             longPressAt = 0;
-            if (mode == Mode.POINTER) {
+            if (mode == Mode.POINTER || (mode == Mode.SCROLL && fingers.size() == 1)) {
+                stopScroll();
                 mode = Mode.IGNORE; // a finger added mid-move: don't guess, wait for all to lift
             }
         }
@@ -186,6 +240,17 @@ public final class TouchpadGestures {
             if (!moved || longPressDone || mode == Mode.IGNORE) {
                 return; // not yet past the slop: a tap may still come (the movement so far is sent once past it)
             }
+            if (mode == Mode.NONE && scrollMode && scroller != null && !secondTouch && !hold) {
+                mode = Mode.SCROLL;
+                scroller.begin(time, ScrollEngine.axisOf(x - finger.startX, y - finger.startY), 0); // the slop was the dead zone
+                finger.lastX = x;
+                finger.lastY = y;
+                return;
+            }
+            if (mode == Mode.SCROLL) {
+                engineScroll(finger, time, x, y, 1);
+                return;
+            }
             if (mode == Mode.NONE) {
                 if (secondTouch) {
                     mode = Mode.DRAG;
@@ -197,6 +262,16 @@ public final class TouchpadGestures {
                 }
             }
             pointer(finger, time, x, y);
+        } else if (maxFingers == 2 && fingers.size() == 2 && scroller != null && mode != Mode.DRAG) {
+            // From the first movement on: the engine has its own dead zone, measured between the fingers, so one finger
+            // that only rests doesn't scroll.
+            if (settings.twoFingerScroll && mode != Mode.IGNORE) {
+                if (mode != Mode.SCROLL) {
+                    mode = Mode.SCROLL;
+                    scroller.begin(time, ScrollEngine.Axis.AUTO, SCROLL_DEAD_ZONE_DP);
+                }
+                engineScroll(finger, time, x, y, 0.5);
+            }
         } else if (maxFingers == 2 && fingers.size() == 2 && moved && mode != Mode.DRAG) {
             mode = Mode.SCROLL;
             scroll(finger, x, y);
@@ -212,6 +287,9 @@ public final class TouchpadGestures {
     /** A finger lifted. */
     public void up(long time, int pointerId) {
         Finger lifted = fingers.remove(pointerId);
+        if (lifted != null && mode == Mode.SCROLL && scroller != null) {
+            scroller.end(time); // the first finger to lift ends it, so the other one can't pull the page back
+        }
         if (lifted == null || !fingers.isEmpty()) {
             return;
         }
@@ -219,7 +297,7 @@ public final class TouchpadGestures {
         long duration = time - gestureStart;
         if (mode == Mode.DRAG) {
             output.button(TouchpadConnection.Button.LEFT, false);
-        } else if (!longPressDone && !moved && mode != Mode.IGNORE) {
+        } else if (!longPressDone && !moved && mode != Mode.IGNORE && !swallowTap) {
             if (maxFingers == 1) {
                 if (secondTouch) {
                     output.click(TouchpadConnection.Button.LEFT, 2);
@@ -250,12 +328,16 @@ public final class TouchpadGestures {
         if (mode == Mode.DRAG) {
             output.button(TouchpadConnection.Button.LEFT, false);
         }
+        stopScroll();
         fingers.clear();
         endGesture();
     }
 
     /** Fires what is due: the delayed single click, the long press. */
     public void tick(long time) {
+        if (scroller != null) {
+            scroller.tick(time);
+        }
         if (pendingClickAt != 0 && time >= pendingClickAt && fingers.isEmpty()) {
             pendingClickAt = 0;
             output.click(TouchpadConnection.Button.LEFT, 1);
@@ -278,6 +360,10 @@ public final class TouchpadGestures {
         if (longPressAt != 0 && (next < 0 || longPressAt < next)) {
             next = longPressAt;
         }
+        long scroll = scroller == null ? -1 : scroller.nextDeadline();
+        if (scroll >= 0 && (next < 0 || scroll < next)) {
+            next = scroll;
+        }
         return next;
     }
 
@@ -286,6 +372,7 @@ public final class TouchpadGestures {
         if (mode == Mode.DRAG) {
             output.button(TouchpadConnection.Button.LEFT, false);
         }
+        stopScroll();
         fingers.clear();
         flushPendingClick();
         endGesture();
@@ -299,6 +386,7 @@ public final class TouchpadGestures {
     // ---- Internals ----
 
     private void startGesture(long time, float x, float y) {
+        swallowTap = scroller != null && scroller.stop();
         boolean afterTap = pendingClickAt != 0 && time < pendingClickAt;
         if (afterTap && settings.absolute && distanceDp(x - lastTapX, y - lastTapY) > DOUBLE_TAP_SLOP_DP) {
             flushPendingClick(); // somewhere else on the screen: the earlier tap was a single click there
@@ -319,13 +407,18 @@ public final class TouchpadGestures {
         restY = 0;
         scrollRestV = 0;
         scrollRestH = 0;
-        longPressAt = settings.longPressRightClick && !afterTap && !hold ? time + LONG_PRESS_MS : 0;
-        if (settings.absolute) {
+        longPressAt = settings.longPressRightClick && !afterTap && !hold && !swallowTap ? time + LONG_PRESS_MS : 0;
+        if (absolute()) {
             output.moveTo(clamp(x / width), clamp(y / height));
         }
     }
 
+    private boolean absolute() {
+        return settings.absolute && !settings.precision;
+    }
+
     private void endGesture() {
+        swallowTap = false;
         mode = Mode.NONE;
         maxFingers = 0;
         moved = false;
@@ -360,7 +453,7 @@ public final class TouchpadGestures {
     }
 
     private void pointer(Finger finger, long time, float x, float y) {
-        if (settings.absolute) {
+        if (absolute()) {
             finger.lastX = x;
             finger.lastY = y;
             finger.lastTime = time;
@@ -389,9 +482,21 @@ public final class TouchpadGestures {
     /** PC pixels per dp: speed, plus up to {@link Settings#acceleration} times more for fast swipes. */
     double gain(double dpPerMs) {
         double speed = Math.max(0.2, Math.min(5, settings.speed));
+        if (settings.precision) {
+            return BASE_GAIN * PRECISION * speed;
+        }
         double accel = Math.max(0, Math.min(3, settings.acceleration));
         double boost = Math.max(0, Math.min(2.5, dpPerMs - 0.3));
         return BASE_GAIN * speed * (1 + accel * boost);
+    }
+
+    private void engineScroll(Finger finger, long time, float x, float y, double share) {
+        float dx = x - finger.lastX;
+        float dy = y - finger.lastY;
+        finger.lastX = x;
+        finger.lastY = y;
+        finger.lastTime = time;
+        scroller.drag(time, dx / density * share, dy / density * share);
     }
 
     private void scroll(Finger finger, float x, float y) {

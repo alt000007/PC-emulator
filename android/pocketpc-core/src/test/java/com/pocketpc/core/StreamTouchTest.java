@@ -528,4 +528,133 @@ class StreamTouchTest {
         waitMs(t, 300);
         assertTrue(down.isEmpty(), "still down: " + down);
     }
+
+    // ---- Scroll mode, smoother scrolling, precision ----
+
+    private final StreamTouch touch = touch(true);
+    private int engineV;
+    private int engineH;
+
+    private void useEngine(boolean momentum) {
+        ScrollEngine.Settings settings = new ScrollEngine.Settings();
+        settings.momentum = momentum;
+        touch.setScroller(new ScrollEngine((v, h) -> {
+            engineV += v;
+            engineH += h;
+        }, settings), 1f);
+    }
+
+    private void swipe(int id, int dx, int dy) {
+        for (int i = 1; i <= 20; i++) {
+            now += 10;
+            touch.move(now, id, 500 + dx * i / 20, 500 + dy * i / 20);
+            touch.tick(now);
+        }
+    }
+
+    private void settle() {
+        for (int i = 0; i < 60; i++) {
+            now += 10;
+            touch.tick(now);
+        }
+    }
+
+    @Test
+    void scrollModeScrollsWithOneFingerInBothModesAndClicksNothing() {
+        useEngine(false);
+        for (boolean trackpad : new boolean[] {true, false}) {
+            touch.setTrackpad(trackpad);
+            touch.setScrollMode(true);
+            engineV = 0;
+            movedX = movedY = 0;
+            out.clear();
+            touch.down(now, 0, 500, 500);
+            swipe(0, 5, -200);
+            settle();
+            touch.up(now, 0, 505, 300);
+            settle();
+            assertEquals(-540, engineV, 20, "trackpad " + trackpad);
+            assertEquals(0, movedY);
+            assertTrue(out.stream().noneMatch(o -> o.contains("down")), "no click: " + out);
+
+            // A tap still clicks, once.
+            touch.down(now, 0, 500, 500);
+            now += 40;
+            touch.up(now, 0, 500, 500);
+            settle();
+            assertEquals(1, out.stream().filter("LEFT down"::equals).count(), "trackpad " + trackpad + ": " + out);
+            assertTrue(down.isEmpty());
+        }
+    }
+
+    @Test
+    void twoFingersScrollSidewaysTooAndATwoFingerTapStaysARightClick() {
+        useEngine(false);
+        touch.setTrackpad(true);
+        touch.down(now, 0, 500, 500);
+        touch.down(now, 1, 500, 500);
+        for (int i = 1; i <= 20; i++) {
+            now += 10;
+            touch.move(now, 0, 500 - 10 * i, 500);
+            touch.move(now, 1, 500 - 10 * i, 500);
+            touch.tick(now);
+        }
+        settle();
+        touch.up(now, 0, 300, 500);
+        touch.up(now, 1, 300, 500);
+        settle();
+        assertEquals(576, engineH, 30);
+        assertEquals(0, engineV);
+        assertEquals(0, scrolled, "nothing through the old way as well");
+        assertTrue(out.stream().noneMatch(o -> o.contains("down")), out.toString());
+
+        touch.down(now, 0, 500, 500);
+        touch.down(now + 10, 1, 600, 500);
+        now += 60;
+        touch.up(now, 0, 500, 500);
+        touch.up(now, 1, 600, 500);
+        settle();
+        assertTrue(out.contains("RIGHT down"), out.toString());
+        assertTrue(down.isEmpty());
+    }
+
+    @Test
+    void aRollingPageKeepsTickingAfterLiftingAndATouchOnlyStopsIt() {
+        useEngine(true);
+        touch.setTrackpad(true);
+        touch.setScrollMode(true);
+        touch.down(now, 0, 500, 500);
+        swipe(0, 0, -300);
+        touch.up(now, 0, 500, 200);
+        int atLift = engineV;
+        assertTrue(touch.nextDeadline() > 0);
+        for (int i = 0; i < 10; i++) {
+            now += 16;
+            touch.tick(now);
+        }
+        assertTrue(engineV < atLift, "rolls on");
+        out.clear();
+        touch.down(now, 0, 500, 500);
+        int stopped = engineV;
+        now += 40;
+        touch.up(now, 0, 500, 500);
+        settle();
+        assertEquals(stopped, engineV);
+        assertTrue(out.isEmpty(), out.toString());
+    }
+
+    @Test
+    void precisionMovesTheTrackpadAQuarterAsFar() {
+        touch.setTrackpad(true);
+        touch.down(now, 0, 500, 500);
+        swipe(0, 200, 0);
+        touch.up(now, 0, 700, 500);
+        int normal = movedX;
+        movedX = 0;
+        touch.setPrecision(true);
+        touch.down(now, 0, 500, 500);
+        swipe(0, 200, 0);
+        touch.up(now, 0, 700, 500);
+        assertEquals(normal / 4.0, movedX, Math.abs(normal) * 0.05 + 3);
+    }
 }

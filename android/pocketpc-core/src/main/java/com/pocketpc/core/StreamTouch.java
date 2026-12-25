@@ -17,6 +17,10 @@ import java.util.Map;
  * any click uses up a one-shot right click. A button that was pressed is always let go of as the same button, even if
  * the mode changed meanwhile, so no button can stay stuck.
  * <p>
+ * <b>Scroll mode</b> ({@link #setScrollMode}): one finger moving scrolls instead; taps and long presses stay clicks. With
+ * a {@link ScrollEngine} set, two fingers scroll through it too (smoother, both ways). <b>Precision mode</b>
+ * ({@link #setPrecision}): the trackpad moves the pointer at a quarter of the speed.
+ * <p>
  * The thresholds are Moonlight's (pixels of the stream view), so taps, drags and scrolling feel as before. Feed it
  * touches with times in milliseconds, call {@link #tick} at {@link #nextDeadline()}, and {@link #reset} when the stream
  * screen goes away or the connection drops: whatever is held is let go of.
@@ -96,8 +100,19 @@ public final class StreamTouch {
         }
     }
 
+    /** Two fingers must move this far (dp) together before the page does. */
+    static final float SCROLL_DEAD_ZONE_DP = 8;
+
     private final Output output;
     private final ClickMode clickMode;
+    private ScrollEngine scroller;
+    private float density = 1;
+    private boolean scrollMode;
+    private boolean precision;
+    /** This gesture scrolls through the engine. */
+    private boolean scrolling;
+    /** This touch only stopped a rolling page: lifting clicks nothing. */
+    private boolean swallowTap;
     private boolean trackpad;
     private int viewWidth = REFERENCE_WIDTH;
     private int viewHeight = REFERENCE_HEIGHT;
@@ -151,6 +166,29 @@ public final class StreamTouch {
         viewHeight = Math.max(1, height);
     }
 
+    /** Scrolling goes through this from now on. @param density pixels per dp */
+    public void setScroller(ScrollEngine value, float density) {
+        scroller = value;
+        this.density = density > 0 ? density : 1;
+    }
+
+    /** One finger scrolls instead of moving the pointer (needs {@link #setScroller}). */
+    public void setScrollMode(boolean on) {
+        if (on != scrollMode) {
+            reset();
+            scrollMode = on;
+        }
+    }
+
+    public boolean isScrollMode() {
+        return scrollMode;
+    }
+
+    /** The trackpad moves the pointer slowly, for small targets. */
+    public void setPrecision(boolean on) {
+        precision = on;
+    }
+
     public boolean isTrackpad() {
         return trackpad;
     }
@@ -195,6 +233,11 @@ public final class StreamTouch {
             ignore();
             return;
         }
+        if (scrolling) {
+            endScroll(time); // one finger was scrolling: another one doesn't change what it means
+            ignore();
+            return;
+        }
         if (trackpad) {
             dragAt = 0;
             holdReady = false;
@@ -219,6 +262,9 @@ public final class StreamTouch {
             finger.rawY = finger.lastY = y;
             return;
         }
+        if (scroller != null && scrollThrough(finger, x, y)) {
+            return;
+        }
         if (trackpad) {
             trackpadMove(finger, pointerId, x, y);
         } else {
@@ -233,6 +279,7 @@ public final class StreamTouch {
         if (lifted == null) {
             return;
         }
+        endScroll(time); // the first finger to lift ends it
         if (!fingers.isEmpty()) {
             if (pointerId == primary) {
                 // The finger left goes on moving the pointer, from where it is now.
@@ -240,7 +287,7 @@ public final class StreamTouch {
             }
             return;
         }
-        if (!ignoring) {
+        if (!ignoring && !swallowTap) {
             if (trackpad) {
                 trackpadUp(lifted);
             } else {
@@ -252,6 +299,7 @@ public final class StreamTouch {
 
     /** The system took the touches away (a system gesture, a dialog): nothing is clicked, a held button is let go. */
     public void cancel() {
+        stopScroll();
         releaseHeld();
         fingers.clear();
         endGesture();
@@ -262,6 +310,7 @@ public final class StreamTouch {
      * the fingers clicks nothing.
      */
     public void ignore() {
+        stopScroll();
         ignoring = true;
         dragAt = 0;
         holdReady = false;
@@ -273,6 +322,9 @@ public final class StreamTouch {
     /** Fires what is due: a tap's button going up, the direct mode's press and long press, the trackpad's hold. */
     public void tick(long time) {
         now = time;
+        if (scroller != null) {
+            scroller.tick(time);
+        }
         if (pendingUp != null && time >= pendingUpAt) {
             flushPendingUp();
         }
@@ -324,6 +376,9 @@ public final class StreamTouch {
             next = earliest(next, tapDownAt);
             next = earliest(next, longPressAt);
         }
+        if (scroller != null && scroller.nextDeadline() >= 0) {
+            next = earliest(next, scroller.nextDeadline());
+        }
         return next;
     }
 
@@ -332,10 +387,69 @@ public final class StreamTouch {
      * is held is let go of, and every finger is forgotten.
      */
     public void reset() {
+        stopScroll();
         flushPendingUp();
         releaseHeld();
         fingers.clear();
         endGesture();
+    }
+
+    // ---- Scrolling through the engine ----
+
+    /** Whether this movement is scrolling (and was sent as such). */
+    private boolean scrollThrough(Finger finger, int x, int y) {
+        boolean two = fingers.size() == 2 && maxFingers == 2 && !dragging;
+        boolean one = scrollMode && fingers.size() == 1 && maxFingers == 1 && !dragging && !holdReady && held == null;
+        if (!two && !one) {
+            return false;
+        }
+        if (!finger.moved) {
+            finger.travelled += distance(x - finger.rawX, y - finger.rawY);
+            if (Math.abs(x - finger.startX) > TAP_MOVEMENT_PX || Math.abs(y - finger.startY) > TAP_MOVEMENT_PX
+                    || finger.travelled >= TAP_DISTANCE_PX) {
+                finger.moved = true;
+                gestureMoved = true;
+            }
+        }
+        if (one && !finger.moved) {
+            finger.rawX = x;
+            finger.rawY = y;
+            return true; // may still be a tap or a long press
+        }
+        if (!scrolling) {
+            scrolling = true;
+            dragAt = 0;
+            tapDownAt = 0;
+            longPressAt = 0;
+            if (one) {
+                swallowTap = true; // lifting after a scroll clicks nothing
+                if (!trackpad) {
+                    moveTo(lastDownX, lastDownY); // what is under the finger scrolls
+                }
+                scroller.begin(now, ScrollEngine.axisOf(x - finger.startX, y - finger.startY), 0);
+            } else {
+                scroller.begin(now, ScrollEngine.Axis.AUTO, SCROLL_DEAD_ZONE_DP);
+            }
+        }
+        double share = two ? 0.5 : 1;
+        scroller.drag(now, (x - finger.rawX) / density * share, (y - finger.rawY) / density * share);
+        finger.rawX = finger.lastX = x;
+        finger.rawY = finger.lastY = y;
+        return true;
+    }
+
+    private void endScroll(long time) {
+        if (scrolling) {
+            scrolling = false;
+            scroller.end(time);
+        }
+    }
+
+    private void stopScroll() {
+        scrolling = false;
+        if (scroller != null) {
+            scroller.stop();
+        }
     }
 
     // ---- Trackpad ----
@@ -376,8 +490,9 @@ public final class StreamTouch {
             press(clickMode.take());
         }
 
-        int dx = scaled(x - finger.lastX, REFERENCE_WIDTH / (double) viewWidth);
-        int dy = scaled(y - finger.lastY, REFERENCE_HEIGHT / (double) viewHeight);
+        double speed = precision ? TouchpadGestures.PRECISION : 1;
+        int dx = scaled(x - finger.lastX, speed * REFERENCE_WIDTH / viewWidth);
+        int dy = scaled(y - finger.lastY, speed * REFERENCE_HEIGHT / viewHeight);
         if (fingers.size() == 2) {
             // Two fingers: the first one's movement scrolls, once it left the tap box (Moonlight).
             if (finger.moved && !dragging && dy != 0) {
@@ -498,6 +613,7 @@ public final class StreamTouch {
     // ---- Shared ----
 
     private void startGesture(long time, int pointerId, int x, int y) {
+        swallowTap = scroller != null && scroller.stop();
         fingers.put(pointerId, new Finger(x, y));
         firstId = pointerId;
         primary = pointerId;
@@ -510,17 +626,19 @@ public final class StreamTouch {
         dragging = false;
         longPressDone = false;
         if (trackpad) {
-            dragAt = time + DRAG_TIME_MS;
+            dragAt = swallowTap ? 0 : time + DRAG_TIME_MS;
         } else {
             lastDownX = x;
             lastDownY = y;
             lastDownTime = time;
-            tapDownAt = time + DEAD_ZONE_MS;
+            // In Scroll mode the touch only becomes a click once it lifts.
+            tapDownAt = scrollMode && scroller != null ? 0 : time + DEAD_ZONE_MS;
             longPressAt = time + LONG_PRESS_MS;
         }
     }
 
     private void endGesture() {
+        swallowTap = false;
         firstId = -1;
         primary = -1;
         maxFingers = 0;

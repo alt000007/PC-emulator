@@ -10,6 +10,8 @@ import java.util.Locale;
  * touchpad, the game controls and the keyboard.</li>
  * <li><b>Zoom 1.5×</b>, <b>Zoom 2×</b>: bigger than Fit; <b>Fill</b>: the whole screen is picture (the edges that
  * don't fit are cut). The part shown can be moved (panned).</li>
+ * <li><b>Pinch</b> ({@link #zoomBy}): any size from Fit to {@link #MAX_FACTOR}×, around the point between the
+ * fingers.</li>
  * </ul>
  * It keeps the zoom and where it is panned to (as fractions, so they survive turning the phone); {@link #place} works
  * out the picture's rectangle on the screen. Every touch maps back to the PC through that rectangle, so a tap lands on
@@ -96,7 +98,14 @@ public final class StreamFit {
         }
     }
 
+    /** The most a pinch zooms in. */
+    public static final double MAX_FACTOR = 4;
+    /** Pinched to less than this: back to Fit. */
+    static final double SNAP_TO_FIT = 1.06;
+
     private Zoom zoom = Zoom.FIT;
+    /** Times the Fit size, from a pinch; 0 when {@link #zoom} says. */
+    private double pinched;
     /** Which part shows when the picture is bigger than the screen: 0 = left (top) edge, 0.5 = middle, 1 = right. */
     private double panX = 0.5;
     private double panY = 0.5;
@@ -109,8 +118,62 @@ public final class StreamFit {
     /** A new zoom; the picture is centred again. */
     public void setZoom(Zoom value) {
         zoom = value == null ? Zoom.FIT : value;
+        pinched = 0;
         panX = 0.5;
         panY = 0.5;
+    }
+
+    /** Whether the whole picture shows (neither a zoom from the menu nor a pinch). */
+    public boolean isFit() {
+        return zoom == Zoom.FIT && pinched == 0;
+    }
+
+    /** Times the Fit size now. */
+    public double factor() {
+        if (pinched > 0) {
+            return pinched;
+        }
+        if (zoom.factor > 0 || last == null) {
+            return zoom.factor > 0 ? zoom.factor : 1;
+        }
+        double aspect = (double) last.width / last.height;
+        double fitWidth = (double) last.screenWidth / last.screenHeight < aspect ? last.screenWidth : last.screenHeight * aspect;
+        return last.width / fitWidth;
+    }
+
+    /**
+     * A pinch: zooms by {@code multiply} so that the point of the picture under (x, y) on the screen stays there, and
+     * moves the picture by (dx, dy). Needs {@link #place} to have run; call it again for the new rectangle. Returns
+     * whether anything changed.
+     */
+    public boolean zoomBy(double multiply, double x, double y, double dx, double dy, double aspect, int topInset) {
+        if (last == null || Double.isNaN(multiply) || multiply <= 0) {
+            return false;
+        }
+        double px = last.pictureX(x - dx);
+        double py = last.pictureY(y - dy);
+        double before = factor();
+        double next = Math.max(1, Math.min(MAX_FACTOR, before * multiply));
+        if (next == before && dx == 0 && dy == 0) {
+            return false;
+        }
+        zoom = Zoom.FIT;
+        pinched = next <= 1 ? 0 : next;
+        Placement sized = place(last.screenWidth, last.screenHeight, aspect, factor(), panX, panY, topInset);
+        int extraW = sized.width - sized.screenWidth;
+        int extraH = sized.height - sized.screenHeight;
+        panX = extraW > 0 ? clamp01((px * sized.width - x) / extraW) : 0.5;
+        panY = extraH > 0 ? clamp01((py * sized.height - y) / extraH) : 0.5;
+        return true;
+    }
+
+    /** The pinch ended: a hair above Fit is meant to be Fit. Returns whether that changed anything. */
+    public boolean settle() {
+        if (pinched > 0 && pinched < SNAP_TO_FIT) {
+            setZoom(Zoom.FIT);
+            return true;
+        }
+        return false;
     }
 
     public double panX() {
@@ -140,13 +203,19 @@ public final class StreamFit {
      * @param topInset     on a tall screen, the picture starts this far down when there is room (the quick buttons)
      */
     public Placement place(int screenWidth, int screenHeight, double aspect, int topInset) {
-        last = place(screenWidth, screenHeight, aspect, zoom, panX, panY, topInset);
+        last = place(screenWidth, screenHeight, aspect, pinched > 0 ? pinched : zoom.factor, panX, panY, topInset);
         return last;
     }
 
     /** {@link #place} without remembering anything. */
     public static Placement place(int screenWidth, int screenHeight, double aspect, Zoom zoom, double panX, double panY,
                                   int topInset) {
+        return place(screenWidth, screenHeight, aspect, zoom == null ? 1 : zoom.factor, panX, panY, topInset);
+    }
+
+    /** @param times the Fit size times this; 0 or less covers the whole screen */
+    private static Placement place(int screenWidth, int screenHeight, double aspect, double times, double panX, double panY,
+                                   int topInset) {
         int sw = Math.max(1, screenWidth);
         int sh = Math.max(1, screenHeight);
         double a = aspect > 0 && !Double.isNaN(aspect) && !Double.isInfinite(aspect) ? aspect : 16.0 / 9.0;
@@ -161,7 +230,7 @@ public final class StreamFit {
             fitH = sh;
             fitW = sh * a;
         }
-        double factor = zoom == null ? 1 : zoom.factor;
+        double factor = times;
         if (factor <= 0) {
             factor = Math.max(sw / fitW, sh / fitH); // Fill: cover the whole screen
         }

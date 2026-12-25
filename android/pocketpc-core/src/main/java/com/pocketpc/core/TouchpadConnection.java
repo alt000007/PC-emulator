@@ -73,6 +73,13 @@ public final class TouchpadConnection implements Closeable {
         default void onReleased(String why) {
         }
 
+        /**
+         * The program in front on the PC changed: its process name in lower case ({@code chrome}) and its own name, both
+         * null when the PC can't tell.
+         */
+        default void onApp(String app, String name) {
+        }
+
         /** The connection ended. {@code reason}: {@code session_expired}, or a network error, or null when closed here. */
         default void onClosed(String reason) {
         }
@@ -99,6 +106,7 @@ public final class TouchpadConnection implements Closeable {
     private volatile long latencyMs = -1;
     private volatile boolean reaching;
     private volatile String blockedReason;
+    private volatile Set<String> features = java.util.Collections.emptySet();
 
     TouchpadConnection(WebSocketClient socket, Listener listener, boolean debug) {
         this.socket = socket;
@@ -139,6 +147,14 @@ public final class TouchpadConnection implements Closeable {
         return socket.bytesReceived();
     }
 
+    /**
+     * Whether PocketPC on the PC knows this: {@code modifiers} (sticky keys on clicks and scrolling), {@code char},
+     * {@code nudge}, {@code app}. False until the PC has said hello, and for one that needs an update.
+     */
+    public boolean supports(String feature) {
+        return features.contains(feature);
+    }
+
     public boolean isOpen() {
         return !closing && !socket.isClosed();
     }
@@ -172,17 +188,27 @@ public final class TouchpadConnection implements Closeable {
 
     /** Presses and lets go ({@code count} 2 = double click). Pressed and let go of in one go on the PC. */
     public void click(Button button, int count) {
-        enqueue(new JSONObject().put("t", "click").put("b", button.wire()).put("n", Math.max(1, Math.min(3, count))));
+        click(button, count, StickyModifiers.Active.NONE);
+    }
+
+    /** A click with modifiers held around it (Ctrl+click). */
+    public void click(Button button, int count, StickyModifiers.Active with) {
+        enqueue(modified(new JSONObject().put("t", "click").put("b", button.wire()).put("n", Math.max(1, Math.min(3, count))), with));
     }
 
     /** Holds or lets go of a button (dragging, or the Hold toggle). */
     public void button(Button button, boolean down) {
+        button(button, down, StickyModifiers.Active.NONE);
+    }
+
+    /** With modifiers, which the PC holds until the button is let go of (Shift+drag). */
+    public void button(Button button, boolean down, StickyModifiers.Active with) {
         synchronized (lock) {
             if (down ? !held.add(button) : !held.remove(button)) {
                 return;
             }
         }
-        enqueue(new JSONObject().put("t", "button").put("b", button.wire()).put("down", down));
+        enqueue(modified(new JSONObject().put("t", "button").put("b", button.wire()).put("down", down), with));
     }
 
     public boolean isHeld(Button button) {
@@ -193,14 +219,58 @@ public final class TouchpadConnection implements Closeable {
 
     /** Wheel units, 120 per notch: positive {@code vertical} scrolls up, positive {@code horizontal} right. */
     public void scroll(int vertical, int horizontal) {
+        scroll(vertical, horizontal, StickyModifiers.Active.NONE);
+    }
+
+    /** With modifiers (Ctrl+scroll zooms). */
+    public void scroll(int vertical, int horizontal, StickyModifiers.Active with) {
         if (vertical != 0 || horizontal != 0) {
-            enqueue(new JSONObject().put("t", "scroll").put("v", vertical).put("h", horizontal));
+            enqueue(modified(new JSONObject().put("t", "scroll").put("v", vertical).put("h", horizontal), with));
+        }
+    }
+
+    /** Moves the pointer by exactly this many pixels, whatever Windows' mouse speed is. */
+    public void nudge(int dx, int dy) {
+        if (dx == 0 && dy == 0) {
+            return;
+        }
+        if (supports("nudge")) {
+            enqueue(new JSONObject().put("t", "nudge").put("dx", dx).put("dy", dy));
+        } else {
+            move(dx, dy);
         }
     }
 
     /** A key or shortcut by name: {@code enter}, {@code alt+tab}, {@code ctrl+c}, {@code win}… */
     public void key(String name) {
-        enqueue(new JSONObject().put("t", "key").put("k", name));
+        key(name, StickyModifiers.Active.NONE);
+    }
+
+    /** With the sticky modifiers added ({@code c} with Ctrl on is Ctrl+C). */
+    public void key(String name, StickyModifiers.Active with) {
+        if (!with.isEmpty() && !supports("modifiers")) {
+            // An older PocketPC on the PC: the same as one shortcut.
+            StringBuilder full = new StringBuilder();
+            for (StickyModifiers.Modifier m : with.modifiers) {
+                if (!("+" + name).contains("+" + m.wire + "+")) {
+                    full.append(m.wire).append('+');
+                }
+            }
+            enqueue(new JSONObject().put("t", "key").put("k", full + name));
+            return;
+        }
+        enqueue(modified(new JSONObject().put("t", "key").put("k", name), with));
+    }
+
+    /** A letter typed on the phone's keyboard while a modifier is on: the PC finds its key on its own keyboard layout. */
+    public void character(String character, StickyModifiers.Active with) {
+        if (supports("char")) {
+            enqueue(modified(new JSONObject().put("t", "char").put("c", character), with));
+        } else if (PcKeys.parse(character) != null) {
+            key(PcKeys.parse(character).name, with);
+        } else {
+            text(character);
+        }
     }
 
     /** Types text on the PC (any language; the PC's keyboard layout doesn't matter). */
@@ -249,6 +319,20 @@ public final class TouchpadConnection implements Closeable {
             lock.notifyAll();
         }
         socket.abort();
+    }
+
+    private static JSONObject modified(JSONObject message, StickyModifiers.Active with) {
+        if (!with.isEmpty()) {
+            org.json.JSONArray names = new org.json.JSONArray();
+            for (StickyModifiers.Modifier m : with.modifiers) {
+                names.put(m.wire);
+            }
+            message.put("m", names);
+            if (with.keep) {
+                message.put("keep", true);
+            }
+        }
+        return message;
     }
 
     private void enqueue(JSONObject message) {
@@ -371,6 +455,12 @@ public final class TouchpadConnection implements Closeable {
                 switch (type) {
                     case "hello":
                         JSONObject screen = message.optJSONObject("screen");
+                        org.json.JSONArray known = message.optJSONArray("features");
+                        Set<String> names = new java.util.HashSet<>();
+                        for (int i = 0; known != null && i < known.length(); i++) {
+                            names.add(known.optString(i));
+                        }
+                        features = names;
                         listener.onHello(screen != null ? screen.optInt("w") : 0, screen != null ? screen.optInt("h") : 0,
                                 message.optBoolean("elevated"));
                         break;
@@ -397,6 +487,10 @@ public final class TouchpadConnection implements Closeable {
                             message.put("roundTripMs", (System.nanoTime() - queuedAt) / 1_000_000L);
                         }
                         listener.onTrace(message);
+                        break;
+                    case "app":
+                        listener.onApp(message.isNull("app") ? null : message.optString("app", null),
+                                message.isNull("name") ? null : message.optString("name", null));
                         break;
                     case "error":
                         listener.onError(message.optString("error"), message.isNull("detail") ? null : message.optString("detail"));
