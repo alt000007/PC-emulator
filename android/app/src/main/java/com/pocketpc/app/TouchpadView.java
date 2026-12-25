@@ -4,7 +4,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -22,6 +24,8 @@ import android.view.inputmethod.InputConnection;
 
 import com.pocketpc.core.PadInput;
 import com.pocketpc.core.ScrollEngine;
+
+import java.util.Collections;
 
 /**
  * The touchpad surface: fingers go to {@link PadInput} (which turns them into clicks, drags, scrolling and pointer
@@ -45,6 +49,8 @@ public class TouchpadView extends View {
     private final TextPaint hintPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stripPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
+    /** The bottom strip, as Android was told. */
+    private final Rect reserved = new Rect();
     private final Runnable tick = this::tick;
 
     private PadInput input;
@@ -120,6 +126,20 @@ public class TouchpadView extends View {
         hintLayout = null;
     }
 
+    /**
+     * Android's own swipe from the screen's edge (Back) would take a sideways scroll that starts there: the bottom strip
+     * is kept free of it. Up and down don't need it, and the rest of the pad's edges keep Back.
+     */
+    private void reserveStrip() {
+        int size = input != null ? (int) input.stripSize() : 0;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || (reserved.height() == size && reserved.bottom == getHeight()
+                && reserved.right == getWidth())) {
+            return;
+        }
+        reserved.set(0, getHeight() - size, getWidth(), getHeight());
+        setSystemGestureExclusionRects(size > 0 ? Collections.singletonList(new Rect(reserved)) : Collections.emptyList());
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
@@ -130,6 +150,7 @@ public class TouchpadView extends View {
         canvas.drawRoundRect(bounds, radius, radius, fill);
         canvas.drawRoundRect(bounds, radius, radius, stroke);
         drawStrips(canvas, inset);
+        reserveStrip();
         if (hint.length() == 0 || getWidth() <= 0) {
             return;
         }
