@@ -102,6 +102,40 @@ internal static class TouchpadDiagnostics
         Send(new { t = "click", b = "left", n = 2 });
         var clicks = form.Counts();
 
+        // Exactly three pixels, whatever Windows' mouse speed is.
+        var beforeNudge = Cursor.Position;
+        for (var i = 0; i < 3; i++)
+        {
+            Send(new { t = "nudge", dx = 1, dy = 0 });
+        }
+
+        var nudged = Cursor.Position.X - beforeNudge.X;
+
+        // Sticky modifiers: Ctrl and Shift with a click reach the window, and are up again right after it.
+        Pump(600);
+        Send(new { t = "click", b = "left", m = new[] { "ctrl", "shift" } });
+        var clickedWith = form.LastClickModifiers.ToString();
+        var heldAfterClick = DesktopDiagnostics.HeldModifiers();
+
+        // Locked (keep): held for a moment, then let go of without another message.
+        Send(new { t = "click", b = "left", m = new[] { "ctrl" }, keep = true });
+        var heldWhileLocked = DesktopDiagnostics.HeldModifiers();
+        var lingerUntil = Stopwatch.GetTimestamp() + (2 * Stopwatch.Frequency);
+        while (Stopwatch.GetTimestamp() < lingerUntil)
+        {
+            Pump(100);
+            session.Poll();
+        }
+
+        var heldAfterLinger = DesktopDiagnostics.HeldModifiers();
+
+        // A drag with Ctrl, then the connection drops: neither the button nor Ctrl stays down.
+        Send(new { t = "button", b = "left", down = true, m = new[] { "ctrl" } });
+        var heldInModifierDrag = DesktopDiagnostics.HeldModifiers();
+        session.ReleaseAll("touchpad closed (connection lost)");
+        Pump(250);
+        var heldAfterModifierDrop = DesktopDiagnostics.HeldModifiers();
+
         // Drag, then the connection drops: the touchpad lets go.
         Send(new { t = "button", b = "left", down = true });
         Send(new { t = "move", dx = 30, dy = 0 });
@@ -134,6 +168,8 @@ internal static class TouchpadDiagnostics
             afterAbs = new { afterAbs.X, afterAbs.Y },
             afterMove = new { afterMove.X, afterMove.Y },
             clicks,
+            nudged,
+            modifiers = new { clickedWith, heldAfterClick, heldWhileLocked, heldAfterLinger, heldInModifierDrag, heldAfterModifierDrop },
             heldDuringDrag,
             released,
             heldAfterDrop,
@@ -245,6 +281,9 @@ internal static class TouchpadDiagnostics
 
         public string TypedText => _text.Text;
 
+        /// <summary>Ctrl, Shift and Alt as the window saw them at the last left click.</summary>
+        public Keys LastClickModifiers => _target.LastModifiers;
+
         public ClickCounts Counts() => new(_target.Left, _target.Right, _target.Middle, _target.DoubleClicks, _target.WheelVertical, _target.WheelHorizontal);
 
         public void FocusTarget() => _target.Focus();
@@ -268,6 +307,8 @@ internal static class TouchpadDiagnostics
 
         public int DoubleClicks { get; private set; }
 
+        public Keys LastModifiers { get; private set; }
+
         public int WheelVertical { get; private set; }
 
         public int WheelHorizontal { get; private set; }
@@ -279,6 +320,7 @@ internal static class TouchpadDiagnostics
                 case 0x0201: // WM_LBUTTONDOWN
                 case 0x0203: // WM_LBUTTONDBLCLK (the second press of a double click)
                     Left++;
+                    LastModifiers = ModifierKeys;
                     if (m.Msg == 0x0203)
                     {
                         DoubleClicks++;

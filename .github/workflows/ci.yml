@@ -218,6 +218,10 @@ jobs:
           if ($r.textFocus.error) { Write-Error "The text-box check failed: $($r.textFocus.error)"; exit 1 }
           if (-not $r.textFocus.onTextBox) { Write-Error 'A focused text box was not recognised (the phone would not open its keyboard)'; exit 1 }
           if ($r.textFocus.onTarget) { Write-Error 'A control that is not a text box read as one (the phone would open its keyboard for nothing)'; exit 1 }
+          if ($r.nudged -ne 3) { Write-Error "Three one-pixel nudges moved the pointer $($r.nudged) pixels"; exit 1 }
+          if ($r.modifiers.clickedWith -notmatch 'Control' -or $r.modifiers.clickedWith -notmatch 'Shift') { Write-Error "Ctrl+Shift+click arrived with '$($r.modifiers.clickedWith)'"; exit 1 }
+          if (@($r.modifiers.heldWhileLocked) -notcontains 'ctrl' -or @($r.modifiers.heldInModifierDrag) -notcontains 'ctrl') { Write-Error 'Ctrl was not held where it should be'; exit 1 }
+          if (@($r.modifiers.heldAfterClick).Count + @($r.modifiers.heldAfterLinger).Count + @($r.modifiers.heldAfterModifierDrop).Count -gt 0) { Write-Error 'A modifier key stayed down'; exit 1 }
           if ($r.ownWindowProbe) { Write-Error "Our own window read as blocked: $($r.ownWindowProbe)"; exit 1 }
           if ($r.admin.ran) {
             if ($r.admin.child.error) { Write-Error "The normal-user copy crashed: $($r.admin.child.error)"; exit 1 }
@@ -226,6 +230,35 @@ jobs:
             if ($r.admin.clickReachedAdminWindow) { Write-Warning 'Windows let a normal-user click into an administrator window on this runner (UAC off?)' }
           } else {
             Write-Warning "Administrator-window check not run: $($r.admin.note) $($r.admin.error)"
+          }
+
+      # The phone's helpers for the desktop, on a real Windows: clipboard, window list, quick launcher, pointer size, and
+      # the shortcuts in Notepad (checked by the file it saves).
+      - name: Desktop check (clipboard, windows, launcher, pointer, shortcuts in Notepad)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'desktop.json'
+          Start-Process -FilePath out/PocketPC-Windows/PocketPC.exe -ArgumentList '--test-desktop', $out -Wait
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if ($r.error) { Write-Error 'Desktop check crashed'; exit 1 }
+          if (-not ($r.clipboard.written -and $r.clipboard.sameText)) { Write-Error 'The clipboard text did not come back the same'; exit 1 }
+          if ($r.clipboard.secretKind -ne 'private') { Write-Error "A password manager's clipboard read as '$($r.clipboard.secretKind)'"; exit 1 }
+          if (-not $r.windows.bothListed) { Write-Error 'Open windows are missing from the list'; exit 1 }
+          if (-not ($r.windows.brought -and $r.windows.restoredFromMinimized)) { Write-Error 'The chosen window did not come to the front'; exit 1 }
+          if (-not ($r.windows.minimizedSeen -and $r.windows.goneRefused)) { Write-Error 'A minimized or closed window was not recognised'; exit 1 }
+          if ($r.apps.count -lt 1) { Write-Error 'No Start menu apps were found'; exit 1 }
+          if (-not $r.opened.opened -or -not $r.opened.missing) { Write-Error "A pinned file did not open: $($r.opened.error)"; exit 1 }
+          if (-not $r.pointer.set -or $r.pointer.during -ne 96) { Write-Error "The bigger pointer was not taken (size $($r.pointer.during))"; exit 1 }
+          if ($r.pointer.after -ne $r.pointer.original) { Write-Error 'The pointer size was not put back'; exit 1 }
+          if ($r.notepad.ran) {
+            $n = $r.notepad
+            foreach ($check in 'front', 'typedRight', 'copiedRight', 'cutLeftNothing', 'pastedTwice', 'undoChanged', 'editedRight', 'closed') {
+              if (-not $n.$check) { Write-Error "Notepad: '$check' failed"; exit 1 }
+            }
+            if (@($n.heldAfter).Count -gt 0) { Write-Error 'A modifier key stayed down after the shortcuts'; exit 1 }
+          } else {
+            Write-Warning "Shortcuts in Notepad not checked: $($r.notepad.note)"
           }
 
       - name: Idle CPU and memory (the whole companion, 45 s per phase)

@@ -130,6 +130,25 @@ internal sealed class WindowsInputInjector : IInputInjector
 
     public bool Move(int dx, int dy) => Send(Mouse(MouseMove, dx, dy, 0));
 
+    /// <summary>Exactly this many pixels: a mouse move would go through Windows' mouse speed and acceleration.</summary>
+    public bool Nudge(int dx, int dy) => GetCursorPos(out var at) && SetCursorPos(at.X + dx, at.Y + dy);
+
+    public KeyStroke? KeyFor(char character)
+    {
+        // The layout of the window in front: that's who gets the key.
+        var layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), out _));
+        var found = VkKeyScanEx(character, layout);
+        if (found == -1)
+        {
+            return null;
+        }
+
+        var modifiers = (found >> 8) & 0xFF;
+        return (modifiers & ~0x07) != 0
+            ? null
+            : new KeyStroke((ushort)(found & 0xFF), (modifiers & 1) != 0, (modifiers & 6) == 6);
+    }
+
     public bool MoveTo(double x, double y) =>
         Send(Mouse(MouseMove | MouseAbsolute, (int)Math.Round(Math.Clamp(x, 0, 1) * 65535), (int)Math.Round(Math.Clamp(y, 0, 1) * 65535), 0));
 
@@ -271,6 +290,20 @@ internal sealed class WindowsInputInjector : IInputInjector
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetKeyboardLayout(uint thread);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "VkKeyScanExW")]
+    private static extern short VkKeyScanEx(char character, IntPtr layout);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);

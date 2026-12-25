@@ -127,6 +127,7 @@ internal sealed class TrayContext : ApplicationContext
             Checked = _host.Status.PeekAllowed,
         };
         menu.Items.Add(_peek);
+        menu.Items.Add("Pin a file to the phone's quick launcher…", null, (_, _) => PinFile());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Sunshine web page", null, (_, _) => OpenUrl(_host.Sunshine.WebUi.ToString()));
         menu.Items.Add(_startWithWindows);
@@ -587,6 +588,32 @@ internal sealed class TrayContext : ApplicationContext
                 ExitThread();
             }, null);
         });
+    }
+
+    /// <summary>Pins a file or program chosen here, so nobody has to type its path on the phone.</summary>
+    private void PinFile()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Pin a file or program to the phone's quick launcher",
+            CheckFileExists = true,
+            DereferenceLinks = true,
+        };
+        if (dialog.ShowDialog() != DialogResult.OK)
+        {
+            return;
+        }
+
+        if (_host.Desktop.PinFile(dialog.FileName) is not { } item)
+        {
+            MessageBox.Show(
+                "This file can't be pinned. It has to be on one of this PC's own drives (not a network folder), and the launcher holds up to "
+                    + PocketPC.Core.Remote.Desktop.LauncherStore.MaxItems + " items.",
+                "PocketPC", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        _tray.ShowBalloonTip(4000, "PocketPC", $"\"{item.Name}\" is in the phone's quick launcher now.", ToolTipIcon.Info);
     }
 
     private void ResetSettings()

@@ -21,11 +21,12 @@ internal sealed class WindowsForegroundAppProbe : IForegroundAppProbe
     public ForegroundApp? Current()
     {
         var window = GetForegroundWindow();
-        if (window == IntPtr.Zero)
-        {
-            return null;
-        }
+        return window == IntPtr.Zero ? null : ProgramOf(window);
+    }
 
+    /// <summary>The program a window belongs to (also for the phone's list of open windows).</summary>
+    public ForegroundApp? ProgramOf(IntPtr window)
+    {
         GetWindowThreadProcessId(window, out var pid);
         if (pid == 0)
         {

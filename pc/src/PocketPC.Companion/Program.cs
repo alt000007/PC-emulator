@@ -177,6 +177,15 @@ internal static class Program
             return;
         }
 
+        // "PocketPC.exe --test-desktop [file]": the clipboard, the window list, the quick launcher, the pointer's size and
+        // the shortcuts in Notepad, as the phone uses them.
+        var testDesktop = Array.IndexOf(args, "--test-desktop");
+        if (testDesktop >= 0)
+        {
+            DesktopDiagnostics.Run(testDesktop + 1 < args.Length ? args[testDesktop + 1] : null);
+            return;
+        }
+
         // "--touchpad-probe file": the normal-user copy --test-touchpad starts to check the administrator window.
         var touchpadProbe = Array.IndexOf(args, "--touchpad-probe");
         if (touchpadProbe >= 0 && touchpadProbe + 1 < args.Length)

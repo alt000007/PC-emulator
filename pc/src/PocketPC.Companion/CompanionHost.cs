@@ -7,6 +7,7 @@ using PocketPC.Core.Net;
 using PocketPC.Core.Pairing;
 using PocketPC.Core.Remote;
 using PocketPC.Core.Remote.Access;
+using PocketPC.Core.Remote.Desktop;
 using PocketPC.Core.Remote.Display;
 using PocketPC.Core.Remote.Input;
 using PocketPC.Core.Remote.Power;
@@ -174,6 +175,12 @@ internal sealed class CompanionHost : IAsyncDisposable
         // controls come back by themselves for a game they were used with.
         _foregroundApp = new ForegroundAppWatcher(
             Remote.State, new WindowsForegroundAppProbe(), LoggerFactory.CreateLogger<ForegroundAppWatcher>());
+        // The touchpad's shortcuts follow the program in front too (while the touchpad is open).
+        Remote.Touchpad.ForegroundApp = _foregroundApp;
+        // Clipboard, open windows, the quick launcher and a bigger pointer, when the phone asks.
+        Desktop = new DesktopController(
+            Remote, new WindowsDesktopBackend(_injector.Elevated, LoggerFactory.CreateLogger<WindowsDesktopBackend>()), Safety.TouchpadBlocked,
+            paths.Launcher, paths.PointerSize, LoggerFactory.CreateLogger<DesktopController>());
         if (_injector.Elevated)
         {
             Log.LogWarning("PocketPC runs as administrator: the touchpad also reaches administrator windows");
@@ -181,7 +188,11 @@ internal sealed class CompanionHost : IAsyncDisposable
 
         Safety.SetHotkeyRegistered(_hotkey.Registered);
         _hotkey.RegisteredChanged += (_, registered) => Safety.SetHotkeyRegistered(registered);
-        _hotkey.Pressed += (_, _) => _ = Safety.EmergencyStopAsync("hotkey");
+        _hotkey.Pressed += (_, _) =>
+        {
+            _ = Safety.EmergencyStopAsync("hotkey");
+            Desktop.Pointer.Restore("emergency stop");
+        };
 
         // Schedules are planned in PC time: plan again when the clock or time zone changes, or the PC wakes up.
         Microsoft.Win32.SystemEvents.TimeChanged += OnClockChanged;
@@ -304,6 +315,9 @@ internal sealed class CompanionHost : IAsyncDisposable
     /// <summary>Power: keep awake, lock/sleep/restart/shut down after a countdown, night light, Do Not Disturb.</summary>
     public PowerController Power { get; }
 
+    /// <summary>The phone's helpers for the desktop: clipboard, windows, quick launcher, pointer size.</summary>
+    public DesktopController Desktop { get; }
+
     /// <summary>Presets (Away, Night, Normal) and their schedules.</summary>
     public PresetController Presets { get; }
 
@@ -417,6 +431,7 @@ internal sealed class CompanionHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Server.DisposeAsync(); // phones' streams' links close: nothing they held stays held
+        Desktop.Dispose(); // the pointer's own size back
         _textFocus.Dispose();
         _foregroundApp.Dispose();
         Safety.Dispose();
