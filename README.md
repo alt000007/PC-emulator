@@ -21,7 +21,12 @@ source, and built on [Sunshine](https://github.com/LizardByte/Sunshine) and
 - **[On-screen game controls](docs/CONTROLS.md):** a joystick, a mouse-look area and buttons that press real keys. Ready-made
   layouts, an editor, and a layout remembered for each game.
 - **[Touchpad and keyboard](docs/CONTROLS.md#touchpad-the-phone-as-the-pcs-mouse-and-keyboard):** use the phone as the PC's
-  mouse and keyboard, with gestures and shortcuts, with or without a stream.
+  mouse and keyboard, with or without a stream.
+- **[Easy scrolling](docs/CONTROLS.md#scrolling):** slide one finger along the edge of the pad, or switch on Scroll mode.
+- **[Shortcuts](docs/CONTROLS.md#shortcuts):** big buttons for copy, paste, undo and more, your own shortcuts, and sets that
+  switch with the program in front (browser, OBS, DaVinci Resolve, Discord).
+- **[Text, clipboard, windows and launcher](docs/CONTROLS.md#text-clipboard-windows-and-launcher):** dictate a sentence to the
+  PC, copy between phone and PC, bring a window to the front, open a pinned app.
 - **[Remote control](docs/REMOTE.md):** screen brightness, volume for each app, media keys, lock, sleep and shut down, presets
   and schedules, and a live view of the PC's load and temperatures.
 - **[Privacy mode](docs/REMOTE.md#privacy-mode):** darkens the PC's screens and mutes the room while your programs keep
@@ -54,6 +59,34 @@ The [setup guide](docs/SETUP.md) explains every step and what to do when somethi
 2. **In the PocketPC window**, let it set up Sunshine, then click **Pair new phone…**.
 3. **On the phone**, install `PocketPC.apk` from the same release, tap **+** and scan the QR code.
 4. Tap **Desktop** or a game to start streaming.
+
+## Scrolling, shortcuts and modifiers
+
+On the touchpad, everything is under the pad. During a stream, tap **Ctrl** at the top for the shortcuts and **⇅** for
+Scroll mode. The [Controls guide](docs/CONTROLS.md#scrolling) has the details.
+
+| To do this | Do this |
+|---|---|
+| Scroll | Slide along the right edge of the touchpad (sideways: the bottom edge), or tap **Scroll** and use one finger anywhere |
+| Send a shortcut | **Shortcuts** → tap it. Hold a button to pin it to the toolbar |
+| Use Ctrl, Shift, Alt or Win once | Tap it (blue), then a key, a shortcut or a click |
+| Keep it on | Tap it twice (amber, 🔒). Tap again to switch it off |
+| Zoom the stream | Spread two fingers. Taps still land where you touch |
+| Be exact | **Precise** slows the pointer down, **Nudge** moves it one pixel at a time |
+
+Some choices were made for you. Most can be changed in ⚙ Settings:
+
+- **Scroll strips** are on for the touchpad and off over the stream, where they would cover the picture.
+- **Ctrl, Shift, Alt and Win aren't held down on the PC while nothing happens.** They go down around each key, click, drag or
+  scroll. A locked one stays down about a second longer, so Alt + Tab, Tab, Tab works.
+- **Scrolling doesn't use up a one-time modifier**, because one scroll is many small steps. The next key or click does.
+- **Left-handed** mirrors the layout, but the Left, Middle and Right buttons keep their order.
+- **Transparency** is for the stream only. On the touchpad there's nothing behind the buttons.
+- **Text a password manager marked as private** never leaves the PC's clipboard.
+- **Files are pinned to the launcher at the PC** (tray menu). The phone can pin apps and websites.
+- **OBS has no standard keys for recording and streaming.** Give them F13 to F24 in OBS, then make your own shortcuts for them.
+- **During a stream, one Nudge can be more than one pixel**, depending on the pointer speed in Windows. On the touchpad it's
+  exact.
 
 ## Security
 
@@ -94,7 +127,7 @@ The test build v0.2.0-rc1 was made under the repository's earlier name, so use `
 | Guide | What's in it |
 |---|---|
 | [Setup guide](docs/SETUP.md) | Installing, pairing, the first stream, common problems, updating and removing |
-| [Controls](docs/CONTROLS.md) | Touchpad, game controls, keyboard, orientation and right-click |
+| [Controls](docs/CONTROLS.md) | Touchpad, scrolling, shortcuts, game controls, keyboard, orientation and right-click |
 | [Remote tab](docs/REMOTE.md) | Brightness, privacy mode, sound, power, presets, status and the self-check |
 | [Away from home](docs/AWAY-FROM-HOME.md) | Tailscale, mobile data, and checking that nothing is open to the internet |
 | [HDR streaming](docs/HDR.md) | What HDR needs, and fixing washed-out colours |

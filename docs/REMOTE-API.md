@@ -84,6 +84,15 @@ actions; this document lists them as they arrive.
 | `input.set` | any of `{"phoneInput":bool,"overlayAllowed":bool,"localInputWins":bool,"localPauseSeconds":1-30,"idleReleaseSeconds":1-60,"displayAutoRestoreMinutes":0 \| 5-1440}` | `{}`, or for a riskier change `{"confirmId":"…","seconds":15,"what":"phone input on"}`: keep it within 15 s or it goes back | step 11 |
 | `confirm.keep` | `{"id":"…"}` | none (the change stays) | step 11 |
 | `confirm.revert` | `{"id":"…"}` | none (the change goes back now) | step 11 |
+| `clipboard.set` | `{"text":"…"}` (≤ 15,000 characters) | `{"characters":12}`: the text is on the PC's clipboard. Logged by length only | shortcuts |
+| `clipboard.get` | none | `{"text":"…","cut":false}` (`cut`: it was longer than 100,000 characters). Logged by length only. Risky action | shortcuts |
+| `windows.list` | none | `{"windows":[{"id":"…","title":"…","app":"chrome","appName":"Google Chrome","minimized":false,"inFront":true}]}` (60 at most; titles are never logged). Risky action | shortcuts |
+| `windows.activate` | `{"id":"…"}` (from the list) | `{"inFront":true}` | shortcuts |
+| `launcher.list` | none | `{"items":[{"id":"…","kind":"app" \| "website" \| "file","name":"…","target":"…"}]}` | shortcuts |
+| `launcher.apps` | none | `{"apps":[{"id":"…","name":"…"}]}`: the Start menu's apps | shortcuts |
+| `launcher.add` | `{"kind":"app" \| "website" \| "file","target":"…","name"?:"…"}` | `{"item":{…}}`. Risky action | shortcuts |
+| `launcher.remove` / `launcher.open` | `{"id":"…"}` | none / `{"opened":"…"}` | shortcuts |
+| `pointer.size` | `{"size":1-15}` (Windows' own pointer slider; 1 = the person's own size) | `{"size":4}` | shortcuts |
 | `settings.reset` | `{"scope":"input" \| "everything","forgetPairing"?:bool}` | `{"restart":true \| false}`: whether PocketPC restarts for it | step 11 |
 | `settings.backups` | none | `{"folder":"C:\\Users\\…\\PocketPC","backupsFolder":"…","backups":[{"id":"20261206-142233-123","createdAt":"…","reason":"before input reset","files":["safety.json"]}]}` (newest first) | step 11 |
 | `settings.restore` | `{"id":"20261206-142233-123"}` | `{"restart":true \| false}` | step 11 |
@@ -132,6 +141,15 @@ command log gets a line `PC (countdown) | - | power.shutdown | done (asked by Pi
 - `privacy_on` (409): `presets.saveNormal` while privacy mode hides the screens and sound
 - `unknown_schedule` (404), `too_many_schedules` (409, 20 at most)
 - `invalid_args`: an unknown preset, a time that isn't `HH:mm`, a day outside 0–6 (0 = Sunday), a value out of range
+
+`clipboard.*`, `windows.*`, `launcher.*` and `pointer.*` errors:
+- `clipboard_empty`, `clipboard_not_text`, `clipboard_busy` (409), and `clipboard_private` (409): the program that copied it
+  marked it as private, as password managers do
+- `window_gone` (404), `not_applied` (409): Windows didn't bring it to the front, or didn't take the pointer size
+- `not_a_website`, `not_a_local_path` (400): only `http`/`https`, and only full paths on the PC's own drives
+- `not_found` (404), `launcher_full` (409, 60 at most), `not_opened` (409, `detail` says why)
+- `not_controlling` (409): a bigger pointer while no phone streams or has the touchpad open
+- the touchpad's reasons (`phone_input_off`, `safe_mode`; for opening and bringing to the front also `local_input`)
 
 `input.*`, `confirm.*` and `settings.*` errors:
 - `safe_mode` (409): turning phone input or the controller on while PocketPC runs in safe mode
@@ -651,10 +669,15 @@ Phone → PC:
 | `click` | `b` (`left`/`right`/`middle`), `n` (1–3) | Press and let go `n` times (2 = double click) |
 | `button` | `b`, `down` | Hold or let go (drag, the Hold toggle, the Left/Right buttons) |
 | `scroll` | `v`, `h` | Positive `v` scrolls up, positive `h` right |
+| `nudge` | `dx`, `dy` (±50) | Exactly that many pixels, whatever Windows' pointer speed |
+| `char` | `c` (one character) | The key for it on the PC's keyboard layout, for a letter typed with a modifier on. Logged without the letter |
 | `key` | `k`: `enter`, `esc`, `tab`, `alt+tab`, `win`, `ctrl+c`, `ctrl+shift+esc`, `f5`, … | A key or shortcut. `ctrl+alt+del` is refused (`error: ctrl_alt_del`): Windows only takes it from the real keyboard |
 | `text` | `s` (≤ 400 characters) | Types text (Unicode, whatever the PC's keyboard layout). Logged by length only |
 | `release` | | Let go of everything |
 | `ping` | `i` | Every 500 ms (1 s on mobile data); answered with `pong` |
+
+`scroll`, `click`, `button`, `key` and `char` may carry `m` (a list: `ctrl`, `shift`, `alt`, `win`): held on the PC just around
+that event, or for the whole drag. With `keep: true` they stay down 1.2 s longer for the next event (a locked modifier).
 
 Each message may carry `i` (a number) in debug mode, echoed in its `trace`.
 
@@ -662,7 +685,8 @@ PC → phone:
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `hello` | `v`, `screen {w,h}`, `elevated` | First message |
+| `hello` | `v`, `screen {w,h}`, `elevated`, `features` | First message. `features` lists what this PC knows beyond the first version (`modifiers`, `char`, `nudge`, `app`) |
+| `app` | `app`, `name` | The program in front: its process name and its own name, or both null. Never a window title |
 | `status` | `state` (`ok`/`blocked`), `reason`, `window`, `elevated`, `injected` | Sent at the start and whenever it changes |
 | `pong` | `i`, `state`, `reason`, `injected` | Answer to `ping` |
 | `trace` | `i`, `type`, `rx`, `done` (PC clock, ms), `result`, `window` | Debug mode only |

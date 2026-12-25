@@ -19,6 +19,8 @@ how to get control back. **The quickest way out is [Ctrl+Alt+Shift+P](#emergency
   - The PC does the same on its side: when a streaming phone disconnects, and when held input has had nothing sent
     for 7 s.
   - The emergency stop also ends the stream, and Sunshine then removes the virtual gamepad.
+  - Ctrl, Shift, Alt and Win from the [shortcuts panel](CONTROLS.md#ctrl-shift-alt-and-win) aren't held on the PC while nothing
+    happens. They go off when the panel closes, when the app leaves the front, and when the connection drops.
 - **The on-screen controller is less invasive:**
   - It only appears while you stream, and only if the PC allows it.
   - Editing its layout needs a **long press** on ⚙, and touches never reach the PC while you edit.
@@ -120,6 +122,8 @@ Quit PocketPC first (tray › **Quit PocketPC**, or end `PocketPC.exe` in Task M
 | `safety.json` | phone input, on-screen controller, real-input pause, dark screens' auto-restore (**delete this one to undo a lockout by hand**) |
 | `settings.json` | the PC's id and port, start with Windows |
 | `privacy.json`, `display.json`, `sound.json`, `power.json`, `presets.json`, `status.json` | each feature's settings (privacy mode's saved brightness values are in `privacy.json`; each monitor's brightness method and Windows dimming level are in `display.json`) |
+| `launcher.json` | the phone's quick launcher |
+| `pointer-size.txt` | your own mouse pointer size, only while a phone made it bigger |
 | `devices.json`, `server-identity.bin`, `sunshine-login.bin` | pairing (deleting them unpairs every phone) |
 | `session.json` | the "is PocketPC running" marker for crash detection |
 | `backups\` | the last 5 settings backups |

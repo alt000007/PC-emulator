@@ -24,6 +24,7 @@ goes in `app/src/main/java/com/pocketpc/` and `pocketpc-core/`.
 | `app/build.gradle` | New app id `com.pocketpc.app` (as upstream asks of forks), minSdk 21 → 24 (needed by the QR scanner), "PocketPC" app name, shared debug signing key, two new dependencies |
 | `app/src/main/AndroidManifest.xml` | Registers `PairActivity` (with the `pocketpc://pair` link), the QR scanner orientation, and camera as optional |
 | `app/src/main/java/com/limelight/PcView.java` | The "+" button opens PocketPC pairing (classic "add PC" is linked from there) |
+| `app/src/main/java/com/limelight/Game.java` | PocketPC's buttons, touch engine, picture size and pinch zoom, sticky modifiers around buttons and keys, and the safety gate, all marked `PocketPC:` |
 
 ## Added
 
@@ -35,5 +36,5 @@ goes in `app/src/main/java/com/pocketpc/` and `pocketpc-core/`.
 ## Updating to a newer Moonlight
 
 1. Diff the new upstream tag against the table above.
-2. Re-apply the four small changes.
+2. Re-apply the changes in the table. `Game.java` has the most; look for `PocketPC:`.
 3. Update this file.

@@ -470,3 +470,28 @@ Checks on real hardware ("verify, never assume"):
 176. **The signed release build gets no Gradle cache** (it downloads everything, a few minutes slower), so nothing a
      run on another branch saved can reach the build that uses the private key. Every download is still checked
      against the verification metadata.
+
+## Scrolling, shortcuts and modifiers
+177. **Ctrl, Shift, Alt and Win are never held while nothing happens.** The phone only remembers them; the PC (or the stream)
+     presses them around each key, click, drag or scroll. A locked one stays down 1.2 s longer, enough for Alt+Tab, Tab, Tab.
+     A lost phone can then never leave Ctrl down, and the existing safety rules needed no exception.
+178. **Scrolling keeps a one-time modifier.** One flick is dozens of events, so using it up on the first would make
+     Ctrl+scroll useless. The next key or click uses it.
+179. **Closing the panel switches every modifier off**, locked ones too, so there's never one on that you can't see.
+180. **Scroll strips are on for the touchpad and off over the stream**, where they'd cover the picture and take taps meant for
+     it. Scroll mode is there instead.
+181. **Dialogs pause the stream's input as before.** What you choose in one (yes to Alt+F4) is sent once the stream is back in
+     front, not before.
+182. **Alt+F4 always asks**, also when pinned. It closes whatever is in front, and a slip can lose work.
+183. **The clipboard is never copied by itself.** It often holds passwords. Text marked as private by the program that copied it
+     isn't sent at all, and the log only has its length.
+184. **Reading the clipboard, window titles and adding to the launcher ask for a fresh passkey**, except while that phone has the
+     touchpad open: it can already see and do more than that.
+185. **The phone can pin only Start menu apps and websites.** Files are pinned at the PC, so a phone can't be used to browse the
+     PC's folders or to run any file.
+186. **No ready-made recording buttons for OBS:** it ships without those hotkeys, and a button that does nothing is worse than
+     none. F13 to F24 are offered for your own.
+187. **Left, Middle and Right don't swap when left-handed.** Swapping what the buttons do is Windows' own setting, and
+     would make every written instruction wrong. Only the layout is mirrored.
+188. **Pinch to zoom changes only the phone's picture.** Zooming the page on the PC is Ctrl and scroll.
+189. **Buttons over the stream can be 30 % visible at least**, so ✕ Exit can always be found.

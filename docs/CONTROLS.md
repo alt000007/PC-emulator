@@ -136,6 +136,9 @@ locked mode also looks lit (blue).
   cut off). While the picture is bigger than the screen, **✋** appears next to the button: tap it and one finger moves
   the picture (nothing reaches the PC) until you tap ✋ again. The picture never leaves a gap at an edge. **Centre the
   picture** in the hold menu puts it back. Zoom works sideways too.
+- **Pinch:** spread two fingers on the picture to zoom in, up to 4×, and move them together to move it while you pinch.
+  Pinch back in to fit. Once zoomed, two fingers moving side by side scroll as usual, and **✋** moves the picture.
+  Nothing of a pinch reaches the PC. Switch it off in the [stream's settings](#settings-for-scrolling-and-buttons).
 - **Taps land under your finger** in every size and position: the touch is mapped through where the picture really
   is on the screen (checked to the pixel in the tests). In "touchscreen as a trackpad" mode the pointer moves the same
   amount however the phone is turned.
@@ -174,7 +177,8 @@ this makes a right click easy.
 | Tap | Left click (or the R/M button's click) | Left click where you tap (or R/M) |
 | Two-finger tap (both lift within 0.4 s, no movement) | Right click | Right click where the first finger is |
 | Long press (0.65 s, still; the phone buzzes) | Lift: right click. Move after the buzz: drag (left button, or the R/M button's) | Right button held until you lift (right-drag) |
-| Two fingers moving | Scroll | Scroll |
+| Two fingers moving together | Scroll | Scroll |
+| Two fingers spreading or closing | Zoom the picture | Zoom the picture |
 | Three-finger tap | Opens the phone's keyboard | Opens the phone's keyboard |
 
 One touch engine handles the stream in both modes: a two-finger tap is a right click whichever finger lifts
@@ -193,7 +197,9 @@ Remote tab → **Touchpad**. It works at home and away (through Tailscale), with
 | Two-finger tap | Right click |
 | Long press (0.55 s, one finger still) | Right click (can be switched off) |
 | Three-finger tap | Middle click |
-| Two fingers moving | Scroll up/down and sideways |
+| One finger along the right edge | Scroll up/down |
+| One finger along the bottom edge | Scroll sideways |
+| Two fingers moving | Scroll up/down and sideways (can be switched off) |
 
 - **Buttons under the pad:** **Left**, **Middle**, **Right** (held as long as your finger is on them, so you can drag
   with them too) and **Hold (drag)**, which keeps the left button down until you switch it off or tap the pad.
@@ -206,13 +212,15 @@ Remote tab → **Touchpad**. It works at home and away (through Tailscale), with
   pad is also closer to the shape of the PC's screen.
 - **⌨ Keyboard** opens the phone's keyboard; what you type is typed on the PC (Backspace, Enter, arrows included).
 - **🔒 Lock** and **☀** (brightness), beside it: see [Lock and brightness beside ⌨ Keyboard](#lock-and-brightness-beside--keyboard).
-- **Shortcuts:** Esc, Enter, Tab, Alt+Tab, Win, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+A, Backspace, Delete, the
-  arrows, Win+D, Alt+F4 and Ctrl+Shift+Esc (Task Manager).
+- **Shortcuts**, **Scroll**, **Precise** and **✎ Text:** see [Shortcuts](#shortcuts), [Scrolling](#scrolling),
+  [Precise and Nudge](#precise-and-nudge) and [Text, clipboard, windows and launcher](#text-clipboard-windows-and-launcher).
+- **The bottom row** holds your pinned shortcuts. At first that's Esc, Enter, Tab, Alt+Tab, Start, copy, paste, cut, undo,
+  select all, Backspace, Delete, the arrows, the desktop, Alt+F4 and Task Manager.
 - **Ctrl+Alt+Del isn't possible from any app.** Windows reserves it for the person at the PC: that's how it makes sure
   the sign-in and security screens are real. The button explains this and offers Task Manager instead.
 - **⚙ Settings:** pointer speed (0.2× to 5×), acceleration (fast swipes go further, 0 to 3), **Absolute mode** (the pad
-  is the PC's main screen: touch where the pointer should go), long press = right click, reverse scrolling, and the
-  debug trace.
+  is the PC's main screen: touch where the pointer should go), long press = right click, the
+  [settings for scrolling and buttons](#settings-for-scrolling-and-buttons), and the debug trace.
 
 **The status line** at the top always says what's happening:
 
@@ -243,6 +251,93 @@ over another Wi-Fi**), how long the PC takes to answer, and the mobile data used
 phone's log. For each event: the touch (time), "sent", when the PC got it, how long the PC took, the result
 (`injected`, or the reason it was blocked), the round trip and the window in front. That's the whole path from your
 finger to Windows, with timestamps.
+
+## Scrolling
+You don't need two fingers. All of these scroll the same way, on the touchpad and over the stream:
+
+| Way | How | Where |
+|---|---|---|
+| **Scroll strips** | Slide a finger along the right edge of the pad (left edge when left-handed); the bottom edge scrolls sideways. A tap on a strip does nothing | On for the touchpad. Over the stream there's one strip for up and down, off until you switch it on |
+| **Scroll mode** | **Scroll** on the touchpad, **⇅** at the top of the stream. One finger scrolls anywhere, taps still click. Tap again to go back | Both |
+| **▲ ▼ buttons** | Tap for one step. Hold to keep going, faster and faster for 3 seconds | Off until you switch them on |
+| **Two fingers** | As before, but calmer: a small dead zone first, then smoothed movement | Both. It can be switched off on the touchpad |
+
+- **Smooth** is the default. **Step by step** sends whole notches like a mouse wheel, for programs that need them.
+- **Keep rolling after a flick:** the page rolls on and slows down. The next touch stops it, and that touch doesn't click.
+- A scroll that is clearly vertical (or sideways) stays that way until you lift your finger.
+- With Ctrl on, scrolling zooms in most programs. With Shift on, many scroll sideways.
+
+## Shortcuts
+Open them with **Shortcuts** on the touchpad, or **Ctrl** at the top of a stream. They open beside the pad or the picture, so you
+can keep working next to them. From top to bottom:
+
+1. **Ctrl, Shift, Alt, Win** and ✕ to close.
+2. **Tools**, in a row that slides sideways: keyboard, text box, clipboard, windows, launcher, Precise, Nudge, settings.
+3. **The program in front** on the PC, when PocketPC knows it: browsers, OBS Studio, DaVinci Resolve, Discord and File Explorer.
+   The set changes by itself when you switch programs.
+4. **Common:** Copy, Paste, Cut, Undo, Redo (Ctrl+Y), Select all, Save, Find, New, Close and Reopen tab, Alt+Tab, Alt+F4,
+   Desktop (Win+D), Snip screen (Win+Shift+S), Task Manager (Ctrl+Shift+Esc), Start, Esc, Enter, Tab, Backspace, Delete and the
+   arrows. **Alt+F4 asks first**, because it closes the window in front.
+5. **Yours**, with **+ New**.
+
+**Your own shortcuts.** **+ New** makes one from Ctrl, Shift, Alt, Win and any key, or from up to 8 keys in a row (**Add to
+sequence**). You can give it a name, pin it, show it only for the program in front, and have it ask before sending. Hold any button to
+pin or unpin it; hold one of yours to edit or delete it. Pins are the row at the bottom of the touchpad. Over the stream that row is off
+until you switch it on.
+
+**OBS** has no standard keys for recording, streaming or scenes. In OBS → **Settings** → **Hotkeys**, give them keys no keyboard
+has, such as F13 to F24. Then make a shortcut for each here, only for OBS Studio.
+
+### Ctrl, Shift, Alt and Win
+| Tap | It looks | It does |
+|---|---|---|
+| Once | Blue, with a dot | On for the next key, shortcut or click, then off |
+| Twice, quickly | Amber, with 🔒 | On until you tap it again |
+
+- They also work with your phone's keyboard: lock Ctrl and type **z** to undo. During a stream this works for letters,
+  digits, space and - + = , . and anything else is typed as it is.
+- They work with clicks and drags (Ctrl+click, Shift+click, Ctrl+drag) and with scrolling. Scrolling leaves a one-time modifier on;
+  the next key or click uses it up.
+- **They're never held on the PC while nothing happens.** The key goes down just before what you do and up right after. A locked one
+  stays down 1.2 s longer, so Alt locked and Tab, Tab, Tab walks through the windows.
+- **They go off by themselves**, on the phone and on the PC, when you close the panel, when the app leaves the front and when the
+  connection drops. The PC also lets go on its own ([Nothing stays held](#touchpad-the-phone-as-the-pcs-mouse-and-keyboard)).
+
+## Text, clipboard, windows and launcher
+- **✎ Text** opens a box to write or dictate a sentence, then **Send** types it on the PC, accents and emoji included. **⏎** sends
+  Enter. With **Type along live**, each letter goes to the PC as you write, and corrections are corrected there too.
+- **📋 Phone → PC** puts the phone's copied text on the PC's clipboard, up to 15,000 characters. Paste it there yourself.
+- **📋 PC → phone** does the opposite, up to 100,000 characters. Nothing is copied by itself, in either direction. Only text is
+  copied. What a password manager marks as private stays on the PC, and the phone says so.
+- **Windows** lists the open windows. Tap one to bring it to the front, also when it's minimized.
+- **Launcher** opens apps, websites and files you pinned. Add an app (from the PC's Start menu) or a website on the phone. For a file
+  or folder, right-click the PocketPC icon near the clock on the PC → **Pin a file to the phone's quick launcher…**. Hold an
+  entry to remove it.
+
+These need the PC to be paired with PocketPC. During a stream, reading the PC's clipboard, listing its windows and adding to the
+launcher ask for your passkey if you haven't used it in the last 2 minutes. With the touchpad open they don't: you already confirmed there.
+
+## Precise and Nudge
+- **Precise** moves the pointer at a quarter of your speed, without acceleration, until you switch it off.
+- **Nudge** shows four arrows. Each tap moves the pointer one pixel; hold one to keep going. On the touchpad that's exactly one
+  pixel. During a stream Windows' own pointer speed applies, so it can be more.
+
+## Settings for scrolling and buttons
+⚙ on the touchpad, or **Ctrl** → **⚙ Settings** during a stream. Most are shared by both.
+
+| Setting | Choices |
+|---|---|
+| Scrolling | Speed (0.25× to 4×), step by step, reverse, keep rolling after a flick, two fingers (touchpad), strips, ▲ ▼ buttons, pinch to zoom (stream) |
+| Button size | Normal, Large, Largest |
+| Left-handed | The scroll strip, the ▲ ▼ buttons and the panel move to the left; on a sideways touchpad the pad and the buttons change sides. Left, Middle and Right keep their order |
+| Where the buttons are | Touchpad held upright: above the pad. Stream: at the bottom of the screen |
+| Visibility (stream) | 30 % to 100 %. **✕ Exit** can't be hidden |
+| Pinned shortcuts over the stream | Off or on |
+| Vibrate on clicks and shortcuts | On or off |
+| Show what was sent | A short note such as "Ctrl+Z", on or off |
+| Mouse pointer on the PC | Normal, or bigger while the phone controls the PC. Your own size comes back 8 s after the last phone leaves, on the emergency hotkey, when PocketPC closes, and after a crash at the next start |
+
+Resetting the input settings on the phone also resets these, but keeps your own shortcuts.
 
 ## On-screen controller does nothing
 1. **On the desktop:** a gamepad does nothing there. Use the **Touchpad** (Remote tab), or hold **🎮** → **Switch

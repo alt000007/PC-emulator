@@ -56,7 +56,8 @@ the app tells you where to set one.
 - when you tap **Lock now** on the Remote tab;
 - before a **risky action**: shut down, restart, sleep, **Peek**, taking over the mouse and keyboard (the
   **Touchpad**, switching phone input on, allowing the on-screen controller), **Run as administrator**, and switching
-  off a protection ("your own input wins", or this question itself). It doesn't ask again within 2 minutes of the last
+  off a protection ("your own input wins", or this question itself), reading the PC's clipboard, listing its windows and
+  pinning to the quick launcher (not while that phone has the touchpad open, which asked already). It doesn't ask again within 2 minutes of the last
   unlock. The ways out never ask: emergency stop, resets, privacy mode off, letting go of buttons. This can be switched
   off in Remote tab → **Phone control & safety**, or the tray menu → **Phone control** → **Ask for the phone's passkey
   again for risky actions**.
